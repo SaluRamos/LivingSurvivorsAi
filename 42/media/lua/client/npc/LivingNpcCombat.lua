@@ -562,6 +562,65 @@ local function updateVisceralGuardForPlayer(player)
     end
 end
 
+LivingWorldNPC._playerCombatUntilMs = LivingWorldNPC._playerCombatUntilMs or 0
+LivingWorldNPC._lastPlayerCombatMs = LivingWorldNPC._lastPlayerCombatMs or 0
+
+function LivingWorldNPC.markPlayerEnteredCombat(player, windowMs)
+    local now = getNowMs()
+    local dur = tonumber(windowMs) or 5500
+    local nextUntil = now + dur
+    if nextUntil > (LivingWorldNPC._playerCombatUntilMs or 0) then
+        LivingWorldNPC._playerCombatUntilMs = nextUntil
+    end
+    LivingWorldNPC._lastPlayerCombatMs = now
+end
+
+function LivingWorldNPC.recordPlayerCombatOnUpdate(player)
+    if not player then return false end
+    local dead = false
+    pcall(function()
+        if type(player.isDead) == "function" and player:isDead() == true then dead = true end
+    end)
+    if dead then
+        LivingWorldNPC._playerCombatUntilMs = 0
+        return false
+    end
+
+    local now = getNowMs()
+    local attacking = false
+    local aiming = false
+    pcall(function()
+        attacking = (type(player.IsInMeleeAttack) == "function" and player:IsInMeleeAttack() == true)
+            or (type(player.isAttacking) == "function" and player:isAttacking() == true)
+            or (type(player.isAttackStarted) == "function" and player:isAttackStarted() == true)
+            or (type(player.isShoving) == "function" and player:isShoving() == true)
+        aiming = (type(player.isAiming) == "function" and player:isAiming() == true)
+    end)
+
+    if attacking then
+        LivingWorldNPC.markPlayerEnteredCombat(player, 5500)
+        return true
+    end
+
+    -- Se o jogador JA iniciou combate recentemente e continua mirando, mantem a janela de combate ativa
+    if aiming and (LivingWorldNPC._playerCombatUntilMs or 0) > now then
+        local ext = now + 3000
+        if ext > LivingWorldNPC._playerCombatUntilMs then
+            LivingWorldNPC._playerCombatUntilMs = ext
+        end
+        return true
+    end
+
+    return (LivingWorldNPC._playerCombatUntilMs or 0) > now
+end
+
+function LivingWorldNPC.isPlayerInCombat(player)
+    if player then
+        return LivingWorldNPC.recordPlayerCombatOnUpdate(player)
+    end
+    return (LivingWorldNPC._playerCombatUntilMs or 0) > getNowMs()
+end
+
 function LivingWorldNPC.installProtectionHooks()
     if ProjectALife and ProjectALife.ActorRegistry then
         local reg = ProjectALife.ActorRegistry
@@ -693,6 +752,27 @@ function LivingWorldNPC.installProtectionHooks()
                 if type(LivingWorldNPC.recordPlayerClimbOnUpdate) == "function" then
                     LivingWorldNPC.recordPlayerClimbOnUpdate(player)
                 end
+                if type(LivingWorldNPC.recordPlayerCombatOnUpdate) == "function" then
+                    LivingWorldNPC.recordPlayerCombatOnUpdate(player)
+                end
+            end)
+        end
+        if Events.OnWeaponSwingHitPoint and type(Events.OnWeaponSwingHitPoint.Add) == "function" then
+            Events.OnWeaponSwingHitPoint.Add(function(wielder, handWeapon)
+                local p = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+                    or (type(getPlayer) == "function" and getPlayer() or nil)
+                if p and wielder == p then
+                    LivingWorldNPC.markPlayerEnteredCombat(p, 5500)
+                end
+            end)
+        end
+        if Events.OnPlayerAttackFinished and type(Events.OnPlayerAttackFinished.Add) == "function" then
+            Events.OnPlayerAttackFinished.Add(function(playerObj, weapon)
+                local p = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+                    or (type(getPlayer) == "function" and getPlayer() or nil)
+                if p and playerObj == p then
+                    LivingWorldNPC.markPlayerEnteredCombat(p, 5000)
+                end
             end)
         end
         if Events.OnHitZombie and type(Events.OnHitZombie.Add) == "function" then
@@ -704,6 +784,12 @@ function LivingWorldNPC.installProtectionHooks()
                     end
                     LivingWorldNPC.handlePlayerHitNpc(zombie, character, handWeapon)
                     LivingWorldNPC.applyImmortalShield(zombie, true)
+                else
+                    local p = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+                        or (type(getPlayer) == "function" and getPlayer() or nil)
+                    if p and character == p then
+                        LivingWorldNPC.markPlayerEnteredCombat(p, 6000)
+                    end
                 end
             end)
         end
@@ -716,6 +802,12 @@ function LivingWorldNPC.installProtectionHooks()
                     end
                     LivingWorldNPC.handlePlayerHitNpc(target, wielder, handWeapon)
                     LivingWorldNPC.applyImmortalShield(target, true)
+                elseif target and not LivingWorldNPC.isLivingSurvivorShell(target) then
+                    local p = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+                        or (type(getPlayer) == "function" and getPlayer() or nil)
+                    if p and wielder == p then
+                        LivingWorldNPC.markPlayerEnteredCombat(p, 6000)
+                    end
                 end
             end)
         end
@@ -895,6 +987,10 @@ function LivingWorldNPC.setNpcCombatEnabled(survivorId, enabled)
                 md.livingWeaponStance.aimWalk = false
             end
         end)
+    end
+    local st = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
+    if (not flag) and st and st.mode == "combat" then
+        st.mode = "normal"
     end
     LivingWorldNPC.sayNpcOverhead(survivorId, flag and "Combate: ATIVADO" or "Combate: DESATIVADO (apenas foge)")
     return flag

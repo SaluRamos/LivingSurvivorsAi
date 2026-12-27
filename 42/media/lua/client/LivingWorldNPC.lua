@@ -543,11 +543,15 @@ function LivingWorldNPC.onTick()
             end
 
             -- Histerese: inicia fuga ao entrar no raio seguro; so para quando sair de raioSeguro + 3m
+            -- Combate contra zumbis so inicia se o switch de combate estiver ligado E o jogador entrar em combate primeiro
             local shouldFlee = threat.threatened or (st.mode == "fleeing" and not threat.shouldStopFlee)
             local combatEnabled = (type(LivingWorldNPC.isNpcCombatEnabled) == "function") and LivingWorldNPC.isNpcCombatEnabled(npc.id)
-            local wantsCombat = combatEnabled and (
+            local playerInCombat = (type(LivingWorldNPC.isPlayerInCombat) == "function") and LivingWorldNPC.isPlayerInCombat(p) or false
+            local continueExistingFight = (st.mode == "combat") and (threat.chased or threat.nearestDist <= 5.5)
+            local wantsCombat = combatEnabled and (playerInCombat or continueExistingFight) and (
                 threat.chased
                 or (threat.nearestDist <= 6.5)
+                or (playerInCombat and threat.nearestDist <= 8.5)
                 or (st.mode == "combat" and threat.nearestDist <= 10.0)
             )
 

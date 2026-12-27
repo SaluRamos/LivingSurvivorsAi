@@ -326,13 +326,16 @@ function SpawnWindow:createChildren()
     end
     self:addChild(self.listbox)
 
-    local btnRow1Y = self.height - (btnH * 2 + rowGap) - pad
-    local btnRow2Y = self.height - btnH - pad
-    local teleportW = 104
-    local spawnW = 148
-    local teleportX = self.width - pad - teleportW
-    local spawnX = teleportX - 8 - spawnW
-    self.spawnBtn = ISButton:new(spawnX, btnRow1Y, spawnW, btnH, "Spawnar ao Lado", self, function()
+    -- Linha 1 (3 botoes iguais): Atualizar Lista | Spawnar ao Lado | Teleportar
+    -- Linha 2 (2 botoes iguais): Abrir Janela do NPC | Curar + Moodles + Limpar
+    self.refreshBtn = ISButton:new(pad, 0, 100, btnH, "Atualizar Lista", self, function()
+        self:reloadNpcs()
+    end)
+    self.refreshBtn:initialise()
+    self.refreshBtn:instantiate()
+    self:addChild(self.refreshBtn)
+
+    self.spawnBtn = ISButton:new(pad, 0, 100, btnH, "Spawnar ao Lado", self, function()
         local item = self.listbox.items and self.listbox.items[self.listbox.selected]
         if item and item.item then
             spawnSelectedNpcBesidePlayer(item.item)
@@ -344,7 +347,7 @@ function SpawnWindow:createChildren()
     self.spawnBtn.borderColor = { r = 0.35, g = 0.78, b = 0.98, a = 1 }
     self:addChild(self.spawnBtn)
 
-    self.teleportBtn = ISButton:new(teleportX, btnRow1Y, teleportW, btnH, "Teleportar", self, function()
+    self.teleportBtn = ISButton:new(pad, 0, 100, btnH, "Teleportar", self, function()
         local item = self.listbox.items and self.listbox.items[self.listbox.selected]
         if item and item.item then
             teleportPlayerToNpc(item.item, self)
@@ -356,25 +359,7 @@ function SpawnWindow:createChildren()
     self.teleportBtn.borderColor = { r = 0.35, g = 0.78, b = 0.98, a = 1 }
     self:addChild(self.teleportBtn)
 
-    self.refreshBtn = ISButton:new(pad, btnRow1Y, 118, btnH, "Atualizar Lista", self, function()
-        self:reloadNpcs()
-    end)
-    self.refreshBtn:initialise()
-    self.refreshBtn:instantiate()
-    self:addChild(self.refreshBtn)
-
-    local cheatX = pad + 118 + 8
-    local cheatW = math.max(150, spawnX - cheatX - 8)
-    self.cheatBtn = ISButton:new(cheatX, btnRow1Y, cheatW, btnH, "Curar + Moodles + Limpar", self, function()
-        runQuickTestCheat(self)
-    end)
-    self.cheatBtn:initialise()
-    self.cheatBtn:instantiate()
-    self.cheatBtn.backgroundColor = { r = 0.14, g = 0.48, b = 0.24, a = 1 }
-    self.cheatBtn.borderColor = { r = 0.42, g = 0.88, b = 0.52, a = 1 }
-    self:addChild(self.cheatBtn)
-
-    self.inspectBtn = ISButton:new(pad, btnRow2Y, 190, btnH, "Abrir Janela do NPC", self, function()
+    self.inspectBtn = ISButton:new(pad, 0, 100, btnH, "Abrir Janela do NPC", self, function()
         local item = self.listbox.items and self.listbox.items[self.listbox.selected]
         if item and item.item and item.item.id then
             LivingNpcDetailsUI.open(item.item.id)
@@ -386,7 +371,80 @@ function SpawnWindow:createChildren()
     self.inspectBtn.borderColor = { r = 0.52, g = 0.62, b = 0.96, a = 1 }
     self:addChild(self.inspectBtn)
 
+    self.cheatBtn = ISButton:new(pad, 0, 100, btnH, "Curar + Moodles + Limpar", self, function()
+        runQuickTestCheat(self)
+    end)
+    self.cheatBtn:initialise()
+    self.cheatBtn:instantiate()
+    self.cheatBtn.backgroundColor = { r = 0.14, g = 0.48, b = 0.24, a = 1 }
+    self.cheatBtn.borderColor = { r = 0.42, g = 0.88, b = 0.52, a = 1 }
+    self:addChild(self.cheatBtn)
+
+    self:layoutButtons()
     self:reloadNpcs()
+end
+
+function SpawnWindow:layoutButtons()
+    local pad = 14
+    local btnH = 28
+    local rowGap = 8
+    local colGap = 10
+    local headerH = 26
+    local listTop = headerH + 26
+    local innerW = math.max(360, self.width - pad * 2)
+    local footerH = (btnH * 2 + rowGap) + pad * 2
+    local listH = math.max(120, self.height - listTop - footerH)
+
+    if self.infoLabel then
+        self.infoLabel:setX(pad)
+    end
+    if self.listbox then
+        self.listbox:setX(pad)
+        self.listbox:setY(listTop)
+        self.listbox:setWidth(innerW)
+        self.listbox:setHeight(listH)
+    end
+
+    local btnRow1Y = self.height - (btnH * 2 + rowGap) - pad
+    local btnRow2Y = self.height - btnH - pad
+
+    local w1 = math.floor((innerW - colGap * 2) / 3)
+    local w2 = w1
+    local w3 = innerW - colGap * 2 - w1 - w2
+
+    if self.refreshBtn then
+        self.refreshBtn:setX(pad)
+        self.refreshBtn:setY(btnRow1Y)
+        self.refreshBtn:setWidth(w1)
+    end
+    if self.spawnBtn then
+        self.spawnBtn:setX(pad + w1 + colGap)
+        self.spawnBtn:setY(btnRow1Y)
+        self.spawnBtn:setWidth(w2)
+    end
+    if self.teleportBtn then
+        self.teleportBtn:setX(pad + w1 + colGap + w2 + colGap)
+        self.teleportBtn:setY(btnRow1Y)
+        self.teleportBtn:setWidth(w3)
+    end
+
+    local b1 = math.floor((innerW - colGap) / 2)
+    local b2 = innerW - colGap - b1
+    if self.inspectBtn then
+        self.inspectBtn:setX(pad)
+        self.inspectBtn:setY(btnRow2Y)
+        self.inspectBtn:setWidth(b1)
+    end
+    if self.cheatBtn then
+        self.cheatBtn:setX(pad + b1 + colGap)
+        self.cheatBtn:setY(btnRow2Y)
+        self.cheatBtn:setWidth(b2)
+    end
+end
+
+function SpawnWindow:onResize()
+    ISCollapsableWindow.onResize(self)
+    self:layoutButtons()
 end
 
 function SpawnWindow:reloadNpcs()
@@ -456,7 +514,7 @@ function LivingTeleportUI.toggleWindow()
     end
     local sw = getCore():getScreenWidth()
     local sh = getCore():getScreenHeight()
-    local w, h = 620, 446
+    local w, h = 640, 456
     win = SpawnWindow:new(math.floor((sw - w) / 2), math.floor((sh - h) / 2), w, h)
     win:initialise()
     win:addToUIManager()

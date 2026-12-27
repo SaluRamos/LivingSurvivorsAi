@@ -137,6 +137,9 @@ function DetailsWindow:refreshStatusLabels()
     if self.immortalBox then
         self.immortalBox:setSelected(1, LivingWorldNPC.isNpcImmortal(self.npcId))
     end
+    if self.combatBox then
+        self.combatBox:setSelected(1, LivingWorldNPC.isNpcCombatEnabled(self.npcId))
+    end
     if self.hostileBox then
         self.hostileBox:setSelected(1, LivingWorldNPC.isNpcForceHostile(self.npcId))
     end
@@ -217,7 +220,7 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
     local sw = (type(getCore) == "function" and getCore() and getCore():getScreenWidth()) or 1280
     local sh = (type(getCore) == "function" and getCore() and getCore():getScreenHeight()) or 720
     local targetW = (tabName == "skills") and 460 or 520
-    local targetH = (tabName == "skills") and math.min(680, math.max(460, sh - 80)) or 540
+    local targetH = (tabName == "skills") and math.min(680, math.max(460, sh - 80)) or 572
     self:setWidth(targetW)
     self:setHeight(targetH)
     if self:getX() + targetW > sw then
@@ -256,11 +259,17 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
         self.closeBtn:setX(targetW - pad - 96)
         self.closeBtn:setY(targetH - 36)
     end
+    if self.saveRadiusBtn then
+        self.saveRadiusBtn:setY(targetH - 36)
+    end
     if self.healBtn then
         self.healBtn:setY(targetH - 36)
     end
     if self.killBtn then
         self.killBtn:setY(targetH - 36)
+    end
+    if self.zombifyBtn then
+        self.zombifyBtn:setY(targetH - 36)
     end
 end
 
@@ -570,6 +579,13 @@ function DetailsWindow:createChildren()
     addInfo(self.immortalBox)
     iy = iy + 22
 
+    self.combatBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onCombatToggle)
+    self.combatBox:initialise()
+    self.combatBox:instantiate()
+    self.combatBox:addOption("Combate (atacar zumbis)")
+    addInfo(self.combatBox)
+    iy = iy + 22
+
     self.hostileBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onHostileToggle)
     self.hostileBox:initialise()
     self.hostileBox:instantiate()
@@ -647,14 +663,16 @@ function DetailsWindow:createChildren()
     micHint:initialise()
     addInfo(micHint)
 
-    self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 118, 24, "Salvar Raios", self, function()
-        self:onSaveWanderRadius()
+    self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 92, 24, "Salvar", self, function()
+        self:onSaveAll()
     end)
     self.saveRadiusBtn:initialise()
     self.saveRadiusBtn:instantiate()
+    self.saveRadiusBtn.backgroundColor = { r = 0.12, g = 0.34, b = 0.56, a = 0.96 }
+    self.saveRadiusBtn.borderColor = { r = 0.38, g = 0.74, b = 0.98, a = 1.0 }
     addInfo(self.saveRadiusBtn)
 
-    self.killBtn = ISButton:new(pad + 128, self.height - 36, 104, 24, "Matar NPC", self, function()
+    self.killBtn = ISButton:new(pad + 100, self.height - 36, 100, 24, "Matar NPC", self, function()
         LivingWorldNPC.killNpc(self.npcId)
     end)
     self.killBtn:initialise()
@@ -662,6 +680,15 @@ function DetailsWindow:createChildren()
     self.killBtn.backgroundColor = { r = 0.48, g = 0.12, b = 0.12, a = 0.96 }
     self.killBtn.borderColor = { r = 0.85, g = 0.30, b = 0.30, a = 1.0 }
     addInfo(self.killBtn)
+
+    self.zombifyBtn = ISButton:new(pad + 208, self.height - 36, 104, 24, "Zumbificar", self, function()
+        LivingWorldNPC.zombifyNpc(self.npcId)
+    end)
+    self.zombifyBtn:initialise()
+    self.zombifyBtn:instantiate()
+    self.zombifyBtn.backgroundColor = { r = 0.24, g = 0.42, b = 0.16, a = 0.96 }
+    self.zombifyBtn.borderColor = { r = 0.56, g = 0.88, b = 0.36, a = 1.0 }
+    addInfo(self.zombifyBtn)
 
     -- ===== ABA HABILIDADES (fundo preto, colapsavel, quadrados alinhados a direita, estilo PZ) =====
     self.collapsedGroups = self.collapsedGroups or {}
@@ -857,6 +884,10 @@ function DetailsWindow:onImmortalToggle(index, selected)
     LivingWorldNPC.setNpcImmortal(self.npcId, selected == true)
 end
 
+function DetailsWindow:onCombatToggle(index, selected)
+    LivingWorldNPC.setNpcCombatEnabled(self.npcId, selected == true)
+end
+
 function DetailsWindow:onHostileToggle(index, selected)
     LivingWorldNPC.setNpcForceHostile(self.npcId, selected == true)
 end
@@ -869,22 +900,62 @@ function DetailsWindow:onInfectToggle(index, selected)
     LivingWorldNPC.setNpcCanBeInfected(self.npcId, selected == true)
 end
 
-function DetailsWindow:onSaveWanderRadius()
+function DetailsWindow:onSaveAll()
     local chase = self.chaseRadiusEntry and LivingWorldNPC.setNpcChaseSafeRadius(self.npcId, self.chaseRadiusEntry:getText()) or LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)
     local idle = self.idleRadiusEntry and LivingWorldNPC.setNpcIdleSafeRadius(self.npcId, self.idleRadiusEntry:getText()) or LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)
     local wander = self.wanderRadiusEntry and LivingWorldNPC.setNpcWanderRadius(self.npcId, self.wanderRadiusEntry:getText()) or LivingWorldNPC.getNpcWanderRadius(self.npcId)
     local restR = self.restRadiusEntry and LivingWorldNPC.setNpcRestRadius(self.npcId, self.restRadiusEntry:getText()) or LivingWorldNPC.getNpcRestRadius(self.npcId)
     local zChance = self.zombieSwitchEntry and LivingWorldNPC.setZombieChangeTargetChance(self.npcId, self.zombieSwitchEntry:getText()) or LivingWorldNPC.getZombieChangeTargetChance(self.npcId)
-    if self.chaseRadiusEntry then self.chaseRadiusEntry:setText(tostring(chase)) end
-    if self.idleRadiusEntry then self.idleRadiusEntry:setText(tostring(idle)) end
-    if self.wanderRadiusEntry then self.wanderRadiusEntry:setText(tostring(wander)) end
-    if self.restRadiusEntry then self.restRadiusEntry:setText(tostring(restR)) end
-    if self.zombieSwitchEntry then self.zombieSwitchEntry:setText(string.format("%.2f", zChance)) end
+
+    local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+    if s then
+        if self.trustSlider then
+            s.trustScore = math.max(0.0, math.min(1.0, tonumber(self.trustSlider.value) or s.trustScore or 0.5))
+        end
+        if self.friendSlider then
+            s.friendshipScore = math.max(0.0, math.min(1.0, tonumber(self.friendSlider.value) or s.friendshipScore or 0.5))
+        end
+        if self.romanceSlider then
+            s.romanceScore = ((tonumber(s.age) or 30) < 18) and 0.0
+                or math.max(0.0, math.min(1.0, tonumber(self.romanceSlider.value) or s.romanceScore or 0.0))
+        end
+
+        if self.followBox then s.order = self.followBox:isSelected(1) and "Seguindo" or "Aguardando" end
+        if self.immortalBox then
+            s.immortal = (self.immortalBox:isSelected(1) == true)
+            LivingWorldNPC.immortalState[self.npcId] = s.immortal
+        end
+        if self.combatBox then s.combatEnabled = (self.combatBox:isSelected(1) == true) end
+        if self.hostileBox then s.forceHostile = (self.hostileBox:isSelected(1) == true) end
+        if self.restBox then s.resting = (self.restBox:isSelected(1) == true) end
+        if self.infectBox then s.canBeInfected = (self.infectBox:isSelected(1) == true) end
+
+        local ch = LivingWorldNPC.findExistingCompanion(self.npcId)
+        if ch and not ch:isDead() then
+            s.worldPos = {
+                x = tonumber(ch:getX()) or 0,
+                y = tonumber(ch:getY()) or 0,
+                z = math.floor((tonumber(ch:getZ()) or 0) + 0.5),
+                active = true
+            }
+            if type(LivingWorldNPC.saveNpcInventory) == "function" then
+                LivingWorldNPC.saveNpcInventory(ch, self.npcId)
+            end
+        end
+        LivingSurvivorData.syncToSave(s)
+        LivingBridgeClient.sendStatusUpdate(self.npcId, s.trustScore, s.friendshipScore, s.romanceScore)
+    end
+
+    self:refreshStatusLabels()
     local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
         or (type(getPlayer) == "function" and getPlayer() or nil)
     if player and type(player.Say) == "function" then
-        pcall(player.Say, player, string.format("Salvo: fuga=%dm | calma=%dm | vagar=%dm | descanso=%dm | troca=%d%%.", chase, idle, wander, restR, math.floor(zChance * 100 + 0.5)))
+        pcall(player.Say, player, string.format("NPC salvo (fuga=%dm | calma=%dm | vagar=%dm | descanso=%dm | troca=%d%%).", chase, idle, wander, restR, math.floor(zChance * 100 + 0.5)))
     end
+end
+
+function DetailsWindow:onSaveWanderRadius()
+    return self:onSaveAll()
 end
 
 function DetailsWindow:close()
@@ -1006,7 +1077,7 @@ function LivingNpcDetailsUI.open(npcId)
     local sw = getCore():getScreenWidth()
     local sh = getCore():getScreenHeight()
     local w = 520
-    local h = 540
+    local h = 572
     local offset = (openCount % 6) * 28
     local x = math.max(10, math.min(sw - w - 10, math.floor((sw - w) / 2) + offset))
     local y = math.max(10, math.min(sh - h - 10, math.floor((sh - h) / 2) + offset))

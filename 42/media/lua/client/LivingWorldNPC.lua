@@ -474,7 +474,7 @@ function LivingWorldNPC.onTick()
             if immortal then
                 LivingWorldNPC.attractNearbyZombiesToNpc(char, 18.0)
             end
-            LivingWorldNPC.equipBestWeaponFromInventory(char)
+            LivingWorldNPC.equipBestWeaponFromInventory(char, npc.id, 0, false)
             LivingWorldNPC.updateZombieTargetSwitching(char, p, npc.id)
 
             local hasLos = LivingWorldNPC.hasLineOfSight(p, char)
@@ -544,11 +544,23 @@ function LivingWorldNPC.onTick()
 
             -- Histerese: inicia fuga ao entrar no raio seguro; so para quando sair de raioSeguro + 3m
             local shouldFlee = threat.threatened or (st.mode == "fleeing" and not threat.shouldStopFlee)
+            local combatEnabled = (type(LivingWorldNPC.isNpcCombatEnabled) == "function") and LivingWorldNPC.isNpcCombatEnabled(npc.id)
+            local wantsCombat = combatEnabled and (
+                threat.chased
+                or (threat.nearestDist <= 6.5)
+                or (st.mode == "combat" and threat.nearestDist <= 10.0)
+            )
 
             local trustScore = (s and tonumber(s.trustScore)) or 0.5
             local forceHostile = LivingWorldNPC.isNpcForceHostile(npc.id)
             local isMigrating = (st.mode == "migrating" and st.migrationTargetX and st.migrationTargetY)
             local isHostileToPlayer = (not isMigrating) and (forceHostile or (trustScore < 0.20))
+
+            local inActiveCombat = false
+            if (not isMigrating) and (not isHostileToPlayer) and wantsCombat and type(LivingWorldNPC.stepZombieCombat) == "function" then
+                clearNpcRestState(st, char)
+                inActiveCombat = LivingWorldNPC.stepZombieCombat(char, npc.id, p, st, threat, order, followDist, dist)
+            end
 
             if isMigrating then
                 local distMig = math.sqrt((st.migrationTargetX - cX)^2 + (st.migrationTargetY - cY)^2)
@@ -580,7 +592,14 @@ function LivingWorldNPC.onTick()
                 LivingWorldNPC.stepHostileAttackOnPlayer(char, p, npc.id, trustScore, st)
                 if md then md.isCrouching = false end
                 isRunningNow = true
-            elseif shouldFlee then
+            elseif inActiveCombat then
+                st.mode = "combat"
+                st.fleeTargetX = nil
+                st.fleeTargetY = nil
+                st.fleeTargetZ = nil
+                if md then md.isCrouching = false end
+                isRunningNow = true
+            elseif shouldFlee and (not combatEnabled) then
                 st.mode = "fleeing"
                 local distToFleeTarget = (st.fleeTargetX and st.fleeTargetY)
                     and math.sqrt((st.fleeTargetX - cX)^2 + (st.fleeTargetY - cY)^2)
@@ -793,10 +812,11 @@ function LivingWorldNPC.onTick()
                 end
             end)
 
-            local isMovingNow = (md and md.isMoving == true) or st.mode == "hostile" or st.mode == "fleeing" or st.mode == "returning" or st.mode == "wandering" or (order == "Seguindo" and dist > followDist)
+            local isMovingNow = (md and md.isMoving == true) or st.mode == "hostile" or st.mode == "combat" or st.mode == "fleeing" or st.mode == "returning" or st.mode == "wandering" or (order == "Seguindo" and dist > followDist)
             local canRun = (not legState.limping) and (not tempInfo.speedPenalty)
             local runNow = canRun and (
                 (st.mode == "hostile")
+                or (st.mode == "combat")
                 or ((st.mode == "fleeing") and isRunningNow)
                 or (isMovingNow and st.mode == "normal" and (isRunningNow or dist > 6.0 or p:isRunning() or p:isSprinting()))
             )

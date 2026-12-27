@@ -91,6 +91,7 @@ function LivingSurvivorData.syncToSave(survivor)
     rec.romanceLabel = (age < 18) and "" or tostring(survivor.romanceLabel or rec.romanceLabel or "")
     rec.order = (survivor.order == "Seguindo") and "Seguindo" or "Aguardando"
     rec.immortal = (survivor.immortal ~= false)
+    rec.combatEnabled = (survivor.combatEnabled ~= false)
     rec.forceHostile = (survivor.forceHostile == true)
     rec.resting = (survivor.resting == true)
     rec.canBeInfected = (survivor.canBeInfected == true)
@@ -132,6 +133,10 @@ function LivingSurvivorData.syncToSave(survivor)
     local ir = tonumber(survivor.idleSafeRadius)
     if ir and ir > 0 then
         rec.idleSafeRadius = math.max(2, math.min(100, math.floor(ir + 0.5)))
+    end
+    local rr = tonumber(survivor.restRadius)
+    if rr and rr > 0 then
+        rec.restRadius = math.max(2, math.min(100, math.floor(rr + 0.5)))
     end
     local zc = tonumber(survivor.zombieChangeTargetChanceWhenProvocated)
     if zc ~= nil then
@@ -195,6 +200,7 @@ local function buildFromRoster(npc, fallbackId)
         romanceLabel = rLabel,
         order = (saved and saved.order == "Seguindo") and "Seguindo" or "Aguardando",
         immortal = (saved == nil or saved.immortal ~= false),
+        combatEnabled = (saved == nil or saved.combatEnabled ~= false),
         forceHostile = (saved and saved.forceHostile == true) or false,
         resting = (saved and saved.resting == true) or false,
         canBeInfected = (saved and saved.canBeInfected == true) or false,
@@ -222,6 +228,9 @@ local function buildFromRoster(npc, fallbackId)
         idleSafeRadius = (saved and tonumber(saved.idleSafeRadius) and tonumber(saved.idleSafeRadius) > 0)
             and math.max(2, math.min(100, math.floor(tonumber(saved.idleSafeRadius) + 0.5)))
             or 8,
+        restRadius = (saved and tonumber(saved.restRadius) and tonumber(saved.restRadius) > 0)
+            and math.max(2, math.min(100, math.floor(tonumber(saved.restRadius) + 0.5)))
+            or 14,
         zombieChangeTargetChanceWhenProvocated = (saved and tonumber(saved.zombieChangeTargetChanceWhenProvocated) ~= nil)
             and math.max(0.0, math.min(1.0, tonumber(saved.zombieChangeTargetChanceWhenProvocated)))
             or 0.5,

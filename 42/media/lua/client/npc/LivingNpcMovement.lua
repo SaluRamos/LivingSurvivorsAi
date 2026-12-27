@@ -577,10 +577,24 @@ function LivingWorldNPC.maintainHumanPosture(shell, isMoving, isRunning)
         safeSetVar(shell, "ALifeWalkSpeed", "1.04")
         safeSetVar(shell, "ALifeRunSpeed", "1.02")
         safeSetVar(shell, "ALifeSprintSpeed", "1.02")
-        safeSetVar(shell, "bPathfind", isMoving == true)
-        safeSetVar(shell, "bMoving", isMoving == true)
-        safeSetVar(shell, "BumpDone", true)
-        safeSetVar(shell, "BumpAnimFinished", true)
+        if ActorLib and ActorLib.applyWeaponStance then
+            ActorLib.applyWeaponStance(shell, md and md.livingWeaponStance or nil)
+        end
+
+        local curState = type(shell.getCurrentState) == "function" and shell:getCurrentState() or nil
+        local inAttackAnim = false
+        if md and md.livingAttackAnimUntilMs and getNowMs() < md.livingAttackAnimUntilMs then
+            inAttackAnim = true
+        elseif BumpedState ~= nil and curState == BumpedState.instance() then
+            inAttackAnim = true
+        end
+
+        safeSetVar(shell, "bPathfind", (not inAttackAnim) and (isMoving == true))
+        safeSetVar(shell, "bMoving", (not inAttackAnim) and (isMoving == true))
+        if not inAttackAnim then
+            safeSetVar(shell, "BumpDone", true)
+            safeSetVar(shell, "BumpAnimFinished", true)
+        end
         safeSetVar(shell, "BumpFall", false)
         safeSetVar(shell, "bCrawler", false)
         safeSetVar(shell, "bCrawling", false)
@@ -666,6 +680,10 @@ end
 function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
     if not shell or shell:isDead() then return false end
     if ActorLib and ActorLib.isPoseLocked(shell) then return false end
+    local mdPre = type(shell.getModData) == "function" and shell:getModData() or nil
+    if mdPre and mdPre.livingAttackAnimUntilMs and getNowMs() < mdPre.livingAttackAnimUntilMs then
+        return true
+    end
     if type(shell.getPathFindBehavior2) ~= "function" then return false end
     if LivingWorldNPC.isTraversingFenceOrWindow(shell) then return true end
 
@@ -732,7 +750,8 @@ function LivingWorldNPC.stopMove(shell)
         end
         if not (ActorLib and ActorLib.isPoseLocked(shell)) then
             LivingWorldNPC.maintainHumanPosture(shell, false, false)
-            if ZombieIdleState ~= nil then
+            local inAttackAnim = md and md.livingAttackAnimUntilMs and getNowMs() < md.livingAttackAnimUntilMs
+            if (not inAttackAnim) and ZombieIdleState ~= nil then
                 safeCall(shell, "changeState", ZombieIdleState.instance())
             end
         end

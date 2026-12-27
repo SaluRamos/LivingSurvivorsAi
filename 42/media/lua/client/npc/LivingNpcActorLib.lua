@@ -456,6 +456,23 @@ function ActorLib.clearPoseLock(char, restoreX, restoreY, restoreZ)
     end
 end
 
+function ActorLib.applyWeaponStance(char, stance)
+    if not char then return end
+    pcall(function()
+        if type(stance) == "table" and stance.weaponHeld == true then
+            char:setVariable("ALifeWeaponHeld", true)
+            char:setVariable("ALifeAimWalk", stance.aimWalk == true)
+            char:setVariable("ALifeArms", tostring(stance.arms or "melee"))
+            char:setVariable("ALifeGrip", tostring(stance.grip or "1hand"))
+            char:setVariable("ALifeCombatSpeed", tostring(stance.combatSpeed or "1.0"))
+        else
+            char:setVariable("ALifeWeaponHeld", false)
+            char:setVariable("ALifeAimWalk", false)
+            char:setVariable("ALifeCombatSpeed", "1.0")
+        end
+    end)
+end
+
 function ActorLib.onZombieUpdate(char)
     if not char then return end
     local okDead, dead = pcall(function() return char:isDead() end)
@@ -474,6 +491,32 @@ function ActorLib.onZombieUpdate(char)
             char:setVariable("FenceLungeX", 0.0)
             char:setVariable("FenceLungeY", 0.0)
         end)
+    end
+
+    -- Keep active combat swing/shoot animation clean at 60 FPS without falling
+    local md = char.getModData and char:getModData() or nil
+    if md and md.livingAttackAnimUntilMs then
+        local now = ActorLib.nowMs()
+        local finished = false
+        pcall(function()
+            if char.getVariableBoolean and char:getVariableBoolean("BumpAnimFinished") then
+                finished = true
+            end
+        end)
+        if finished or now >= md.livingAttackAnimUntilMs then
+            md.livingAttackAnimUntilMs = nil
+            pcall(function()
+                if BumpedState ~= nil and char.getCurrentState and char:getCurrentState() == BumpedState.instance() and ZombieIdleState ~= nil then
+                    char:changeState(ZombieIdleState.instance())
+                end
+            end)
+        else
+            pcall(function()
+                if char.setBumpFall then char:setBumpFall(false) end
+                char:setVariable("BumpFall", false)
+                char:setVariable("ALifeActor", true)
+            end)
+        end
     end
 
     local lock = ActorLib.getPoseLock(char)

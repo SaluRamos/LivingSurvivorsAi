@@ -568,7 +568,7 @@ function DetailsWindow:createChildren()
     self.followBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onFollowToggle)
     self.followBox:initialise()
     self.followBox:instantiate()
-    self.followBox:addOption("Seguir")
+    self.followBox:addOption("Seguir [F7]")
     addInfo(self.followBox)
     iy = iy + 22
 

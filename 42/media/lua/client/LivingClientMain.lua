@@ -3,8 +3,9 @@
     Arquivo: 42/media/lua/client/LivingClientMain.lua
     Funcionalidades do Mod:
       1. Tecla F8 abre seletor de NPCs do servidor (living_npc_roster.json) e spawna o escolhido ao seu lado.
-      2. Botao direito no NPC -> "Inspecionar NPC" (switches de Seguir e Imortalidade + status de Confianca, Amizade e Romance).
-      3. Push-to-Talk (PTT): segure a tecla V perto do NPC para gravar o microfone e solte para enviar o prompt.
+      2. Tecla F7 alterna rapidamente o switch "Seguir" dos NPCs ativos (ou G olhando em 1a pessoa).
+      3. Botao direito no NPC -> "Inspecionar NPC" (switches de Seguir e Imortalidade + status de Confianca, Amizade e Romance).
+      4. Push-to-Talk (PTT): segure a tecla V perto do NPC para gravar o microfone e solte para enviar o prompt.
 --]]
 
 require "LivingJSON"

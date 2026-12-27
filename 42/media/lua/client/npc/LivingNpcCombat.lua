@@ -358,6 +358,9 @@ function LivingWorldNPC.killNpc(survivorId, shell)
     if LivingWorldNPC._overheadBubbles then
         LivingWorldNPC._overheadBubbles[survivorId] = nil
     end
+    if LivingWorldNPC._lastPlayerHitMs then
+        LivingWorldNPC._lastPlayerHitMs[survivorId] = nil
+    end
 
     if LivingNpcDetailsUI and type(LivingNpcDetailsUI.closeIfOpen) == "function" then
         LivingNpcDetailsUI.closeIfOpen(survivorId)
@@ -817,7 +820,11 @@ function LivingWorldNPC.installProtectionHooks()
                 local isDupNpcCorpse = false
                 pcall(function()
                     local md = type(corpse.getModData) == "function" and corpse:getModData() or nil
-                    if md and (md.livingSurvivorId ~= nil or md.ProjectALifeOwned == true or md.ProjectALifeActor == true) then
+                    if md and md.livingZombifiedCorpse == true then
+                        -- Cadaver de um NPC zumbificado que morreu em combate: deve permanecer no chao normalmente.
+                        return
+                    end
+                    if md and (md.livingSurvivorId ~= nil or md.isLivingSurvivor == true or md.ProjectALifeOwned == true or md.ProjectALifeActor == true or LivingWorldNPC.isLivingSurvivorUid(md.ProjectALifeUID)) then
                         -- Se a morte foi real (HP zerou / permitido morrer), copia inventario exato e NAO interfere no Visceral
                         if md.livingAllowDeath == true then
                             local deadId = md.livingSurvivorId
@@ -858,7 +865,7 @@ function LivingWorldNPC.installProtectionHooks()
                                 end
 
                                 -- Se foi solicitada zumbificacao, converte o cadaver real em zumbi hostil
-                                -- removendo as tags ALife antes do reanimate() copiar o modData.
+                                -- removendo todas as tags ALife/NPC antes do reanimate() copiar o modData.
                                 if LivingWorldNPC._pendingZombify and LivingWorldNPC._pendingZombify[deadId] then
                                     LivingWorldNPC._pendingZombify[deadId] = nil
                                     pcall(function()
@@ -871,9 +878,16 @@ function LivingWorldNPC.installProtectionHooks()
                                         md.ProjectALifeOwned = nil
                                         md.ProjectALifeActor = nil
                                         md.ProjectALifeUID = nil
+                                        md.ProjectALifeGeneration = nil
                                         md.ProjectALifeFactionId = nil
                                         md.livingPoseLock = nil
                                         md.livingWeaponStance = nil
+                                        md.livingActiveLowClimb = nil
+                                        md.livingWallClimb = nil
+                                        md.livingDoorDetour = nil
+                                        md.livingActiveWindowClimb = nil
+                                        md.livingAllowWindowClimbUntilMs = nil
+                                        md.livingZombifiedCorpse = true
                                         if type(corpse.setFakeDead) == "function" then corpse:setFakeDead(false) end
                                         if type(corpse.reanimateNow) == "function" then
                                             corpse:reanimateNow()
@@ -897,29 +911,6 @@ function LivingWorldNPC.installProtectionHooks()
                             local alive = LivingWorldNPC.findExistingCompanion(sId)
                             if (alive and not alive:isDead()) or LivingWorldNPC.isNpcImmortal(sId) then
                                 isDupNpcCorpse = true
-                            end
-                        end
-                    end
-
-                    -- Fallback: se um corpo brotar colado a um NPC vivo logo apos um golpe do jogador
-                    if not isDupNpcCorpse then
-                        local bx = type(corpse.getX) == "function" and corpse:getX() or nil
-                        local by = type(corpse.getY) == "function" and corpse:getY() or nil
-                        local bz = type(corpse.getZ) == "function" and corpse:getZ() or 0
-                        if bx and by then
-                            local nowMs = getNowMs()
-                            for sId, lastHit in pairs(LivingWorldNPC._lastPlayerHitMs or {}) do
-                                if (nowMs - (lastHit or 0)) < 2500 then
-                                    local alive = LivingWorldNPC.findExistingCompanion(sId)
-                                    if alive and not alive:isDead() then
-                                        local d = math.sqrt((alive:getX() - bx)^2 + (alive:getY() - by)^2)
-                                        local dz = math.abs((alive:getZ() or 0) - (bz or 0))
-                                        if d <= 1.8 and dz < 0.8 then
-                                            isDupNpcCorpse = true
-                                            break
-                                        end
-                                    end
-                                end
                             end
                         end
                     end

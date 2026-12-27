@@ -222,12 +222,9 @@ function LivingWorldNPC.clearNpcVisualDamage(char)
                     if type(iv.removeBlood) == "function" then iv:removeBlood() end
                     if type(iv.removeDirt) == "function" then iv:removeDirt() end
                     if type(iv.clearHoles) == "function" then iv:clearHoles() end
-                    if BloodBodyPartType and type(BloodBodyPartType.FromIndex) == "function" and type(iv.setHole) == "function" then
+                    if type(iv.removeHole) == "function" then
                         for bi = 0, 16 do
-                            pcall(function()
-                                local bpt = BloodBodyPartType.FromIndex(bi)
-                                if bpt and type(iv.removeHole) == "function" then iv:removeHole(bpt) end
-                            end)
+                            pcall(iv.removeHole, iv, bi)
                         end
                     end
                 end

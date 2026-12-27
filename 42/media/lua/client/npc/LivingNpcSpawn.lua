@@ -172,7 +172,8 @@ local function purgeDeserializedZombieCloneNear(x, y, z, radiusTiles)
     local fz = math.floor(tonumber(z) or 0)
     for i = zList:size() - 1, 0, -1 do
         local zb = zList:get(i)
-        if zb and not LivingWorldNPC.isLivingSurvivorShell(zb) then
+        local zbMd = zb and type(zb.getModData) == "function" and zb:getModData() or nil
+        if zb and not LivingWorldNPC.isLivingSurvivorShell(zb) and not (zbMd and zbMd.livingZombifiedCorpse == true) then
             local dz = math.abs(math.floor(tonumber(zb:getZ()) or 0) - fz)
             if dz == 0 then
                 local dx = (tonumber(zb:getX()) or 0) - x

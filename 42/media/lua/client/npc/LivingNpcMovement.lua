@@ -1816,7 +1816,90 @@ function LivingWorldNPC.setFollowOrder(survivorId, shouldFollow)
             LivingWorldNPC.sayNpcOverhead(survivorId, "Esperando aqui.")
         end
     end
+    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        LivingNpcDetailsUI.refreshIfOpen(survivorId)
+    end
     return true
+end
+
+LivingWorldNPC.FOLLOW_TOGGLE_KEY = (Keyboard and Keyboard.KEY_F7) or 65
+
+function LivingWorldNPC.toggleFollowOrderShortcut()
+    local targetIds = {}
+
+    -- 1. Se o jogador estiver olhando diretamente para um NPC em primeira pessoa (Viewpoint), alterna esse NPC
+    if LivingViewpointHUD and type(LivingViewpointHUD.getTargetedNpcId) == "function" then
+        local targeted = LivingViewpointHUD.getTargetedNpcId()
+        if targeted then
+            targetIds = { targeted }
+        end
+    end
+
+    -- 2. Se houver janela "Inspecionar NPC" aberta, alterna o NPC da janela em foco
+    if #targetIds == 0 and LivingNpcDetailsUI and LivingNpcDetailsUI.window
+        and type(LivingNpcDetailsUI.window.getIsVisible) == "function"
+        and LivingNpcDetailsUI.window:getIsVisible() == true
+        and LivingNpcDetailsUI.window.npcId then
+        targetIds = { LivingNpcDetailsUI.window.npcId }
+    end
+
+    -- 3. Caso contrario, alterna todos os NPCs vivos spawnados no mapa
+    if #targetIds == 0 then
+        for _, npc in ipairs(LivingRoster.getNpcs(false)) do
+            local ch = LivingWorldNPC.findExistingCompanion(npc.id)
+            if ch and not ch:isDead() then
+                table.insert(targetIds, npc.id)
+            end
+        end
+    end
+
+    if #targetIds == 0 then
+        local p = type(getPlayer) == "function" and getPlayer() or nil
+        if p and type(p.Say) == "function" then
+            pcall(p.Say, p, "Nenhum NPC ativo para alternar Seguir (use F8).")
+        end
+        return false
+    end
+
+    local nextFollow = false
+    for _, id in ipairs(targetIds) do
+        local s = LivingSurvivorData.getOrCreateSurvivor(id)
+        if not s or s.order ~= "Seguindo" then
+            nextFollow = true
+            break
+        end
+    end
+
+    for _, id in ipairs(targetIds) do
+        LivingWorldNPC.setFollowOrder(id, nextFollow)
+    end
+
+    local p = type(getPlayer) == "function" and getPlayer() or nil
+    if p and type(p.Say) == "function" then
+        pcall(p.Say, p, nextFollow and "NPCs: Seguir ATIVADO [F7]" or "NPCs: Seguir DESATIVADO [F7]")
+    end
+    return true
+end
+
+local function onFollowShortcutKeyPressed(key)
+    if key ~= LivingWorldNPC.FOLLOW_TOGGLE_KEY then return end
+    if type(isGamePaused) == "function" then
+        local ok, paused = pcall(isGamePaused)
+        if ok and paused == true then return end
+    end
+    if type(MainScreen) == "table" and MainScreen.instance and MainScreen.instance.getIsVisible and MainScreen.instance:getIsVisible() then
+        return
+    end
+    if type(getCore) == "function" and getCore() and type(getCore().isChatActive) == "function" then
+        local okC, chat = pcall(getCore().isChatActive, getCore())
+        if okC and chat == true then return end
+    end
+    LivingWorldNPC.toggleFollowOrderShortcut()
+end
+
+if not LivingWorldNPC._installedFollowShortcut and Events and Events.OnKeyPressed and type(Events.OnKeyPressed.Add) == "function" then
+    LivingWorldNPC._installedFollowShortcut = true
+    Events.OnKeyPressed.Add(onFollowShortcutKeyPressed)
 end
 
 

@@ -242,6 +242,7 @@ function ActorLib.clearActionAnimVars(char)
             char:clearVariable("SitOnFurnitureAnim")
             char:clearVariable("ALifeSitFurniture")
             char:clearVariable("ALifeSitGround")
+            char:clearVariable("ALifeRestAction")
             char:clearVariable("ALifeDriving")
             char:clearVariable("ALifeDrivingSeated")
             char:clearVariable("ALifeClimbWallStart")
@@ -255,6 +256,7 @@ function ActorLib.clearActionAnimVars(char)
         else
             char:setVariable("ALifeSitFurniture", false)
             char:setVariable("ALifeSitGround", false)
+            char:setVariable("ALifeRestAction", "")
             char:setVariable("ALifeDriving", false)
             char:setVariable("ALifeDrivingSeated", false)
             char:setVariable("ALifeClimbWallStart", false)
@@ -416,6 +418,11 @@ function ActorLib.applyPoseLockFrame(char, lock)
                 char:setVariable("SitOnFurnitureStarted", true)
                 char:setVariable("ALifeSitFurniture", true)
                 char:setVariable("ALifeSitGround", false)
+                if char.clearVariable then
+                    char:clearVariable("ALifeRestAction")
+                else
+                    char:setVariable("ALifeRestAction", "")
+                end
                 char:setVariable("ALifeDriving", false)
                 char:setVariable("ALifeDrivingSeated", false)
             end)
@@ -426,8 +433,43 @@ function ActorLib.applyPoseLockFrame(char, lock)
             if char.setSitOnFurnitureObject then char:setSitOnFurnitureObject(nil) end
             char:setVariable("ALifeSitGround", true)
             char:setVariable("ALifeSitFurniture", false)
+            if lock.restAction and lock.restAction ~= "" then
+                char:setVariable("ALifeRestAction", tostring(lock.restAction))
+            elseif char.clearVariable then
+                char:clearVariable("ALifeRestAction")
+            else
+                char:setVariable("ALifeRestAction", "")
+            end
+            if char.setHideWeaponModel then
+                char:setHideWeaponModel(lock.restAction ~= nil and lock.restAction ~= "" or lock.hideWeapon == true)
+            end
             char:setVariable("ALifeDriving", false)
             char:setVariable("ALifeDrivingSeated", false)
+        end)
+    elseif lock.mode == "rest_action" then
+        pcall(function()
+            if char.setSittingOnFurniture then char:setSittingOnFurniture(false) end
+            if char.setSitOnFurnitureObject then char:setSitOnFurnitureObject(nil) end
+            if char.clearVariable then
+                char:clearVariable("SitOnFurnitureDirection")
+                char:clearVariable("SitOnFurnitureStarted")
+            else
+                char:setVariable("SitOnFurnitureStarted", false)
+            end
+            char:setVariable("ALifeSitFurniture", false)
+            char:setVariable("ALifeSitGround", false)
+            char:setVariable("ALifeDriving", false)
+            char:setVariable("ALifeDrivingSeated", false)
+            if lock.restAction and lock.restAction ~= "" then
+                char:setVariable("ALifeRestAction", tostring(lock.restAction))
+            elseif char.clearVariable then
+                char:clearVariable("ALifeRestAction")
+            else
+                char:setVariable("ALifeRestAction", "")
+            end
+            if char.setHideWeaponModel then
+                char:setHideWeaponModel(lock.hideWeapon ~= false)
+            end
         end)
     elseif lock.mode == "in_vehicle" then
         local veh = lock.vehicle
@@ -935,6 +977,28 @@ function ActorLib.enterGroundSit(char, x, y, z, dir)
         ignoreMovement = true,
         clearMoveVars = true,
         hideWeapon = false,
+    }) ~= nil
+end
+
+function ActorLib.enterRestAction(char, restAction, x, y, z, dir)
+    if not char or not restAction or restAction == "" then return false end
+    ActorLib.cancelMove(char)
+    ActorLib.ensureHumanVariables(char)
+    local isoDir = ActorLib.stringToDir(dir) or (char.getDir and char:getDir()) or IsoDirections.S
+    return ActorLib.setPoseLock(char, {
+        mode = "rest_action",
+        restAction = tostring(restAction),
+        x = x or char:getX(),
+        y = y or char:getY(),
+        z = z or char:getZ(),
+        dir = isoDir,
+        lockPosition = true,
+        lockFacing = true,
+        forceNonSolid = true,
+        forceNonCollidable = true,
+        ignoreMovement = true,
+        clearMoveVars = true,
+        hideWeapon = true,
     }) ~= nil
 end
 

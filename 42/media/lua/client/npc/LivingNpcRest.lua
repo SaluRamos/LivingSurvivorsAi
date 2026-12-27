@@ -53,6 +53,9 @@ function LivingWorldNPC.clearNpcRestState(st, char)
         st.restPrevX = nil
         st.restPrevY = nil
         st.restStuckSinceMs = nil
+        st.restActionName = nil
+        st.restActionUntilMs = nil
+        st.restActionNextMs = nil
     end
     if char and not char:isDead() then
         LivingWorldNPC._internal.stopNpcRestVisual(char)
@@ -295,8 +298,8 @@ function LivingWorldNPC._internal.stopNpcRestVisual(char)
 
     if wasResting then
         local lock = ActorLib.getPoseLock(char)
-        if lock and (lock.mode == "sit_furniture" or lock.mode == "sit_ground") then
-            ActorLib.clearPoseLock(char, lock.approachX, lock.approachY, lock.approachZ)
+        if lock and (lock.mode == "sit_furniture" or lock.mode == "sit_ground" or lock.mode == "rest_action") then
+            ActorLib.clearPoseLock(char, lock.approachX or lock.x, lock.approachY or lock.y, lock.approachZ or lock.z)
         else
             ActorLib.clearActionAnimVars(char)
         end
@@ -305,6 +308,11 @@ function LivingWorldNPC._internal.stopNpcRestVisual(char)
     pcall(function()
         if type(char.setSitOnGround) == "function" then char:setSitOnGround(false) end
         if type(char.setOnFloor) == "function" and wasResting then char:setOnFloor(false) end
+        if type(char.clearVariable) == "function" then
+            char:clearVariable("ALifeRestAction")
+        else
+            safeSetVar(char, "ALifeRestAction", "")
+        end
         safeSetVar(char, "isResting", false)
         safeSetVar(char, "SitGround", false)
         safeSetVar(char, "Sitting", false)
@@ -313,6 +321,120 @@ function LivingWorldNPC._internal.stopNpcRestVisual(char)
             safeSetVar(char, "bOnFloor", false)
         end
     end)
+end
+
+local function randRangeMs(minMs, maxMs)
+    local span = math.max(1, maxMs - minMs)
+    local r = (ZombRand and ZombRand(span + 1)) or math.random(0, span)
+    return minMs + r
+end
+
+local function getRestFacingDir(sx, sy, player, char, plan)
+    if plan and (plan.facingDir or plan.facingStr) then
+        return plan.facingDir or plan.facingStr
+    end
+    local dir = char and char.getDir and char:getDir() or (IsoDirections and IsoDirections.S)
+    if player and sx and sy then
+        local _, dName = ActorLib.deltaToCardinalDir(player:getX() - sx, player:getY() - sy)
+        dir = ActorLib.stringToDir(dName) or dir
+    end
+    return dir
+end
+
+local function pickNextRestAction(isGround, panic)
+    local r = (ZombRand and ZombRand(100)) or math.random(0, 99)
+    -- Com panico moderado+, NPC tende a fumar ou aquecer as maos para acalmar os nervos
+    if (tonumber(panic) or 0) >= 20.0 and r < 42 then
+        return "smoke", randRangeMs(7500, 11000)
+    end
+    if isGround then
+        if r < 22 then return "doze", randRangeMs(7000, 11000) end
+        if r < 40 then return "warm_hands", randRangeMs(6500, 10000) end
+        if r < 58 then return "smoke", randRangeMs(7500, 11000) end
+        if r < 72 then return "read_book", randRangeMs(8000, 12000) end
+        if r < 82 then return "read_news", randRangeMs(7000, 10500) end
+        if r < 89 then return "yawn", 3400 end
+        if r < 94 then return "write_journal", randRangeMs(7000, 10000) end
+        if r < 97 then return "look_photo", randRangeMs(5500, 8000) end
+        return "tea_sip", randRangeMs(6000, 9000)
+    else
+        -- Cadeira / movel
+        if r < 26 then return "smoke", randRangeMs(7500, 11000) end
+        if r < 48 then return "read_book", randRangeMs(8000, 12000) end
+        if r < 64 then return "read_news", randRangeMs(7000, 10500) end
+        if r < 74 then return "yawn", 3400 end
+        if r < 84 then return "write_journal", randRangeMs(7000, 10000) end
+        if r < 92 then return "tea_sip", randRangeMs(6000, 9000) end
+        return "look_photo", randRangeMs(5500, 8000)
+    end
+end
+
+local function restoreRestingSitPose(char, st, p)
+    if not char or not st then return end
+    if st.restPlan and st.restPlan.obj and st.restFurnitureName ~= "chao" and st.restFurnitureName ~= "cama" then
+        ActorLib.enterFurnitureSit(char, st.restPlan)
+    else
+        local sx = st.restTargetX or char:getX()
+        local sy = st.restTargetY or char:getY()
+        local sz = st.restTargetZ or char:getZ()
+        local dir = getRestFacingDir(sx, sy, p, char, nil)
+        ActorLib.enterGroundSit(char, sx, sy, sz, dir)
+    end
+end
+
+function LivingWorldNPC._internal.stepNpcRestAction(char, npc, s, st, p, nowMs)
+    if not char or not st or not s then return end
+    if st.restFurnitureName == "cama" then return end
+
+    local isGround = (st.restFurnitureName == "chao" or not st.restPlan or not st.restPlan.obj)
+    if not st.restActionNextMs then
+        st.restActionNextMs = nowMs + randRangeMs(4500, 9500)
+        return
+    end
+
+    if st.restActionName then
+        if nowMs >= (st.restActionUntilMs or 0) then
+            st.restActionName = nil
+            st.restActionUntilMs = nil
+            st.restActionNextMs = nowMs + randRangeMs(9000, 16500)
+            restoreRestingSitPose(char, st, p)
+        end
+        return
+    end
+
+    if nowMs < (st.restActionNextMs or 0) then
+        return
+    end
+
+    local panic = tonumber(s.panic) or 0
+    local action, durMs = pickNextRestAction(isGround, panic)
+    local lock = ActorLib.getPoseLock(char)
+    if isGround and (action == "doze" or action == "warm_hands") and lock and lock.mode == "sit_ground" then
+        lock.restAction = action
+        lock.hideWeapon = true
+        st.restActionName = action
+        st.restActionUntilMs = nowMs + durMs
+        return
+    end
+
+    -- Acoes de pe/em frente a cadeira ou levantando brevemente do ponto no chao
+    local ax = (st.restPlan and st.restPlan.approachX) or st.restTargetX or char:getX()
+    local ay = (st.restPlan and st.restPlan.approachY) or st.restTargetY or char:getY()
+    local az = (st.restPlan and st.restPlan.approachZ) or st.restTargetZ or char:getZ()
+    local dir = getRestFacingDir(ax, ay, p, char, st.restPlan)
+    if ActorLib.enterRestAction(char, action, ax, ay, az, dir) then
+        st.restActionName = action
+        st.restActionUntilMs = nowMs + durMs
+        if action == "smoke" then
+            pcall(function()
+                if type(char.playSound) == "function" then
+                    char:playSound("Lighter")
+                end
+            end)
+        end
+    else
+        st.restActionNextMs = nowMs + 5000
+    end
 end
 
 function LivingWorldNPC._internal.applyNpcStandUp(char)
@@ -341,14 +463,15 @@ function LivingWorldNPC.updateNpcRestBehavior(char, npc, s, st, p, order, cX, cY
     if not char or char:isDead() or not st then return false end
     local nowMs = getNowMs()
 
-    -- Se ja esta sentado em movel/chao e o movel ainda existe, deixa ActorLib (60 FPS) manter a pose sem tremer
+    -- Se ja esta sentado em movel/chao (ou em acao de descanso) e o movel ainda existe, deixa ActorLib (60 FPS) manter a pose sem tremer
     if st.restPhase == "sitting" then
         local lock = ActorLib.getPoseLock(char)
-        if lock and lock.active and (lock.mode == "sit_furniture" or lock.mode == "sit_ground") then
+        if lock and lock.active and (lock.mode == "sit_furniture" or lock.mode == "sit_ground" or lock.mode == "rest_action") then
             if lock.objectInvalidated then
                 -- Movel foi desmontado/destruido enquanto NPC sentava: reavalia
                 LivingWorldNPC.clearNpcRestState(st, char)
             else
+                LivingWorldNPC._internal.stepNpcRestAction(char, npc, s, st, p, nowMs)
                 return true
             end
         end

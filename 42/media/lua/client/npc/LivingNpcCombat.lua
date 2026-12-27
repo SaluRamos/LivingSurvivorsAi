@@ -1739,13 +1739,27 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
                     if char.startMuzzleFlash then char:startMuzzleFlash() end
                 end)
 
-                -- Chance de acerto escalada por Pontaria e distancia
+                -- Chance de acerto escalada por Pontaria, distancia e panico; dano escalado pela habilidade
                 local aimLvl = loadout.skillLevel or 0
-                local hitProb = math.max(0.35, math.min(0.96, 0.58 + (aimLvl * 0.04) - (targetDist * 0.025)))
+                local panicVal = (type(LivingWorldNPC.getNpcPanic) == "function" and select(1, LivingWorldNPC.getNpcPanic(survivorId))) or 0
+                local panicAccPenalty = math.min(0.18, (panicVal / 100.0) * 0.18)
+                local hitProb = math.max(0.28, math.min(0.96, 0.58 + (aimLvl * 0.04) - (targetDist * 0.025) - panicAccPenalty))
                 local roll = ((ZombRand and ZombRand(1000)) or math.random(0, 999)) / 1000.0
+                local shotHit = false
                 if roll <= hitProb then
-                    local dmgScale = 0.85 + (aimLvl * 0.08)
-                    hitZombieWithWeapon(char, targetZ, weapon, dmgScale, 1.0)
+                    local dmg = (type(LivingWorldNPC.computeWeaponDamage) == "function")
+                        and LivingWorldNPC.computeWeaponDamage(char, survivorId, loadout)
+                        or (0.85 + (aimLvl * 0.08))
+                    shotHit = hitZombieWithWeapon(char, targetZ, weapon, dmg, 1.0)
+                end
+                if survivorId and type(LivingWorldNPC.addNpcSkillXp) == "function" then
+                    if shotHit then
+                        LivingWorldNPC.addNpcSkillXp(survivorId, loadout.skillName or "Pontaria", 1)
+                    end
+                    LivingWorldNPC.addNpcSkillXp(survivorId, "Manutencao", 1)
+                end
+                if type(LivingWorldNPC.applyWeaponWear) == "function" then
+                    LivingWorldNPC.applyWeaponWear(char, survivorId, weapon, aimLvl)
                 end
             end
         end
@@ -1788,9 +1802,10 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
         end)
 
         if hitWep then
-            local skillBonus = 0.70 + ((loadout.skillLevel or 0) * 0.09) + ((strengthLvl - 5) * 0.05)
-            local dmgScale = math.max(0.55, skillBonus)
-            hitZombieWithWeapon(char, targetZ, hitWep, dmgScale, 1.0)
+            local baseDmg = (type(LivingWorldNPC.computeWeaponDamage) == "function")
+                and LivingWorldNPC.computeWeaponDamage(char, survivorId, loadout)
+                or math.max(0.55, 0.70 + ((loadout.skillLevel or 0) * 0.09) + ((strengthLvl - 5) * 0.05))
+            local meleeHitAny = hitZombieWithWeapon(char, targetZ, hitWep, baseDmg, 1.0)
 
             -- Multi-hit se a arma branca atingir mais de 1 zumbi no alcance
             local maxHits = loadout.maxHitCount or 1
@@ -1808,13 +1823,19 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
                             if dz < 0.8 then
                                 local dExtra = math.sqrt((extraZ:getX() - cX)^2 + (extraZ:getY() - cY)^2)
                                 if dExtra <= reach then
-                                    hitZombieWithWeapon(char, extraZ, hitWep, dmgScale * 0.85, 0.8)
+                                    if hitZombieWithWeapon(char, extraZ, hitWep, baseDmg * 0.85, 0.8) then
+                                        meleeHitAny = true
+                                    end
                                     hitsDone = hitsDone + 1
                                 end
                             end
                         end
                     end
                 end
+            end
+
+            if type(LivingWorldNPC.applyNpcAttackSkillProgressionAndWear) == "function" then
+                LivingWorldNPC.applyNpcAttackSkillProgressionAndWear(char, survivorId, loadout, meleeHitAny)
             end
         end
     end
@@ -1972,6 +1993,9 @@ function LivingWorldNPC.handlePlayerHitNpc(shell, attacker, handWeapon)
         table.remove(h.wounds)
     end
 
+    if type(LivingWorldNPC.addNpcPanic) == "function" then
+        LivingWorldNPC.addNpcPanic(survivorId, 10, true)
+    end
     LivingSurvivorData.syncToSave(s)
     if (not immortal) and h.hp <= 0 then
         LivingWorldNPC.killNpc(survivorId, shell)

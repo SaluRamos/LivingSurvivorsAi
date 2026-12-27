@@ -571,6 +571,133 @@ function LivingWorldNPC.clearNpcVisualDamage(char)
     end)
 end
 
+function LivingWorldNPC.getNpcPanic(survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    if not s then return 0.0 end
+    s.panic = math.max(0.0, math.min(100.0, tonumber(s.panic) or 0.0))
+    return s.panic
+end
+
+function LivingWorldNPC.getNpcPanicLabel(panicVal)
+    local p = tonumber(panicVal) or 0
+    if p >= 80.0 then return "Panico Extremo" end
+    if p >= 65.0 then return "Panico Forte" end
+    if p >= 30.0 then return "Panico" end
+    if p >= 6.0 then return "Nervoso" end
+    return "Calmo"
+end
+
+function LivingWorldNPC.setNpcPanic(survivorId, val, skipUi)
+    if not survivorId then return 0.0 end
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if not s then return 0.0 end
+    local prevFloor = math.floor((tonumber(s.panic) or 0) + 0.5)
+    local nextVal = math.max(0.0, math.min(100.0, tonumber(val) or 0.0))
+    s.panic = nextVal
+    local nextFloor = math.floor(nextVal + 0.5)
+    if nextFloor ~= prevFloor then
+        LivingSurvivorData.syncToSave(s)
+        if not skipUi and LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshPanicIfOpen) == "function" then
+            LivingNpcDetailsUI.refreshPanicIfOpen(survivorId)
+        end
+    end
+    return nextVal
+end
+
+function LivingWorldNPC.addNpcPanic(survivorId, delta, skipUi)
+    if not survivorId then return 0.0 end
+    local cur = LivingWorldNPC.getNpcPanic(survivorId)
+    return LivingWorldNPC.setNpcPanic(survivorId, cur + (tonumber(delta) or 0), skipUi)
+end
+
+-- Espelha BodyDamage.UpdatePanicState do PZ Build 42:
+--   aumento por novos zumbis visiveis (~7.0 por zumbi novo no campo visual, 3.5 dentro de veiculo)
+--   pressao continua se houver varios zumbis muito proximos perseguindo
+--   reducao gradual (~1.8/s em repouso, mais rapida descansando/fumando)
+function LivingWorldNPC.updateNpcPanicState(char, survivorId, st, isSmoking, isResting)
+    if not char or char:isDead() or not survivorId then return 0.0 end
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if not s then return 0.0 end
+
+    local nowMs = getNowMs()
+    local prevMs = (st and st._panicLastMs) or nowMs
+    local dtSec = math.max(0.02, math.min(0.5, (nowMs - prevMs) / 1000.0))
+    if st then st._panicLastMs = nowMs end
+
+    local panic = math.max(0.0, math.min(100.0, tonumber(s.panic) or 0.0))
+    local visibleZombies = 0
+    local closeChasers = 0
+
+    local cell = type(getCell) == "function" and getCell() or nil
+    local zList = cell and cell.getZombieList and cell:getZombieList() or nil
+    if zList then
+        local cX, cY, cZ = char:getX(), char:getY(), char:getZ()
+        local isShellFn = LivingWorldNPC.isLivingSurvivorShell
+        for i = 0, zList:size() - 1 do
+            local z = zList:get(i)
+            if z and z ~= char and not z:isDead() and not (isShellFn and isShellFn(z)) then
+                local dz = math.abs((z:getZ() or 0) - cZ)
+                if dz < 1.2 then
+                    local dx = (z:getX() or 0) - cX
+                    local dy = (z:getY() or 0) - cY
+                    local distSq = dx * dx + dy * dy
+                    if distSq <= 256.0 then -- 16 tiles
+                        local canSee = (distSq <= 25.0)
+                        if not canSee and type(char.CanSee) == "function" then
+                            local okSee, resSee = pcall(char.CanSee, char, z)
+                            if okSee then canSee = (resSee == true) end
+                        elseif not canSee and distSq <= 144.0 then
+                            canSee = (LivingWorldNPC.hasLineOfSight and LivingWorldNPC.hasLineOfSight(char, z)) or false
+                        end
+                        if canSee then
+                            visibleZombies = visibleZombies + 1
+                            if distSq <= 25.0 then -- 5 tiles
+                                closeChasers = closeChasers + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local prevVisible = (st and st._panicLastVisible) or 0
+    if st then st._panicLastVisible = visibleZombies end
+
+    local inVehicle = false
+    pcall(function()
+        if type(char.getVehicle) == "function" and char:getVehicle() ~= nil then
+            inVehicle = true
+        end
+    end)
+
+    if visibleZombies > prevVisible then
+        local diff = visibleZombies - prevVisible
+        local incPerZombie = inVehicle and 3.5 or 7.0
+        panic = panic + (diff * incPerZombie)
+    end
+
+    if closeChasers >= 2 and not inVehicle then
+        panic = panic + ((closeChasers - 1) * 1.6 * dtSec)
+    elseif closeChasers == 0 then
+        local decay = 1.8 -- ~0.06 * 30 FPS
+        if visibleZombies > 0 then
+            decay = 0.65
+        elseif isResting then
+            decay = 3.2
+        end
+        if isSmoking then
+            decay = decay + 7.5
+        end
+        panic = panic - (decay * dtSec)
+    elseif isSmoking then
+        panic = panic - (5.0 * dtSec)
+    end
+
+    panic = math.max(0.0, math.min(100.0, panic))
+    return LivingWorldNPC.setNpcPanic(survivorId, panic, false)
+end
+
 function LivingWorldNPC.healNpc(survivorId)
     local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
     if not s then return nil end
@@ -581,6 +708,7 @@ function LivingWorldNPC.healNpc(survivorId)
         lastAttackKind = "",
         wounds = {}
     }
+    s.panic = 0.0
     LivingSurvivorData.syncToSave(s)
     local ch = LivingWorldNPC.findExistingCompanion(survivorId)
     if ch and not ch:isDead() then
@@ -644,9 +772,12 @@ function LivingWorldNPC.simulateZombieAttackOnNpc(char, survivorId)
         table.remove(h.wounds)
     end
 
+    local panicBump = (kind == "Mordida" and 25) or (kind == "Laceracao" and 18) or 12
+    LivingWorldNPC.addNpcPanic(survivorId, panicBump, true)
+
     LivingSurvivorData.syncToSave(s)
     if (not immortal) and h.hp <= 0 then
-        LivingWorldNPC.killNpc(survivorId, npcChar)
+        LivingWorldNPC.killNpc(survivorId, char)
         return
     end
 

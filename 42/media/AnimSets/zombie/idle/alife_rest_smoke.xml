@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animNode>
+    <m_Name>ALifeRestSmoke</m_Name>
+    <m_AnimName>Bob_IdleSmoke</m_AnimName>
+    <m_DeferredBoneName></m_DeferredBoneName>
+    <m_Priority>95</m_Priority>
+    <m_ConditionPriority>95</m_ConditionPriority>
+    <m_Looped>true</m_Looped>
+    <m_BlendTime>0.30</m_BlendTime>
+    <m_BlendOutTime>0.20</m_BlendOutTime>
+    <m_SpeedScale>0.75</m_SpeedScale>
+    <m_SyncTrackingEnabled>false</m_SyncTrackingEnabled>
+    <m_Conditions>
+        <m_Name>ALifeActor</m_Name>
+        <m_Type>BOOL</m_Type>
+        <m_Value>true</m_Value>
+    </m_Conditions>
+    <m_Conditions>
+        <m_Name>ALifeRestAction</m_Name>
+        <m_Type>STRING</m_Type>
+        <m_Value>smoke</m_Value>
+    </m_Conditions>
+</animNode>

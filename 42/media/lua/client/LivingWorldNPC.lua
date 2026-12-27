@@ -29,6 +29,7 @@ end
 
 -- Carrega submodulos (todos anexam funcoes na mesma tabela global LivingWorldNPC)
 require "npc/LivingNpcInventory"
+require "npc/LivingNpcSkills"
 require "npc/LivingNpcHealth"
 require "npc/LivingNpcRest"
 require "npc/LivingNpcCombat"
@@ -99,7 +100,12 @@ function LivingWorldNPC.resetNpcState(survivorId)
         st.restTargetX = nil
         st.restTargetY = nil
         st.restTargetZ = nil
+        st.restActionName = nil
+        st.restActionUntilMs = nil
+        st.restActionNextMs = nil
         st.restTriggeredByPlayer = false
+        st._panicLastVisible = 0
+        st._panicLastMs = nil
         st.stuckTicks = 0
         st.nextCombatSwingMs = 0
         st.attackCooldown = 0
@@ -623,6 +629,9 @@ function LivingWorldNPC.onTick()
             end)
             if (not busyFallingOrGettingUp) and type(LivingWorldNPC.stepNpcVehicleFollow) == "function" and LivingWorldNPC.stepNpcVehicleFollow(char, npc.id, p, order, idx) then
                 -- NPC embarcado no carro acompanhando o jogador
+                if type(LivingWorldNPC.updateNpcPanicState) == "function" then
+                    LivingWorldNPC.updateNpcPanicState(char, npc.id, st, false, false)
+                end
                 if s then
                     s.worldPos = { x = char:getX(), y = char:getY(), z = math.floor((char:getZ() or 0) + 0.5), active = true }
                 end
@@ -631,9 +640,20 @@ function LivingWorldNPC.onTick()
             if immortal then
                 LivingWorldNPC.attractNearbyZombiesToNpc(char, 18.0)
             end
+            local restLock = LivingWorldNPC.ActorLib and LivingWorldNPC.ActorLib.getPoseLock and LivingWorldNPC.ActorLib.getPoseLock(char) or nil
+            local inRestActionNow = (st.restActionName ~= nil) or (restLock and restLock.mode == "rest_action")
             local inEatRightNow = md and type(md.livingEatAction) == "table" and getNowMs() < (md.livingEatAction.finishMs or 0)
-            if not inEatRightNow then
+            if (not inEatRightNow) and (not inRestActionNow) then
                 LivingWorldNPC.equipBestWeaponFromInventory(char, npc.id, 0, false)
+            end
+            if type(LivingWorldNPC.updateNpcPanicState) == "function" then
+                LivingWorldNPC.updateNpcPanicState(
+                    char,
+                    npc.id,
+                    st,
+                    st.restActionName == "smoke",
+                    st.restPhase == "sitting"
+                )
             end
             LivingWorldNPC.updateZombieTargetSwitching(char, p, npc.id)
 

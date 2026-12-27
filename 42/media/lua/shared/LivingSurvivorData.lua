@@ -133,6 +133,20 @@ LivingSurvivorData.DEFAULT_SKILLS = {
     ["Rastreamento"] = 0
 }
 
+LivingSurvivorData.SKILL_XP_THRESHOLDS = {
+    [0] = 0,
+    [1] = 10,
+    [2] = 30,
+    [3] = 60,
+    [4] = 100,
+    [5] = 175,
+    [6] = 240,
+    [7] = 300,
+    [8] = 575,
+    [9] = 900,
+    [10] = 1300
+}
+
 local function copyDefaultSkills(savedSkills)
     local out = {}
     for k, defaultVal in pairs(LivingSurvivorData.DEFAULT_SKILLS) do
@@ -141,6 +155,23 @@ local function copyDefaultSkills(savedSkills)
             out[k] = defaultVal
         else
             out[k] = math.max(0, math.min(10, math.floor(v)))
+        end
+    end
+    return out
+end
+
+local function copySkillXp(skills, savedXp)
+    local out = {}
+    local maxXp = LivingSurvivorData.SKILL_XP_THRESHOLDS[10] or 1300
+    for k, defaultVal in pairs(LivingSurvivorData.DEFAULT_SKILLS) do
+        local lvl = (type(skills) == "table" and tonumber(skills[k])) or defaultVal
+        lvl = math.max(0, math.min(10, math.floor(lvl)))
+        local floorXp = LivingSurvivorData.SKILL_XP_THRESHOLDS[lvl] or 0
+        local savedVal = (type(savedXp) == "table") and tonumber(savedXp[k]) or nil
+        if savedVal == nil then
+            out[k] = floorXp
+        else
+            out[k] = math.max(floorXp, math.min(maxXp, math.floor(savedVal + 0.5)))
         end
     end
     return out
@@ -165,6 +196,8 @@ function LivingSurvivorData.syncToSave(survivor)
     rec.resting = (survivor.resting == true)
     rec.canBeInfected = (survivor.canBeInfected == true)
     rec.skills = copyDefaultSkills(survivor.skills)
+    rec.skillXp = copySkillXp(rec.skills, survivor.skillXp)
+    rec.panic = math.max(0.0, math.min(100.0, tonumber(survivor.panic) or 0.0))
     if type(survivor.inventoryItems) == "table" then
         rec.inventoryItems = survivor.inventoryItems
     end
@@ -275,6 +308,8 @@ local function buildFromRoster(npc, fallbackId)
         resting = (saved and saved.resting == true) or false,
         canBeInfected = (saved and saved.canBeInfected == true) or false,
         skills = copyDefaultSkills(saved and saved.skills),
+        skillXp = copySkillXp(copyDefaultSkills(saved and saved.skills), saved and saved.skillXp),
+        panic = math.max(0.0, math.min(100.0, tonumber(saved and saved.panic) or 0.0)),
         inventoryItems = (saved and type(saved.inventoryItems) == "table") and saved.inventoryItems or nil,
         health = (saved and type(saved.health) == "table") and {
             hp = math.max(0, math.min(100, tonumber(saved.health.hp) or 100)),

@@ -121,12 +121,64 @@ function StatusSlider:prerender()
     self:drawRect(knobX, math.floor(self.height / 2) - 6, 8, 12, 0.98, 0.92, 0.94, 0.98)
 end
 
+local function getPanicTierColor(panicVal)
+    local p = tonumber(panicVal) or 0
+    if p >= 80.0 then return 0.96, 0.24, 0.24 end
+    if p >= 65.0 then return 0.98, 0.44, 0.22 end
+    if p >= 30.0 then return 0.98, 0.68, 0.25 end
+    if p >= 6.0 then return 0.94, 0.88, 0.40 end
+    return 0.56, 0.78, 0.90
+end
+
+local PanicBar = ISUIElement:derive("LivingPanicBar")
+
+function PanicBar:new(x, y, w, h)
+    local o = ISUIElement.new(self, x, y, w, h)
+    o.value = 0.0
+    o.panicPct = 0
+    return o
+end
+
+function PanicBar:setPanic(pct)
+    local clamped = math.max(0, math.min(100, tonumber(pct) or 0))
+    self.panicPct = clamped
+    self.value = clamped / 100.0
+end
+
+function PanicBar:prerender()
+    self:drawRect(0, 0, self.width, self.height, 0.92, 0.10, 0.11, 0.14)
+    local fillW = math.floor((self.width - 2) * (self.value or 0))
+    if fillW > 0 then
+        local r, g, b = getPanicTierColor(self.panicPct or 0)
+        self:drawRect(1, 1, fillW, math.max(1, self.height - 2), 0.95, r, g, b)
+    end
+    self:drawRectBorder(0, 0, self.width, self.height, 0.85, 0.36, 0.40, 0.48)
+end
+
 local function formatScoreWithLabel(score, label)
     local sTxt = string.format("%.2f", tonumber(score) or 0)
     if label and label ~= "" then
         return sTxt .. "  (" .. tostring(label) .. ")"
     end
     return sTxt
+end
+
+function DetailsWindow:refreshPanicWidgets()
+    local panicVal = (type(LivingWorldNPC.getNpcPanic) == "function")
+        and LivingWorldNPC.getNpcPanic(self.npcId)
+        or 0.0
+    local pct = math.floor((tonumber(panicVal) or 0) + 0.5)
+    local label = (type(LivingWorldNPC.getNpcPanicLabel) == "function")
+        and LivingWorldNPC.getNpcPanicLabel(panicVal)
+        or "Calmo"
+    local r, g, b = getPanicTierColor(panicVal)
+    if self.panicLbl then
+        self.panicLbl:setName(string.format("Panico:     %d%%  (%s)", pct, tostring(label)))
+        self.panicLbl:setColor(r, g, b, 1.0)
+    end
+    if self.panicBar then
+        self.panicBar:setPanic(panicVal)
+    end
 end
 
 function DetailsWindow:refreshStatusLabels(skipExtraPanels)
@@ -145,6 +197,7 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels)
     if self.romanceLbl then
         self.romanceLbl:setName("Romance:    " .. formatScoreWithLabel(s.romanceScore, s.romanceLabel))
     end
+    self:refreshPanicWidgets()
     if skipExtraPanels then
         return
     end
@@ -710,6 +763,15 @@ function DetailsWindow:createChildren()
         iy = iy + 18
     end
 
+    self.panicLbl = ISLabel:new(pad, iy, 16, "", 0.56, 0.78, 0.90, 1.0, UIFont.Small, true)
+    self.panicLbl:initialise()
+    addInfo(self.panicLbl)
+    iy = iy + 16
+    self.panicBar = PanicBar:new(pad, iy, sliderW, 10)
+    self.panicBar:initialise()
+    addInfo(self.panicBar)
+    iy = iy + 16
+
     iy = iy + 6
 
     self.followBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onFollowToggle)
@@ -896,6 +958,9 @@ function DetailsWindow:createChildren()
         else
             local skills = LivingWorldNPC.getNpcSkills(winRef.npcId) or {}
             local lvl = math.max(0, math.min(10, tonumber(skills[row.skill]) or 0))
+            local prog = (type(LivingWorldNPC.getNpcSkillProgress) == "function")
+                and LivingWorldNPC.getNpcSkillProgress(winRef.npcId, row.skill)
+                or nil
             local txtColor = (lvl > 0) and 0.95 or 0.55
             listSelf:drawText(row.skill, 36, y + math.floor((rowH - 14) / 2), txtColor, txtColor, txtColor, 1.0, UIFont.Small)
 
@@ -905,6 +970,15 @@ function DetailsWindow:createChildren()
             local totalW = 10 * boxSize + 9 * gap
             local rightMargin = 20
             local barX = listSelf:getWidth() - rightMargin - totalW
+            if prog then
+                local xpTxt = prog.isMax and "MAX" or (tostring(prog.xp) .. "/" .. tostring(prog.nextLevelXp) .. " XP")
+                local xr = prog.isMax and 0.45 or 0.68
+                local xg = prog.isMax and 0.92 or 0.74
+                local xb = prog.isMax and 0.60 or 0.82
+                local tm = getTextManager and getTextManager() or nil
+                local xpW = (tm and type(tm.MeasureStringX) == "function") and tm:MeasureStringX(UIFont.Small, xpTxt) or (#xpTxt * 7)
+                listSelf:drawText(xpTxt, barX - xpW - 10, y + math.floor((rowH - 14) / 2), xr, xg, xb, 0.95, UIFont.Small)
+            end
             local boxY = y + math.floor((rowH - boxSize) / 2)
             for bIdx = 1, 10 do
                 local bx = barX + (bIdx - 1) * (boxSize + gap)
@@ -1211,6 +1285,22 @@ function LivingNpcDetailsUI.isDraggingNpc(npcId)
     if not npcId or not LivingNpcDetailsUI.windows then return false end
     local win = LivingNpcDetailsUI.windows[npcId]
     return win and win:isVisible() and win:isDraggingStatusSlider()
+end
+
+function LivingNpcDetailsUI.refreshPanicIfOpen(npcId)
+    LivingNpcDetailsUI.windows = LivingNpcDetailsUI.windows or {}
+    if npcId then
+        local win = LivingNpcDetailsUI.windows[npcId]
+        if win and win:isVisible() and type(win.refreshPanicWidgets) == "function" then
+            win:refreshPanicWidgets()
+        end
+        return
+    end
+    for _, win in pairs(LivingNpcDetailsUI.windows) do
+        if win and win:isVisible() and type(win.refreshPanicWidgets) == "function" then
+            win:refreshPanicWidgets()
+        end
+    end
 end
 
 function LivingNpcDetailsUI.refreshIfOpen(npcId)

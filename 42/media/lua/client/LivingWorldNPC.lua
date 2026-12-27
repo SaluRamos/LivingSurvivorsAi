@@ -18,10 +18,12 @@ local getNowMs = function(...) return LivingWorldNPC._internal.getNowMs(...) end
 local ensureHealthRecord = function(...) return LivingWorldNPC._internal.ensureHealthRecord(...) end
 local safeCall = function(...) return LivingWorldNPC._internal.safeCall(...) end
 local safeSetVar = function(...) return LivingWorldNPC._internal.safeSetVar(...) end
-local findNearbyRestFurniture = function(...) return LivingWorldNPC._internal.findNearbyRestFurniture(...) end
-local applyNpcRestVisual = function(...) return LivingWorldNPC._internal.applyNpcRestVisual(...) end
-local stopNpcRestVisual = function(...) return LivingWorldNPC._internal.stopNpcRestVisual(...) end
-local applyNpcStandUp = function(...) return LivingWorldNPC._internal.applyNpcStandUp(...) end
+local clearNpcRestState = function(...)
+    if LivingWorldNPC.clearNpcRestState then
+        return LivingWorldNPC.clearNpcRestState(...)
+    end
+    return LivingWorldNPC._internal.stopNpcRestVisual(...)
+end
 
 
 
@@ -30,6 +32,8 @@ require "npc/LivingNpcInventory"
 require "npc/LivingNpcHealth"
 require "npc/LivingNpcRest"
 require "npc/LivingNpcCombat"
+require "npc/LivingNpcActorLib"
+require "npc/LivingNpcVehicle"
 require "npc/LivingNpcMovement"
 require "npc/LivingNpcSpawn"
 
@@ -689,34 +693,7 @@ function LivingWorldNPC.onTick()
                     local restRadius = LivingWorldNPC.getNpcRestRadius(npc.id)
                     if isManualRest and dist <= restRadius and dZ < 0.8 then
                         -- Descanso manual ativado enquanto segue e o player esta perto: senta/descansa
-                        if not st.restTargetX then
-                            local fx, fy, fz, fName, fObj = findNearbyRestFurniture(char, restRadius)
-                            if fx and fy then
-                                st.restTargetX, st.restTargetY, st.restTargetZ = fx, fy, fz
-                                st.restFurnitureName = fName
-                                st.restFurnitureObj = fObj
-                                st.restWalkStartMs = getNowMs()
-                            else
-                                st.restTargetX, st.restTargetY, st.restTargetZ = LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, p)
-                                st.restWalkStartMs = getNowMs()
-                                st.restFurnitureName = "chao"
-                                st.restFurnitureObj = nil
-                            end
-                        end
-                        local distRest = math.sqrt((st.restTargetX - cX)^2 + (st.restTargetY - cY)^2)
-                        local restWalkTimedOut = st.restWalkStartMs and ((getNowMs() - st.restWalkStartMs) > 6000)
-                        if distRest > 1.45 and not restWalkTimedOut then
-                            stopNpcRestVisual(char)
-                            LivingWorldNPC.updatePendingCloseDoors(char, p)
-                            LivingWorldNPC.tryOpenDoorAhead(char, st.restTargetX, st.restTargetY, true)
-                            isRunningNow = (distRest > 2.0)
-                            LivingWorldNPC.issueMove(char, st.restTargetX, st.restTargetY, st.restTargetZ or cZ, isRunningNow)
-                        else
-                            if not (md and md.livingVisuallyResting) then
-                                LivingWorldNPC.stopMove(char)
-                            end
-                            applyNpcRestVisual(char, st.restFurnitureName, st.restFurnitureObj, st.restTargetX, st.restTargetY, st.restTargetZ or cZ)
-                        end
+                        isRunningNow = LivingWorldNPC.updateNpcRestBehavior(char, npc, s, st, p, order, cX, cY, cZ, restRadius)
                     else
                         -- Player se afastou ou descanso desativado: corta descanso, levanta e corre atras do player
                         if isManualRest then
@@ -728,16 +705,11 @@ function LivingWorldNPC.onTick()
                                 LivingNpcDetailsUI.refreshIfOpen(npc.id)
                             end
                         end
-                        stopNpcRestVisual(char)
+                        clearNpcRestState(st, char)
                         st.idleStartedMs = nil
                         st.idleAnchorX = nil
                         st.idleAnchorY = nil
                         st.idleAnchorZ = nil
-                        st.restTargetX = nil
-                        st.restTargetY = nil
-                        st.restTargetZ = nil
-                        st.restFurnitureName = nil
-                        st.restFurnitureObj = nil
                         if md then
                             md.isCrouching = (type(p.isSneaking) == "function" and p:isSneaking() == true)
                         end
@@ -766,48 +738,9 @@ function LivingWorldNPC.onTick()
                         or ((nowMs - st.idleStartedMs) >= 60000)
 
                     if wantsRest then
-                        if not st.restTargetX then
-                            local fx, fy, fz, fName, fObj = findNearbyRestFurniture(char, LivingWorldNPC.getNpcRestRadius(npc.id))
-                            if fx and fy then
-                                st.restTargetX, st.restTargetY, st.restTargetZ = fx, fy, fz
-                                st.restFurnitureName = fName
-                                st.restFurnitureObj = fObj
-                                st.restWalkStartMs = getNowMs()
-                            else
-                                st.restTargetX, st.restTargetY, st.restTargetZ = LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, p)
-                                st.restWalkStartMs = getNowMs()
-                                st.restFurnitureName = "chao"
-                                st.restFurnitureObj = nil
-                            end
-                        end
-                        local distRest = math.sqrt((st.restTargetX - cX)^2 + (st.restTargetY - cY)^2)
-                        local dzRest = math.abs((st.restTargetZ or cZ) - cZ)
-                        local restWalkTimedOut = st.restWalkStartMs and ((getNowMs() - st.restWalkStartMs) > 6000)
-                        if (distRest > 1.45 and not restWalkTimedOut) or dzRest >= 0.8 then
-                            stopNpcRestVisual(char)
-                            LivingWorldNPC.updatePendingCloseDoors(char, p)
-                            LivingWorldNPC.tryOpenDoorAhead(char, st.restTargetX, st.restTargetY, true)
-                            isRunningNow = (distRest > 2.0)
-                            LivingWorldNPC.issueMove(char, st.restTargetX, st.restTargetY, st.restTargetZ or cZ, isRunningNow)
-                        else
-                            LivingWorldNPC.updatePendingCloseDoors(char, p)
-                            if not (md and md.livingVisuallyResting) then
-                                LivingWorldNPC.stopMove(char)
-                            end
-                            if md then
-                                md.anchorX = cX
-                                md.anchorY = cY
-                                md.anchorZ = cZ
-                            end
-                            applyNpcRestVisual(char, st.restFurnitureName, st.restFurnitureObj, st.restTargetX, st.restTargetY, st.restTargetZ or cZ)
-                        end
+                        isRunningNow = LivingWorldNPC.updateNpcRestBehavior(char, npc, s, st, p, order, cX, cY, cZ, LivingWorldNPC.getNpcRestRadius(npc.id))
                     else
-                        stopNpcRestVisual(char)
-                        st.restTargetX = nil
-                        st.restTargetY = nil
-                        st.restTargetZ = nil
-                        st.restFurnitureName = nil
-                        st.restFurnitureObj = nil
+                        clearNpcRestState(st, char)
                         LivingWorldNPC.stopMove(char)
                         if md then
                             md.isCrouching = false
@@ -867,7 +800,7 @@ function LivingWorldNPC.onTick()
                 or ((st.mode == "fleeing") and isRunningNow)
                 or (isMovingNow and st.mode == "normal" and (isRunningNow or dist > 6.0 or p:isRunning() or p:isSprinting()))
             )
-            if not (md and md.livingVisuallyResting) then
+            if not (md and md.livingVisuallyResting) and not (LivingWorldNPC.ActorLib and LivingWorldNPC.ActorLib.isPoseLocked(char)) then
                 LivingWorldNPC.maintainHumanPosture(char, isMovingNow, runNow)
             end
             if LivingWorldNPC._rosterPollCounter == 0 and type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
@@ -925,6 +858,8 @@ function LivingWorldNPC.resetSessionState()
     LivingWorldNPC._zombieSwitchCooldowns = {}
     LivingWorldNPC._zombieCustomTarget = {}
     LivingWorldNPC._lastPlayerFenceClimb = nil
+    LivingWorldNPC._playerClimbHistory = {}
+    LivingWorldNPC._nextClimbId = 0
     LivingWorldNPC.tickCounter = 0
 end
 

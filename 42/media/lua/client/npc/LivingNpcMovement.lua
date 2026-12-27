@@ -7,6 +7,8 @@
 require "LivingJSON"
 require "LivingRoster"
 require "LivingSurvivorData"
+local ActorLib = require "npc/LivingNpcActorLib"
+require "npc/LivingNpcVehicle"
 
 LivingWorldNPC = LivingWorldNPC or {}
 LivingWorldNPC._internal = LivingWorldNPC._internal or {}
@@ -546,6 +548,10 @@ end
 
 function LivingWorldNPC.maintainHumanPosture(shell, isMoving, isRunning)
     if not shell or shell:isDead() then return end
+    if ActorLib and ActorLib.isPoseLocked(shell) then
+        ActorLib.ensureHumanVariables(shell)
+        return
+    end
     pcall(function()
         local md = type(shell.getModData) == "function" and shell:getModData() or nil
         if LivingWorldNPC.isTraversingFenceOrWindow(shell) then
@@ -659,6 +665,7 @@ end
 
 function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
     if not shell or shell:isDead() then return false end
+    if ActorLib and ActorLib.isPoseLocked(shell) then return false end
     if type(shell.getPathFindBehavior2) ~= "function" then return false end
     if LivingWorldNPC.isTraversingFenceOrWindow(shell) then return true end
 
@@ -723,13 +730,25 @@ function LivingWorldNPC.stopMove(shell)
             md.stuckTicks = 0
             md.isMoving = false
         end
-        LivingWorldNPC.maintainHumanPosture(shell, false, false)
-        if ZombieIdleState ~= nil then
-            safeCall(shell, "changeState", ZombieIdleState.instance())
+        if not (ActorLib and ActorLib.isPoseLocked(shell)) then
+            LivingWorldNPC.maintainHumanPosture(shell, false, false)
+            if ZombieIdleState ~= nil then
+                safeCall(shell, "changeState", ZombieIdleState.instance())
+            end
         end
     end)
     return ok
 end
+
+-- =========================================================================
+-- ESCALADA DE MUROS ALTOS & CERCAS (COM FILA POR HISTORICO & TRAVA ANTI-LOOP)
+-- =========================================================================
+
+LivingWorldNPC._playerClimbHistory = LivingWorldNPC._playerClimbHistory or {}
+LivingWorldNPC._nextClimbId = LivingWorldNPC._nextClimbId or 0
+
+local CLIMB_HISTORY_MAX = 24
+local CLIMB_HISTORY_TTL_MS = 45000
 
 local function isEdgeBlockedBetween(sq, adj)
     local blocked = false
@@ -743,10 +762,6 @@ end
 
 local function isTallWallHoppableTo(sq, dir, adj, allowAbleCheck)
     if not sq or not dir or not adj then return false end
-    -- Padrao estrito: so aceita objeto real de muro pulavel entre os quadrados.
-    -- O caminho permissivo (isPlayerAbleToHopWallTo + bloqueio) so e usado com allowAbleCheck=true,
-    -- ou seja, quando o PROPRIO jogador acabou de pular ali (paredes de construcao tambem bloqueiam
-    -- e causavam pulos falsos).
     local hop = false
     pcall(function()
         if type(sq.getWallHoppableTo) == "function" and sq:getWallHoppableTo(adj) ~= nil then
@@ -772,8 +787,71 @@ local function oppositeIsoDir(dir)
     return nil
 end
 
--- Captura em tempo real (OnPlayerUpdate, 60 FPS) quando o jogador pula um muro alto ou cerca.
--- ClimbOverWallState nao era detectado antes (so climbfence/climbwindow), por isso muros altos falhavam.
+local function getClimbSignedProgress(x, y, climb)
+    if not climb or not climb.midX or not climb.midY then return 0, 999 end
+    local vx, vy = climb.vx or 0, climb.vy or 0
+    local dx = (x or 0) - climb.midX
+    local dy = (y or 0) - climb.midY
+    local signed = dx * vx + dy * vy
+    local lateral = math.abs(dx * (-vy) + dy * vx)
+    return signed, lateral
+end
+
+local function pruneAndRecordPlayerClimb(entrySq, destSq, pDir, isWall)
+    if not entrySq or not pDir then return nil end
+    local ex, ey, ez = entrySq:getX() + 0.5, entrySq:getY() + 0.5, entrySq:getZ()
+    local dxCoord = destSq and (destSq:getX() + 0.5) or nil
+    local dyCoord = destSq and (destSq:getY() + 0.5) or nil
+    local vx, vy = ActorLib.dirToDelta(pDir)
+    if not dxCoord or not dyCoord then
+        dxCoord = ex + vx
+        dyCoord = ey + vy
+    end
+
+    local now = getNowMs()
+    local hist = LivingWorldNPC._playerClimbHistory or {}
+    LivingWorldNPC._playerClimbHistory = hist
+
+    -- Prune expired records
+    for i = #hist, 1, -1 do
+        if (now - (hist[i].ts or 0)) > CLIMB_HISTORY_TTL_MS then
+            table.remove(hist, i)
+        end
+    end
+
+    -- Deduplicate if same tile + direction was just captured
+    local dirName = ActorLib.dirToName(pDir) or ""
+    local last = hist[#hist]
+    if last and math.abs(last.x - ex) < 0.2 and math.abs(last.y - ey) < 0.2
+        and last.z == ez and last.dirName == dirName and (now - (last.ts or 0)) < 1500 then
+        return last
+    end
+
+    LivingWorldNPC._nextClimbId = (LivingWorldNPC._nextClimbId or 0) + 1
+    local rec = {
+        id = LivingWorldNPC._nextClimbId,
+        x = ex,
+        y = ey,
+        z = ez,
+        destX = dxCoord,
+        destY = dyCoord,
+        midX = (ex + dxCoord) * 0.5,
+        midY = (ey + dyCoord) * 0.5,
+        vx = vx,
+        vy = vy,
+        dir = pDir,
+        dirName = dirName,
+        isTallWall = isWall == true,
+        ts = now,
+    }
+    table.insert(hist, rec)
+    while #hist > CLIMB_HISTORY_MAX do
+        table.remove(hist, 1)
+    end
+    LivingWorldNPC._lastPlayerFenceClimb = rec
+    return rec
+end
+
 function LivingWorldNPC.recordPlayerClimbOnUpdate(player)
     if not player or (type(player.isDead) == "function" and player:isDead()) then return end
     local isWall = false
@@ -803,57 +881,73 @@ function LivingWorldNPC.recordPlayerClimbOnUpdate(player)
             local entrySq = sq
             local destSq = (type(sq.getAdjacentSquare) == "function") and sq:getAdjacentSquare(pDir) or nil
             -- Caso o frame tenha capturado apos cruzar a borda, corrige entrySq usando o quadrado anterior
-            if isWall and (not destSq or not isTallWallHoppableTo(entrySq, pDir, destSq)) then
+            if not destSq or (isWall and not isTallWallHoppableTo(entrySq, pDir, destSq, true)) then
                 local backDir = oppositeIsoDir(pDir)
                 local prevSq = (backDir and type(sq.getAdjacentSquare) == "function") and sq:getAdjacentSquare(backDir) or nil
-                if prevSq and isTallWallHoppableTo(prevSq, pDir, sq) then
+                if prevSq and ((isWall and isTallWallHoppableTo(prevSq, pDir, sq, true)) or (not isWall and ActorLib.isLowFenceEdge(prevSq, pDir))) then
                     entrySq = prevSq
                     destSq = sq
                 end
             end
-            LivingWorldNPC._lastPlayerFenceClimb = {
-                x = entrySq:getX() + 0.5,
-                y = entrySq:getY() + 0.5,
-                z = entrySq:getZ(),
-                destX = destSq and (destSq:getX() + 0.5) or nil,
-                destY = destSq and (destSq:getY() + 0.5) or nil,
-                dir = pDir,
-                isTallWall = isWall,
-                ts = getNowMs()
-            }
+            pruneAndRecordPlayerClimb(entrySq, destSq, pDir, isWall)
         end
     end
     LivingWorldNPC._playerWasClimbing = isAnyClimb
 end
 
--- ClimbOverWallState faz cast direto para IsoPlayer no Java (causaria ClassCastException em IsoZombie).
--- Por isso executamos a escalada de muro alto em 60 FPS com as animacoes nativas do player
--- (Bob_ClimbFence_Start + Bob_ClimbFence_Success via AnimSets ALifeClimbWallStart / ALifeClimbWallVault).
-function LivingWorldNPC.startNpcTallWallClimb(shell, dir, fromSq, toSq)
+local function markClimbCompleted(shell, climbId, edgeKey)
+    if not shell or not shell.getModData then return end
+    local md = shell:getModData()
+    if not md then return end
+    local now = getNowMs()
+    md.livingFenceCooldownUntilMs = now + 750
+    if climbId then
+        md.livingCompletedClimbIds = md.livingCompletedClimbIds or {}
+        md.livingCompletedClimbIds[climbId] = now
+    end
+    if edgeKey then
+        md.livingLastDirectEdgeKey = edgeKey
+        md.livingLastDirectEdgeMs = now
+    end
+end
+
+local function syncLowClimbCompletion(shell)
+    if not shell or not shell.getModData then return end
+    local md = shell:getModData()
+    if not md or not md.livingActiveLowClimb then return end
+    local traversing = LivingWorldNPC.isTraversingFenceOrWindow(shell)
+    if traversing then return end
+
+    local active = md.livingActiveLowClimb
+    md.livingActiveLowClimb = nil
+    markClimbCompleted(shell, active.climbId, active.edgeKey)
+    -- Garante que o Outcome nao fique sujo caso tenha saido do estado de cerca
+    pcall(function()
+        if shell.clearVariable then
+            shell:clearVariable("ClimbFenceOutcome")
+            shell:clearVariable("ClimbFenceStarted")
+            shell:clearVariable("ClimbFenceFinished")
+        end
+    end)
+end
+
+function LivingWorldNPC.startNpcTallWallClimb(shell, dir, fromSq, toSq, climbId, edgeKey)
     if not shell or shell:isDead() or not dir or not fromSq or not toSq then return false end
     local md = type(shell.getModData) == "function" and shell:getModData() or nil
     if not md then return false end
     if type(md.livingWallClimb) == "table" then return true end
+    local now = getNowMs()
+    if now < (md.livingFenceCooldownUntilMs or 0) then return false end
 
     local sx, sy, sz = fromSq:getX() + 0.5, fromSq:getY() + 0.5, fromSq:getZ()
     local ex, ey, ez = toSq:getX() + 0.5, toSq:getY() + 0.5, toSq:getZ()
 
+    ActorLib.cancelMove(shell)
+    ActorLib.clearPoseLock(shell)
+
     pcall(function()
-        local behavior = type(shell.getPathFindBehavior2) == "function" and shell:getPathFindBehavior2() or nil
-        if behavior then
-            pcall(function() behavior:cancel() end)
-            pcall(function() behavior:reset() end)
-        end
-        if type(shell.setPath2) == "function" then shell:setPath2(nil) end
         if type(shell.setMoving) == "function" then shell:setMoving(false) end
         if type(shell.setRunning) == "function" then shell:setRunning(false) end
-        if type(shell.setCollidable) == "function" then shell:setCollidable(false) end
-        if type(shell.setBlockMovement) == "function" then shell:setBlockMovement(false) end
-        if type(shell.setDir) == "function" then shell:setDir(dir) end
-        if type(dir.ToVector) == "function" and type(shell.setForwardDirection) == "function" then
-            local v = dir:ToVector()
-            if v then shell:setForwardDirection(v) end
-        end
         if ZombieIdleState ~= nil and type(shell.changeState) == "function" then
             shell:changeState(ZombieIdleState.instance())
         end
@@ -862,12 +956,25 @@ function LivingWorldNPC.startNpcTallWallClimb(shell, dir, fromSq, toSq)
         end
     end)
 
-    LivingWorldNPC.moveCharacterInstant(shell, sx, sy, sz)
+    ActorLib.setPositionImmediate(shell, sx, sy, sz)
+    ActorLib.faceDirectionImmediate(shell, dir)
     safeSetVar(shell, "ALifeActor", true)
     safeSetVar(shell, "bMoving", false)
     safeSetVar(shell, "bPathfind", false)
     safeSetVar(shell, "ALifeClimbWallStart", true)
     safeSetVar(shell, "ALifeClimbWallVault", false)
+
+    ActorLib.setPoseLock(shell, {
+        mode = "climb_wall",
+        dir = dir,
+        lockPosition = false,
+        lockFacing = true,
+        forceNonSolid = true,
+        forceNonCollidable = true,
+        ignoreMovement = true,
+        clearMoveVars = true,
+        hideWeapon = true,
+    })
 
     md.livingWallClimb = {
         startX = sx,
@@ -876,9 +983,11 @@ function LivingWorldNPC.startNpcTallWallClimb(shell, dir, fromSq, toSq)
         endY = ey,
         z = ez,
         dir = dir,
-        startMs = getNowMs(),
-        durationMs = 920,
-        playedVaultSound = false
+        climbId = climbId,
+        edgeKey = edgeKey,
+        startMs = now,
+        durationMs = 900,
+        playedVaultSound = false,
     }
     return true
 end
@@ -887,29 +996,29 @@ function LivingWorldNPC.updateNpcTallWallClimb(shell)
     if not shell then return false end
     local md = type(shell.getModData) == "function" and shell:getModData() or nil
     local wc = md and md.livingWallClimb or nil
-    if type(wc) ~= "table" then return false end
+    if type(wc) ~= "table" then
+        syncLowClimbCompletion(shell)
+        return false
+    end
 
     if shell:isDead() then
         md.livingWallClimb = nil
-        safeSetVar(shell, "ALifeClimbWallStart", false)
-        safeSetVar(shell, "ALifeClimbWallVault", false)
+        ActorLib.clearPoseLock(shell)
         return false
     end
 
     local elapsed = math.max(0, getNowMs() - (wc.startMs or 0))
-    local dur = math.max(300, tonumber(wc.durationMs) or 920)
+    local dur = math.max(350, tonumber(wc.durationMs) or 900)
     local t = math.min(1.0, elapsed / dur)
 
-    if t < 0.45 then
-        -- Fase 1: subindo e puxando o corpo no muro alto
-        local subT = t / 0.45
+    if t < 0.44 then
+        local subT = t / 0.44
         local edgeX = wc.startX + (wc.endX - wc.startX) * (0.38 * subT)
         local edgeY = wc.startY + (wc.endY - wc.startY) * (0.38 * subT)
-        LivingWorldNPC.moveCharacterInstant(shell, edgeX, edgeY, wc.z)
+        ActorLib.setPositionImmediate(shell, edgeX, edgeY, wc.z)
         safeSetVar(shell, "ALifeClimbWallStart", true)
         safeSetVar(shell, "ALifeClimbWallVault", false)
     elseif t < 1.0 then
-        -- Fase 2: passando por cima do muro alto e descendo do outro lado
         if not wc.playedVaultSound then
             wc.playedVaultSound = true
             pcall(function()
@@ -918,24 +1027,21 @@ function LivingWorldNPC.updateNpcTallWallClimb(shell)
                 end
             end)
         end
-        local subT = (t - 0.45) / 0.55
+        local subT = (t - 0.44) / 0.56
         local curX = wc.startX + (wc.endX - wc.startX) * (0.38 + 0.62 * subT)
         local curY = wc.startY + (wc.endY - wc.startY) * (0.38 + 0.62 * subT)
-        LivingWorldNPC.moveCharacterInstant(shell, curX, curY, wc.z)
+        ActorLib.setPositionImmediate(shell, curX, curY, wc.z)
         safeSetVar(shell, "ALifeClimbWallStart", false)
         safeSetVar(shell, "ALifeClimbWallVault", true)
     else
-        -- Aterrissagem limpa do outro lado do muro alto
         md.livingWallClimb = nil
         md.lastTargetX = nil
         md.lastTargetY = nil
         md.lastTargetZ = nil
-        LivingWorldNPC.moveCharacterInstant(shell, wc.endX, wc.endY, wc.z)
-        safeSetVar(shell, "ALifeClimbWallStart", false)
-        safeSetVar(shell, "ALifeClimbWallVault", false)
+        md.stuckTicks = 0
+        ActorLib.clearPoseLock(shell, wc.endX, wc.endY, wc.z)
+        markClimbCompleted(shell, wc.climbId, wc.edgeKey)
         pcall(function()
-            if type(shell.setCollidable) == "function" then shell:setCollidable(true) end
-            if type(shell.setBlockMovement) == "function" then shell:setBlockMovement(true) end
             if type(shell.playSound) == "function" then shell:playSound("LandHeavy") end
             if ZombieIdleState ~= nil and type(shell.changeState) == "function" then
                 shell:changeState(ZombieIdleState.instance())
@@ -944,42 +1050,137 @@ function LivingWorldNPC.updateNpcTallWallClimb(shell)
         return false
     end
 
-    pcall(function()
-        if type(shell.setCollidable) == "function" then shell:setCollidable(false) end
-        if type(shell.setBlockMovement) == "function" then shell:setBlockMovement(false) end
-        if wc.dir and type(shell.setDir) == "function" then shell:setDir(wc.dir) end
-        safeSetVar(shell, "ALifeActor", true)
-        safeSetVar(shell, "bMoving", false)
-        safeSetVar(shell, "bPathfind", false)
-    end)
+    if wc.dir then
+        ActorLib.faceDirectionImmediate(shell, wc.dir)
+    end
+    safeSetVar(shell, "ALifeActor", true)
+    safeSetVar(shell, "bMoving", false)
+    safeSetVar(shell, "bPathfind", false)
     return true
 end
 
-local function findHoppableFenceDirToward(sq, dx, dy)
+local function startNpcLowFenceClimb(shell, dir, fromSq, toSq, climbId, edgeKey)
+    if not shell or shell:isDead() or not dir or not fromSq then return false end
+    local md = shell.getModData and shell:getModData() or nil
+    if not md then return false end
+    if getNowMs() < (md.livingFenceCooldownUntilMs or 0) then return false end
+    if type(shell.climbOverFence) ~= "function" then return false end
+
+    ActorLib.cancelMove(shell)
+    ActorLib.clearPoseLock(shell)
+    ActorLib.faceDirectionImmediate(shell, dir)
+    safeSetVar(shell, "ClimbFenceOutcome", "success")
+    safeSetVar(shell, "FenceLungeX", 0.0)
+    safeSetVar(shell, "FenceLungeY", 0.0)
+
+    local destX = toSq and (toSq:getX() + 0.5) or nil
+    local destY = toSq and (toSq:getY() + 0.5) or nil
+    md.livingActiveLowClimb = {
+        climbId = climbId,
+        edgeKey = edgeKey,
+        endX = destX,
+        endY = destY,
+        dir = dir,
+        startedMs = getNowMs(),
+    }
+
+    pcall(function()
+        shell:climbOverFence(dir)
+    end)
+    if LivingWorldNPC.isTraversingFenceOrWindow(shell) then
+        return true
+    end
+    md.livingActiveLowClimb = nil
+    return false
+end
+
+local function canCrossBarrierAtSquare(shell, sq, dir, allowPlayerWallFlag)
+    if not sq or not dir then return false, nil, false end
+    local adj = sq.getAdjacentSquare and sq:getAdjacentSquare(dir) or nil
+    if not adj then return false, nil, false end
+
+    local okLow = ActorLib.isLowFenceEdge(sq, dir)
+    if okLow then
+        return true, adj, false
+    end
+
+    if ActorLib.canClimbOverWall(shell, dir) then
+        return true, adj, true
+    end
+
+    if isTallWallHoppableTo(sq, dir, adj, allowPlayerWallFlag == true) then
+        return true, adj, true
+    end
+
+    if allowPlayerWallFlag == true and isEdgeBlockedBetween(sq, adj) and not adj:isSolid() and not adj:isSolidTrans() then
+        return true, adj, true
+    end
+
+    return false, nil, false
+end
+
+local function findPendingClimbForNpc(shell, cX, cY, cZ, pX, pY, pZ)
+    local md = shell.getModData and shell:getModData() or nil
+    local completed = md and md.livingCompletedClimbIds or nil
+    local hist = LivingWorldNPC._playerClimbHistory
+    if not hist or #hist == 0 then return nil end
+
+    local now = getNowMs()
+    local floorZ = math.floor((cZ or 0) + 0.5)
+    local floorPZ = math.floor((pZ or 0) + 0.5)
+
+    for i = 1, #hist do
+        local climb = hist[i]
+        if climb and (now - (climb.ts or 0)) <= CLIMB_HISTORY_TTL_MS and climb.z == floorZ then
+            if not (completed and completed[climb.id]) then
+                local npcSigned = getClimbSignedProgress(cX, cY, climb)
+                local playerSigned = getClimbSignedProgress(pX, pY, climb)
+
+                if npcSigned >= 0.05 then
+                    -- NPC ja esta do lado de destino desse obstaculo: marca como concluido (anti-loop absoluto)
+                    if md then
+                        md.livingCompletedClimbIds = md.livingCompletedClimbIds or {}
+                        md.livingCompletedClimbIds[climb.id] = now
+                    end
+                elseif floorZ == floorPZ and playerSigned < -0.35 then
+                    -- Jogador voltou para o mesmo lado que o NPC: ignora este pulo antigo
+                    if md then
+                        md.livingCompletedClimbIds = md.livingCompletedClimbIds or {}
+                        md.livingCompletedClimbIds[climb.id] = now
+                    end
+                else
+                    local d = ActorLib.dist2D(cX, cY, climb.x, climb.y)
+                    if d <= 26.0 then
+                        return climb
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function findDirectBlockingEdgeToward(shell, sq, dx, dy)
     if not sq or not IsoDirections or type(sq.getAdjacentSquare) ~= "function" then
         return nil, nil, false
     end
     local candidates = {}
     if math.abs(dx) >= math.abs(dy) then
         table.insert(candidates, (dx >= 0) and IsoDirections.E or IsoDirections.W)
-        if dy ~= 0 then table.insert(candidates, (dy >= 0) and IsoDirections.S or IsoDirections.N) end
+        if math.abs(dy) > 0.35 then
+            table.insert(candidates, (dy >= 0) and IsoDirections.S or IsoDirections.N)
+        end
     else
         table.insert(candidates, (dy >= 0) and IsoDirections.S or IsoDirections.N)
-        if dx ~= 0 then table.insert(candidates, (dx >= 0) and IsoDirections.E or IsoDirections.W) end
+        if math.abs(dx) > 0.35 then
+            table.insert(candidates, (dx >= 0) and IsoDirections.E or IsoDirections.W)
+        end
     end
+
     for _, dir in ipairs(candidates) do
-        local adj = sq:getAdjacentSquare(dir)
-        if adj then
-            local okLow, hopLow = pcall(function()
-                return type(sq.isHoppableTo) == "function" and sq:isHoppableTo(adj) == true
-                    and type(sq.getHoppableTo) == "function" and sq:getHoppableTo(adj) ~= nil
-            end)
-            if okLow and hopLow then
-                return dir, adj, false
-            end
-            if isTallWallHoppableTo(sq, dir, adj) then
-                return dir, adj, true
-            end
+        local okCross, adj, isTall = canCrossBarrierAtSquare(shell, sq, dir, false)
+        if okCross and adj then
+            return dir, adj, isTall
         end
     end
     return nil, nil, false
@@ -987,7 +1188,15 @@ end
 
 local function tryHopFenceTowardPlayer(shell, pX, pY, pZ)
     if not shell or shell:isDead() then return false end
-    local cX, cY, cZ = shell:getX(), shell:getY(), math.floor((shell:getZ() or 0) + 0.5)
+    if LivingWorldNPC.isTraversingFenceOrWindow(shell) then return true end
+    local md = shell.getModData and shell:getModData() or nil
+    local now = getNowMs()
+    if md and now < (md.livingFenceCooldownUntilMs or 0) then
+        return false
+    end
+
+    local cX, cY = shell:getX(), shell:getY()
+    local cZ = math.floor((shell:getZ() or 0) + 0.5)
     local fpZ = math.floor((pZ or 0) + 0.5)
     if cZ ~= fpZ then return false end
 
@@ -995,50 +1204,56 @@ local function tryHopFenceTowardPlayer(shell, pX, pY, pZ)
         or (type(shell.getSquare) == "function" and shell:getSquare())
     if not sq then return false end
 
-    -- 1. Prioriza o ponto exato do muro/cerca que o jogador acabou de pular (ate 30s)
-    local climb = LivingWorldNPC._lastPlayerFenceClimb
-    if climb and climb.dir and climb.z == cZ and (getNowMs() - (climb.ts or 0)) <= 30000 then
-        local dc = math.sqrt((cX - climb.x)^2 + (cY - climb.y)^2)
-        if dc <= 1.15 then
-            local cell = (type(getCell) == "function") and getCell() or nil
-            local entrySq = cell and cell:getGridSquare(math.floor(climb.x), math.floor(climb.y), cZ) or sq
-            local adj = (entrySq and type(entrySq.getAdjacentSquare) == "function") and entrySq:getAdjacentSquare(climb.dir) or nil
-            if entrySq and adj then
-                if isTallWallHoppableTo(entrySq, climb.dir, adj, climb.isTallWall == true)
-                    or (climb.isTallWall and isEdgeBlockedBetween(entrySq, adj)) then
-                    return LivingWorldNPC.startNpcTallWallClimb(shell, climb.dir, entrySq, adj)
+    -- 1. Pulo pendente registrado pelo jogador: garante que TODOS os NPCs (inclusive o 2o/3o)
+    -- atravessem na mesma direcao, podendo usar quadrados paralelos da mesma cerca ate 2.5 tiles!
+    local climb = findPendingClimbForNpc(shell, cX, cY, cZ, pX, pY, pZ)
+    if climb and climb.dir then
+        local npcSigned, lateral = getClimbSignedProgress(cX, cY, climb)
+        if npcSigned < 0.02 and npcSigned >= -0.98 and lateral <= 2.5 then
+            -- Tenta primeiro atravessar direto da propria casa atual do NPC (evita 2 NPCs entalarem no mesmo quadrado)
+            local canSelf, selfAdj, selfTall = canCrossBarrierAtSquare(shell, sq, climb.dir, climb.isTallWall == true)
+            if canSelf and selfAdj then
+                if selfTall then
+                    return LivingWorldNPC.startNpcTallWallClimb(shell, climb.dir, sq, selfAdj, climb.id)
+                else
+                    return startNpcLowFenceClimb(shell, climb.dir, sq, selfAdj, climb.id)
                 end
-                local okLow, canLow = pcall(function()
-                    return type(entrySq.isHoppableTo) == "function" and entrySq:isHoppableTo(adj) == true
-                        and ((type(entrySq.getHoppableTo) == "function" and entrySq:getHoppableTo(adj) ~= nil)
-                            or isEdgeBlockedBetween(entrySq, adj))
-                end)
-                if okLow and canLow and type(shell.climbOverFence) == "function" then
-                    pcall(function()
-                        if type(shell.setDir) == "function" then shell:setDir(climb.dir) end
-                        shell:climbOverFence(climb.dir)
-                    end)
-                    if LivingWorldNPC.isTraversingFenceOrWindow(shell) then
-                        return true
+            end
+
+            -- Caso o NPC esteja muito proximo do ponto exato de entrada do jogador, usa entrySq
+            local dEntry = ActorLib.dist2D(cX, cY, climb.x, climb.y)
+            if dEntry <= 0.95 then
+                local cell = (type(getCell) == "function") and getCell() or nil
+                local entrySq = cell and cell:getGridSquare(math.floor(climb.x), math.floor(climb.y), cZ) or sq
+                local okEntry, entryAdj, entryTall = canCrossBarrierAtSquare(shell, entrySq, climb.dir, climb.isTallWall == true)
+                if okEntry and entryAdj then
+                    if entryTall then
+                        return LivingWorldNPC.startNpcTallWallClimb(shell, climb.dir, entrySq, entryAdj, climb.id)
+                    else
+                        return startNpcLowFenceClimb(shell, climb.dir, entrySq, entryAdj, climb.id)
                     end
                 end
             end
         end
     end
 
-    -- 2. Se o NPC estiver encostado em cerca baixa OU muro alto pulavel na direcao do jogador
-    local hopDir, hopAdj, isTall = findHoppableFenceDirToward(sq, pX - cX, pY - cY)
+    -- 2. Deteccao direta de cerca/muro bloqueando o caminho em direcao ao jogador (sem voltar para tras)
+    local hopDir, hopAdj, isTall = findDirectBlockingEdgeToward(shell, sq, pX - cX, pY - cY)
     if hopDir and hopAdj then
+        local dirName = ActorLib.dirToName(hopDir) or ""
+        local revName = ActorLib.cardinalOpposite(dirName)
+        local edgeKey = tostring(sq:getX()) .. ":" .. tostring(sq:getY()) .. ":" .. tostring(cZ) .. ":" .. dirName
+        local revAdjKey = tostring(hopAdj:getX()) .. ":" .. tostring(hopAdj:getY()) .. ":" .. tostring(cZ) .. ":" .. revName
+        local lastKey = md and md.livingLastDirectEdgeKey or nil
+        local lastMs = (md and md.livingLastDirectEdgeMs) or 0
+        -- Bloqueia atravessar de volta na mesma cerca/muro por 4s para nao ficar indo e voltando em loop
+        if (lastKey == revAdjKey or lastKey == edgeKey) and (now - lastMs) < 4000 then
+            return false
+        end
         if isTall then
-            return LivingWorldNPC.startNpcTallWallClimb(shell, hopDir, sq, hopAdj)
-        elseif type(shell.climbOverFence) == "function" then
-            pcall(function()
-                if type(shell.setDir) == "function" then shell:setDir(hopDir) end
-                shell:climbOverFence(hopDir)
-            end)
-            if LivingWorldNPC.isTraversingFenceOrWindow(shell) then
-                return true
-            end
+            return LivingWorldNPC.startNpcTallWallClimb(shell, hopDir, sq, hopAdj, nil, edgeKey)
+        else
+            return startNpcLowFenceClimb(shell, hopDir, sq, hopAdj, nil, edgeKey)
         end
     end
 
@@ -1047,8 +1262,12 @@ end
 
 function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, offsetIdx)
     if not shell or shell:isDead() or not p then return end
+    syncLowClimbCompletion(shell)
     if LivingWorldNPC.isTraversingFenceOrWindow(shell) then
         LivingWorldNPC.maintainHumanPosture(shell, true, false)
+        return
+    end
+    if ActorLib and ActorLib.isPoseLocked(shell) then
         return
     end
 
@@ -1075,31 +1294,27 @@ function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, 
             LivingWorldNPC.maintainHumanPosture(shell, true, false)
             return
         end
-        -- Se o jogador acabou de pular um muro/cerca, primeiro anda ate a entrada do muro
-        -- em vez de tentar dar a volta inteira por tras dele.
+
         local targetX, targetY, targetZ = pX, pY, pZ
-        local climb = LivingWorldNPC._lastPlayerFenceClimb
-        if climb and climb.z == math.floor((cZ or 0) + 0.5) and (getNowMs() - (climb.ts or 0)) <= 30000 then
-            local dNpcToClimb = math.sqrt((cX - climb.x)^2 + (cY - climb.y)^2)
-            local dPlayerFromClimb = math.sqrt((pX - climb.x)^2 + (pY - climb.y)^2)
-            -- So guia o NPC ate a entrada do muro se o NPC ainda estiver do lado da entrada
-            -- (mais perto de climb.x/y do que de destX/destY)
-            local onEntrySide = true
-            if climb.destX and climb.destY then
-                local dNpcToDest = math.sqrt((cX - climb.destX)^2 + (cY - climb.destY)^2)
-                if dNpcToDest < (dNpcToClimb - 0.15) then
-                    onEntrySide = false
-                end
-            end
-            if onEntrySide and dNpcToClimb > 0.75 and dPlayerFromClimb <= 25.0 then
-                targetX, targetY, targetZ = climb.x, climb.y, climb.z
+        local pendingClimb = findPendingClimbForNpc(shell, cX, cY, math.floor((cZ or 0) + 0.5), pX, pY, pZ)
+        if pendingClimb then
+            local dNpcToClimb = ActorLib.dist2D(cX, cY, pendingClimb.x, pendingClimb.y)
+            local dPlayerFromClimb = ActorLib.dist2D(pX, pY, pendingClimb.x, pendingClimb.y)
+            local npcSigned = getClimbSignedProgress(cX, cY, pendingClimb)
+            if npcSigned < -0.05 and dNpcToClimb > 0.65 and dPlayerFromClimb <= 25.0 then
+                -- Pequeno deslocamento lateral por offsetIdx para 2 NPCs nao engarrafarem no mesmo tile
+                local latStep = ((offsetIdx or 1) > 1) and (((offsetIdx % 2 == 0) and 0.65 or -0.65)) or 0
+                local tx = pendingClimb.x + (-(pendingClimb.vy or 0) * latStep)
+                local ty = pendingClimb.y + ((pendingClimb.vx or 0) * latStep)
+                targetX, targetY, targetZ = tx, ty, pendingClimb.z
             end
         end
+
         LivingWorldNPC.tryOpenDoorAhead(shell, targetX, targetY, true)
         LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
 
         local onStairs = LivingWorldNPC.isOnStairs(shell)
-        if not onStairs and dZ < 0.5 and type(shell.faceThisObject) == "function" then
+        if not onStairs and dZ < 0.5 and dist <= 2.8 and type(shell.faceThisObject) == "function" then
             pcall(shell.faceThisObject, shell, p)
         end
 
@@ -1114,8 +1329,6 @@ function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, 
             md.lastFollowZ = cZ
 
             md.stuckTicks = (moved < 0.025) and ((md.stuckTicks or 0) + 1) or 0
-            -- Evita teleportar o NPC prematuramente em escadas (so destrava se realmente travar por muito tempo
-            -- fora da escada e em um quadrado com chao solido para nao cair pelo vao).
             if (not onStairs) and dZ >= 0.8 and (md.stuckTicks or 0) >= 80 then
                 local nearSq = LivingWorldNPC.findStandableNearCharacter(p, offsetIdx or 1)
                 local hasSolidFloor = false
@@ -1139,189 +1352,8 @@ function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, 
 end
 
 -- =========================================================================
--- VEICULOS: ENTRAR, ACOMPANHAR E SAIR DO CARRO JUNTO COM O JOGADOR
+-- VEICULOS: DELEGADO AO MODULO LivingNpcVehicle (2-PORTAS / NUNCA MOTORISTA)
 -- =========================================================================
-
-local function isSeatTakenByAnotherNpc(vehicle, seatIdx, selfSurvivorId)
-    for otherId, st in pairs(LivingWorldNPC.aiState or {}) do
-        if otherId ~= selfSurvivorId and st and st.inVehicle == vehicle and st.vehicleSeat == seatIdx then
-            return true
-        end
-    end
-    return false
-end
-
-local function findFreePassengerSeat(vehicle, survivorId)
-    if not vehicle or type(vehicle.getMaxPassengers) ~= "function" then return nil end
-    local maxP = tonumber(vehicle:getMaxPassengers()) or 0
-    for seatIdx = 1, maxP - 1 do
-        local occupied = false
-        pcall(function()
-            if type(vehicle.isSeatOccupied) == "function" and vehicle:isSeatOccupied(seatIdx) == true then
-                occupied = true
-            end
-        end)
-        if not occupied and not isSeatTakenByAnotherNpc(vehicle, seatIdx, survivorId) then
-            return seatIdx
-        end
-    end
-    return nil
-end
-
-local function getVehicleSeatWorldPos(vehicle, seatIdx, posName)
-    if not vehicle or not seatIdx then return nil, nil, nil end
-    local wx, wy, wz = nil, nil, nil
-    pcall(function()
-        if type(vehicle.getPassengerPosition) == "function" and type(vehicle.getPassengerPositionWorldPos) == "function" then
-            local pos = vehicle:getPassengerPosition(seatIdx, posName or "inside")
-            if pos and Vector3f and type(Vector3f.new) == "function" then
-                local out = Vector3f.new()
-                local res = vehicle:getPassengerPositionWorldPos(pos, out)
-                if res then
-                    wx, wy, wz = res:x(), res:y(), res:z()
-                end
-            end
-        end
-    end)
-    if not wx then
-        pcall(function()
-            wx = vehicle:getX()
-            wy = vehicle:getY()
-            wz = vehicle:getZ()
-        end)
-    end
-    return wx, wy, wz
-end
-
-function LivingWorldNPC.syncNpcVehiclePos(char, survivorId)
-    if not char or char:isDead() or not survivorId then return false end
-    local st = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
-    if not st or not st.inVehicle or not st.vehicleSeat then return false end
-    local vehicle = st.inVehicle
-
-    local usedNativePos = false
-    pcall(function()
-        if type(vehicle.setCharacterPosition) == "function" then
-            vehicle:setCharacterPosition(char, st.vehicleSeat, "inside")
-            usedNativePos = true
-        end
-    end)
-    if not usedNativePos then
-        local wx, wy, wz = getVehicleSeatWorldPos(vehicle, st.vehicleSeat, "inside")
-        if wx and wy then
-            LivingWorldNPC.moveCharacterInstant(char, wx, wy, wz or 0)
-        end
-    end
-
-    pcall(function()
-        if type(char.setCollidable) == "function" then char:setCollidable(false) end
-        if type(char.setBlockMovement) == "function" then char:setBlockMovement(false) end
-        if type(char.setMoving) == "function" then char:setMoving(false) end
-        if type(char.setRunning) == "function" then char:setRunning(false) end
-        if type(char.setPath2) == "function" then char:setPath2(nil) end
-        if (not usedNativePos) and type(vehicle.getDir) == "function" then
-            local vDir = vehicle:getDir()
-            if vDir and type(char.setDir) == "function" then
-                char:setDir(vDir)
-            end
-        end
-        safeSetVar(char, "ALifeActor", true)
-        safeSetVar(char, "ALifeDrivingSeated", true)
-        safeSetVar(char, "ALifeSitFurniture", false)
-        safeSetVar(char, "ALifeSitGround", false)
-        safeSetVar(char, "bMoving", false)
-        safeSetVar(char, "bPathfind", false)
-        safeSetVar(char, "bOnFloor", false)
-    end)
-    return true
-end
-
-function LivingWorldNPC.exitNpcFromVehicle(char, survivorId, fallbackPlayer, offsetIdx)
-    local st = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
-    if not st or not st.inVehicle then return false end
-    local vehicle = st.inVehicle
-    local seatIdx = st.vehicleSeat
-    local engineEntered = st.vehicleEngineEntered
-    st.inVehicle = nil
-    st.vehicleSeat = nil
-    st.vehicleEngineEntered = nil
-
-    if not char or char:isDead() then return true end
-    local exitedNative = false
-    if engineEntered then
-        pcall(function()
-            if type(vehicle.exit) == "function" and type(vehicle.getCharacter) == "function" and vehicle:getCharacter(seatIdx) == char then
-                vehicle:exit(char)
-                exitedNative = true
-            end
-        end)
-    end
-    if not exitedNative then
-        local ox, oy, oz = getVehicleSeatWorldPos(vehicle, seatIdx, "outside")
-        if ox and oy then
-            LivingWorldNPC.moveCharacterInstant(char, ox, oy, oz or 0)
-        elseif fallbackPlayer then
-            local sq = LivingWorldNPC.findStandableNearCharacter(fallbackPlayer, offsetIdx or 1)
-            if sq then
-                LivingWorldNPC.moveCharacterInstant(char, sq:getX() + 0.5, sq:getY() + 0.5, sq:getZ())
-            end
-        end
-    end
-
-    pcall(function()
-        safeSetVar(char, "ALifeDrivingSeated", false)
-        if type(char.setCollidable) == "function" then char:setCollidable(true) end
-        if type(char.setBlockMovement) == "function" then char:setBlockMovement(true) end
-        if ZombieIdleState ~= nil and type(char.changeState) == "function" then
-            char:changeState(ZombieIdleState.instance())
-        end
-    end)
-    return true
-end
-
-function LivingWorldNPC.stepNpcVehicleFollow(char, survivorId, player, order, offsetIdx)
-    if not char or char:isDead() or not survivorId or not player then return false end
-    local st = LivingWorldNPC.getAiState(survivorId)
-    local pVehicle = (type(player.getVehicle) == "function") and player:getVehicle() or nil
-
-    if pVehicle and order == "Seguindo" then
-        if st.inVehicle ~= pVehicle then
-            if st.inVehicle then
-                LivingWorldNPC.exitNpcFromVehicle(char, survivorId, player, offsetIdx)
-            end
-            local seatIdx = findFreePassengerSeat(pVehicle, survivorId)
-            if not seatIdx then
-                return false
-            end
-            local dVeh = math.sqrt((char:getX() - pVehicle:getX())^2 + (char:getY() - pVehicle:getY())^2)
-            local dzVeh = math.abs((char:getZ() or 0) - (pVehicle:getZ() or 0))
-            if dVeh > 5.5 or dzVeh >= 0.8 then
-                LivingWorldNPC.tryOpenDoorAhead(char, pVehicle:getX(), pVehicle:getY(), true)
-                LivingWorldNPC.issueMove(char, pVehicle:getX(), pVehicle:getY(), pVehicle:getZ(), true)
-                return true
-            end
-            stopNpcRestVisual(char)
-            local engineEntered = false
-            pcall(function()
-                if type(pVehicle.enter) == "function" then
-                    pVehicle:enter(seatIdx, char)
-                    if type(pVehicle.getCharacter) == "function" and pVehicle:getCharacter(seatIdx) == char then
-                        engineEntered = true
-                    end
-                end
-            end)
-            st.inVehicle = pVehicle
-            st.vehicleSeat = seatIdx
-            st.vehicleEngineEntered = engineEntered
-            local md = type(char.getModData) == "function" and char:getModData() or nil
-            if md then md.livingVisuallyResting = false end
-        end
-        return LivingWorldNPC.syncNpcVehiclePos(char, survivorId)
-    elseif st.inVehicle then
-        LivingWorldNPC.exitNpcFromVehicle(char, survivorId, player, offsetIdx)
-    end
-    return false
-end
 
 function LivingWorldNPC.setFollowOrder(survivorId, shouldFollow)
     if not survivorId then return false end
@@ -1333,10 +1365,16 @@ function LivingWorldNPC.setFollowOrder(survivorId, shouldFollow)
     end
 
     local char = LivingWorldNPC.findExistingCompanion(survivorId)
+    local st = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
     local p = type(getPlayer) == "function" and getPlayer() or nil
     if char and not char:isDead() then
         local md = type(char.getModData) == "function" and char:getModData() or nil
         if normalized == "Seguindo" then
+            if type(LivingWorldNPC.clearNpcRestState) == "function" then
+                LivingWorldNPC.clearNpcRestState(st, char)
+            elseif ActorLib then
+                ActorLib.clearPoseLock(char)
+            end
             if md then
                 md.anchorX = nil
                 md.anchorY = nil
@@ -1348,6 +1386,9 @@ function LivingWorldNPC.setFollowOrder(survivorId, shouldFollow)
             end
             LivingWorldNPC.sayNpcOverhead(survivorId, "Seguindo voce.")
         else
+            if type(LivingWorldNPC.exitNpcFromVehicle) == "function" and ((st and st.inVehicle) or (char.getVehicle and char:getVehicle())) then
+                LivingWorldNPC.exitNpcFromVehicle(char, survivorId, p, 1)
+            end
             LivingWorldNPC.stopMove(char)
             if md then
                 md.anchorX = char:getX()

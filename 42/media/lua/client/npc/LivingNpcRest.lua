@@ -1,23 +1,24 @@
 --[[
     Living Survivors AI (Fork) - Project Zomboid Build 42
     Modulo: 42/media/lua/client/npc/LivingNpcRest.lua
-    Descricao: Modo de descanso, busca de moveis (cama/sofa/poltrona/cadeira) e animacoes de sentar/deitar/levantar.
+    Descricao: Modo de descanso usando LivingNpcActorLib + SeatingManager (B42).
+      - Caminha sempre ate o tile walkable na frente/lado da cadeira (nunca no tile solido da cadeira).
+      - Usa SeatingManager:getTranslation + setSittingOnFurniture + SitOnFurnitureStarted
+        para alinhar altura e assento exatamente como o player (sem sentar no ar).
+      - Delega trava de 60 FPS para ActorLib.onZombieUpdate (sem tremor/vibracao).
 --]]
 
 require "LivingJSON"
 require "LivingRoster"
 require "LivingSurvivorData"
+local ActorLib = require "npc/LivingNpcActorLib"
 
 LivingWorldNPC = LivingWorldNPC or {}
 LivingWorldNPC._internal = LivingWorldNPC._internal or {}
 
 local getNowMs = function(...) return LivingWorldNPC._internal.getNowMs(...) end
 local ensureHealthRecord = function(...) return LivingWorldNPC._internal.ensureHealthRecord(...) end
-local safeCall = function(...) return LivingWorldNPC._internal.safeCall(...) end
 local safeSetVar = function(...) return LivingWorldNPC._internal.safeSetVar(...) end
-local findNearbyRestFurniture = function(...) return LivingWorldNPC._internal.findNearbyRestFurniture(...) end
-local stopNpcRestVisual = function(...) return LivingWorldNPC._internal.stopNpcRestVisual(...) end
-local applyNpcStandUp = function(...) return LivingWorldNPC._internal.applyNpcStandUp(...) end
 
 function LivingWorldNPC.isPlayerRestingOrSleeping(player)
     local p = player or (type(getPlayer) == "function" and getPlayer() or nil)
@@ -39,6 +40,25 @@ function LivingWorldNPC.isNpcResting(survivorId)
     return (s and s.resting == true) or false
 end
 
+function LivingWorldNPC.clearNpcRestState(st, char)
+    if st then
+        st.restTargetX = nil
+        st.restTargetY = nil
+        st.restTargetZ = nil
+        st.restFurnitureName = nil
+        st.restFurnitureObj = nil
+        st.restPlan = nil
+        st.restPhase = nil
+        st.restWalkStartMs = nil
+        st.restPrevX = nil
+        st.restPrevY = nil
+        st.restStuckSinceMs = nil
+    end
+    if char and not char:isDead() then
+        LivingWorldNPC._internal.stopNpcRestVisual(char)
+    end
+end
+
 function LivingWorldNPC.setNpcResting(survivorId, enabled)
     if not survivorId then return false end
     local flag = (enabled == true)
@@ -50,60 +70,52 @@ function LivingWorldNPC.setNpcResting(survivorId, enabled)
     local ch = LivingWorldNPC.findExistingCompanion(survivorId)
     local st = LivingWorldNPC.aiState[survivorId]
     if st then
-        st.restTargetX = nil
-        st.restTargetY = nil
-        st.restTargetZ = nil
-        st.restFurnitureName = nil
-        st.restFurnitureObj = nil
         st.restTriggeredByPlayer = false
         st.idleStartedMs = getNowMs()
         st.idleAnchorX = nil
         st.idleAnchorY = nil
         st.idleAnchorZ = nil
     end
+    LivingWorldNPC.clearNpcRestState(st, (not flag) and ch or nil)
     if ch and not ch:isDead() and not flag then
-        pcall(function()
-            if type(ch.setSitOnGround) == "function" then ch:setSitOnGround(false) end
-            if type(ch.setOnFloor) == "function" then ch:setOnFloor(false) end
-            if type(ch.setVariable) == "function" then
-                ch:setVariable("isResting", false)
-                ch:setVariable("SitGround", false)
-                ch:setVariable("Sitting", false)
-                ch:setVariable("Lying", false)
-                ch:setVariable("ALifeSitFurniture", false)
-                ch:setVariable("ALifeSitGround", false)
-            end
-        end)
+        LivingWorldNPC._internal.applyNpcStandUp(ch)
     end
     LivingWorldNPC.sayNpcOverhead(survivorId, flag and "Vou descansar um pouco." or "De volta em pe!")
     return flag
 end
 
-local function isRestTileOccupied(tx, ty, tz, selfChar)
+local function isRestSpotReservedByOthers(tx, ty, tz, seatX, seatY, selfChar, minPlayerChebyshev)
     local selfMd = (selfChar and type(selfChar.getModData) == "function") and selfChar:getModData() or nil
     local selfId = selfMd and selfMd.livingSurvivorId or nil
+    local checkX = seatX or tx
+    local checkY = seatY or ty
+    local floorZ = math.floor((tonumber(tz) or 0) + 0.5)
 
     local p = (type(getPlayer) == "function") and getPlayer() or nil
     if p and (not (type(p.isDead) == "function" and p:isDead())) then
         local pz = math.floor((tonumber(p:getZ()) or 0) + 0.5)
-        if pz == tz then
-            local dx = (tonumber(p:getX()) or 0) - tx
-            local dy = (tonumber(p:getY()) or 0) - ty
-            -- O PlayerSitOnFurnitureState do PZ levanta o jogador se houver um IsoZombie visivel nos
-            -- quadrados vizinhos; por isso NPCs nunca devem descansar encostados no jogador.
-            if (dx * dx + dy * dy) <= (2.0 * 2.0) then
+        if pz == floorZ then
+            local dx = math.abs((tonumber(p:getX()) or 0) - checkX)
+            local dy = math.abs((tonumber(p:getY()) or 0) - checkY)
+            local d = math.sqrt(dx * dx + dy * dy)
+            -- PlayerSitOnFurnitureState.isVisibleZombieNearby acorda o jogador apenas
+            -- no anel de 1 tile ao redor do jogador. Para moveis, >= 1.55 tiles basta;
+            -- para chao, mantém uma margem confortavel.
+            local limit = minPlayerChebyshev or 1.55
+            if d < limit then
                 return true
             end
         end
     end
 
     for otherId, st in pairs(LivingWorldNPC.aiState or {}) do
-        if otherId ~= selfId and st and st.restTargetX and st.restTargetY then
-            local oz = math.floor((tonumber(st.restTargetZ) or 0) + 0.5)
-            if oz == tz then
-                local dx = st.restTargetX - tx
-                local dy = st.restTargetY - ty
-                if (dx * dx + dy * dy) <= (0.55 * 0.55) then
+        if otherId ~= selfId and st then
+            local ox = (st.restPlan and st.restPlan.seatX) or st.restTargetX
+            local oy = (st.restPlan and st.restPlan.seatY) or st.restTargetY
+            local oz = (st.restPlan and st.restPlan.seatZ) or st.restTargetZ
+            if ox and oy and math.floor((tonumber(oz) or 0) + 0.5) == floorZ then
+                local d = ActorLib.dist2D(ox, oy, checkX, checkY)
+                if d <= 0.75 then
                     return true
                 end
             end
@@ -113,10 +125,9 @@ local function isRestTileOccupied(tx, ty, tz, selfChar)
     for otherId, comp in pairs(LivingWorldNPC.companions or {}) do
         if otherId ~= selfId and comp and comp ~= selfChar and not comp:isDead() then
             local oz = math.floor((tonumber(comp:getZ()) or 0) + 0.5)
-            if oz == tz then
-                local dx = (tonumber(comp:getX()) or 0) - tx
-                local dy = (tonumber(comp:getY()) or 0) - ty
-                if (dx * dx + dy * dy) <= (0.65 * 0.65) then
+            if oz == floorZ then
+                local d = ActorLib.dist2D(tonumber(comp:getX()) or 0, tonumber(comp:getY()) or 0, checkX, checkY)
+                if d <= 0.65 then
                     return true
                 end
             end
@@ -125,35 +136,88 @@ local function isRestTileOccupied(tx, ty, tz, selfChar)
     return false
 end
 
--- Ponto de descanso no chao longe do jogador (>= 3 tiles): evita que o NPC (IsoZombie visivel)
--- encoste no jogador sentado/dormindo, o que faz o PZ levanta-lo automaticamente.
-function LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, player)
-    if not player then return cX, cY, cZ end
-    local px, py = tonumber(player:getX()) or cX, tonumber(player:getY()) or cY
+function LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, player, selfChar)
+    local floorZ = math.floor((tonumber(cZ) or 0) + 0.5)
+    local px = player and tonumber(player:getX()) or cX
+    local py = player and tonumber(player:getY()) or cY
+
+    local function spotValid(x, y)
+        local cell = type(getCell) == "function" and getCell() or nil
+        if not cell then return true end
+        local sq = cell:getGridSquare(math.floor(x), math.floor(y), floorZ)
+        if not ActorLib.isSquareWalkable(sq) then return false end
+        return not isRestSpotReservedByOthers(x, y, floorZ, x, y, selfChar, 2.2)
+    end
+
+    -- Se a posicao atual do NPC ja e livre, walkable e longe o suficiente do player, fica nela
+    if spotValid(cX, cY) then
+        local sq = type(getCell) == "function" and getCell():getGridSquare(math.floor(cX), math.floor(cY), floorZ) or nil
+        if sq then
+            return sq:getX() + 0.5, sq:getY() + 0.5, sq:getZ()
+        end
+        return cX, cY, floorZ
+    end
+
+    -- Procura o quadrado walkable livre mais proximo entre 2.3 e 4.0 tiles ao redor do player
     local dx, dy = cX - px, cY - py
-    local d = math.sqrt(dx * dx + dy * dy)
-    if d >= 3.0 then return cX, cY, cZ end
-    if d < 0.05 then dx, dy, d = 1.0, 0.0, 1.0 end
-    local tx = px + (dx / d) * 3.2
-    local ty = py + (dy / d) * 3.2
-    local sq = nil
-    if type(LivingWorldNPC.findSafeSquareNear) == "function" then
-        sq = LivingWorldNPC.findSafeSquareNear(tx, ty, cZ)
+    local baseAng = (dx * dx + dy * dy >= 0.01) and math.atan2(dy, dx) or 0
+    for r = 2.4, 4.2, 0.8 do
+        for step = 0, 7 do
+            local ang = baseAng + (step * math.pi / 4.0)
+            local tx = px + math.cos(ang) * r
+            local ty = py + math.sin(ang) * r
+            local cell = type(getCell) == "function" and getCell() or nil
+            local sq = cell and cell:getGridSquare(math.floor(tx), math.floor(ty), floorZ) or nil
+            if sq and ActorLib.isSquareWalkable(sq) then
+                local sx, sy, sz = sq:getX() + 0.5, sq:getY() + 0.5, sq:getZ()
+                if not isRestSpotReservedByOthers(sx, sy, sz, sx, sy, selfChar, 2.2) then
+                    return sx, sy, sz
+                end
+            end
+        end
     end
-    if sq then
-        return sq:getX() + 0.5, sq:getY() + 0.5, sq:getZ()
+
+    local sqFallback = type(LivingWorldNPC.findSafeSquareNear) == "function"
+        and LivingWorldNPC.findSafeSquareNear(cX, cY, floorZ) or nil
+    if sqFallback and ActorLib.isSquareWalkable(sqFallback) then
+        return sqFallback:getX() + 0.5, sqFallback:getY() + 0.5, sqFallback:getZ()
     end
-    return tx, ty, cZ
+    return cX, cY, floorZ
 end
 
+local function classifyFurnitureLabel(obj)
+    local sp = obj and obj.getSprite and obj:getSprite() or nil
+    local spName = (sp and sp.getName and string.lower(tostring(sp:getName() or ""))) or ""
+    local props = sp and sp.getProperties and sp:getProperties() or nil
+    local gn, cn = "", ""
+    if props and props.get then
+        pcall(function()
+            gn = string.lower(tostring(props:get("GroupName") or ""))
+            cn = string.lower(tostring(props:get("CustomName") or ""))
+        end)
+    end
+    local combined = gn .. " " .. cn .. " " .. spName
+    if string.find(combined, "couch") or string.find(combined, "sofa") or string.find(combined, "loveseat") then
+        return "sofa"
+    elseif string.find(combined, "armchair") or string.find(combined, "recliner") then
+        return "poltrona"
+    end
+    return "cadeira"
+end
+
+-- Retorna: approachX, approachY, approachZ, matchedName, obj, seatPlan
 function LivingWorldNPC._internal.findNearbyRestFurniture(char, radius)
-    if not char then return nil, nil, nil, nil, nil end
+    if not char then return nil, nil, nil, nil, nil, nil end
     local cell = type(getCell) == "function" and getCell() or nil
-    if not cell then return nil, nil, nil, nil, nil end
-    local cx, cy, cz = math.floor(char:getX()), math.floor(char:getY()), math.floor((char:getZ() or 0) + 0.5)
+    if not cell then return nil, nil, nil, nil, nil, nil end
+
+    local cx, cy = math.floor(char:getX()), math.floor(char:getY())
+    local cz = math.floor((char:getZ() or 0) + 0.5)
     local r = radius or 14
+
+    local bestPlan = nil
+    local bestLabel = nil
     local bestDistSq = 999999
-    local bx, by, bz, bName, bObj = nil, nil, nil, nil, nil
 
     for dx = -r, r do
         for dy = -r, r do
@@ -165,47 +229,14 @@ function LivingWorldNPC._internal.findNearbyRestFurniture(char, radius)
                     if objs and type(objs.size) == "function" then
                         for i = 0, objs:size() - 1 do
                             local obj = objs:get(i)
-                            if obj and type(obj.getSprite) == "function" then
-                                local sp = obj:getSprite()
-                                local spName = ""
-                                if sp and type(sp.getName) == "function" then
-                                    spName = string.lower(tostring(sp:getName() or ""))
-                                end
-                                local props = sp and type(sp.getProperties) == "function" and sp:getProperties() or nil
-                                local cn, gn = "", ""
-                                local isSeatProp = false
-                                local isBedProp = false
-                                if props then
-                                    if type(props.Val) == "function" then
-                                        cn = string.lower(tostring(props:Val("CustomName") or ""))
-                                        gn = string.lower(tostring(props:Val("GroupName") or ""))
-                                    end
-                                    if type(props.Is) == "function" then
-                                        pcall(function()
-                                            if props:Is("IsChair") or props:Is("IsSeat") then isSeatProp = true end
-                                            if props:Is("Bed") then isBedProp = true end
-                                        end)
-                                    end
-                                end
-                                local combined = gn .. " " .. cn .. " " .. spName
-                                local matched = nil
-                                if isBedProp or string.find(combined, "bed") or string.find(combined, "mattress") or string.find(spName, "furniture_bedding") then
-                                    matched = "cama"
-                                elseif string.find(combined, "couch") or string.find(combined, "sofa") then
-                                    matched = "sofa"
-                                elseif string.find(combined, "armchair") then
-                                    matched = "poltrona"
-                                elseif isSeatProp or string.find(combined, "chair") or string.find(combined, "stool") or string.find(combined, "bench") or string.find(spName, "furniture_seating") then
-                                    matched = "cadeira"
-                                end
-                                if matched then
-                                    local candX, candY = cx + dx + 0.5, cy + dy + 0.5
-                                    if not isRestTileOccupied(candX, candY, cz, char) then
-                                        bestDistSq = dSq
-                                        bx, by, bz, bName, bObj = candX, candY, cz, matched, obj
-                                        break
-                                    end
-                                end
+                            local plan = ActorLib.resolveFurnitureSeatPlan(char, obj, function(fx, fy, fz, sx, sy)
+                                return isRestSpotReservedByOthers(fx + 0.5, fy + 0.5, fz, sx, sy, char, 1.45)
+                            end)
+                            if plan then
+                                bestDistSq = dSq
+                                bestPlan = plan
+                                bestLabel = classifyFurnitureLabel(obj)
+                                break
                             end
                         end
                     end
@@ -213,194 +244,80 @@ function LivingWorldNPC._internal.findNearbyRestFurniture(char, radius)
             end
         end
     end
-    return bx, by, bz, bName, bObj
-end
 
-local function stringToIsoDirection(raw)
-    if not raw or not IsoDirections then return nil end
-    local s = string.upper(tostring(raw))
-    if s == "N" or s == "NORTH" then return IsoDirections.N end
-    if s == "S" or s == "SOUTH" then return IsoDirections.S end
-    if s == "E" or s == "EAST" then return IsoDirections.E end
-    if s == "W" or s == "WEST" then return IsoDirections.W end
-    if s == "NE" then return IsoDirections.NE end
-    if s == "NW" then return IsoDirections.NW end
-    if s == "SE" then return IsoDirections.SE end
-    if s == "SW" then return IsoDirections.SW end
-    return IsoDirections[s]
-end
-
-local function resolveFurnitureFacingDir(furnitureObj)
-    if not furnitureObj then return nil end
-    local dir = nil
-    pcall(function()
-        if SeatingManager and type(SeatingManager.getInstance) == "function" then
-            local sm = SeatingManager.getInstance()
-            if sm and type(sm.getFacingDirection) == "function" then
-                local d = sm:getFacingDirection(furnitureObj)
-                if d ~= nil then
-                    dir = stringToIsoDirection(d) or d
-                end
-            end
-        end
-    end)
-    if not dir then
-        pcall(function()
-            if type(furnitureObj.getFacing) == "function" then
-                local f = furnitureObj:getFacing()
-                if f ~= nil then
-                    dir = stringToIsoDirection(f) or f
-                end
-            end
-        end)
+    if not bestPlan then
+        return nil, nil, nil, nil, nil, nil
     end
-    return dir
+    return bestPlan.approachX, bestPlan.approachY, bestPlan.approachZ, bestLabel, bestPlan.obj, bestPlan
 end
 
-local function applyFacingDirStrict(char, seatDir)
-    if not char or not seatDir then return end
-    pcall(function()
-        if type(char.setDir) == "function" then
-            char:setDir(seatDir)
-        end
-        if type(char.faceDirection) == "function" then
-            char:faceDirection(seatDir)
-        end
-        if type(seatDir.ToVector) == "function" and type(char.setForwardDirection) == "function" then
-            local v = seatDir:ToVector()
-            if v then char:setForwardDirection(v) end
-        end
-    end)
-end
-
-function LivingWorldNPC._internal.applyNpcRestVisual(char, furnitureName, furnitureObj, targetX, targetY, targetZ)
+function LivingWorldNPC._internal.applyNpcRestVisual(char, furnitureName, furnitureObj, targetX, targetY, targetZ, seatPlan)
     if not char or char:isDead() then return end
     local md = type(char.getModData) == "function" and char:getModData() or nil
-    local alreadyResting = md and md.livingVisuallyResting == true
     if md then md.livingVisuallyResting = true end
 
-    pcall(function()
-        if type(char.setMoving) == "function" then char:setMoving(false) end
-        if type(char.setRunning) == "function" then char:setRunning(false) end
-        if type(char.setVariable) == "function" then
-            char:setVariable("isResting", true)
-            char:setVariable("bMoving", false)
-            char:setVariable("bPathfind", false)
-            char:setVariable("ALifeActor", true)
-        end
+    safeSetVar(char, "isResting", true)
+    safeSetVar(char, "ALifeActor", true)
 
-        if furnitureName == "cama" then
-            if type(char.setSitOnGround) == "function" then char:setSitOnGround(false) end
-            if type(char.setOnFloor) == "function" then char:setOnFloor(true) end
-            safeSetVar(char, "ALifeSitFurniture", false)
+    if seatPlan and seatPlan.obj and furnitureName ~= "chao" and furnitureName ~= "cama" then
+        ActorLib.enterFurnitureSit(char, seatPlan)
+    elseif furnitureName == "cama" then
+        ActorLib.enterGroundSit(char, targetX or char:getX(), targetY or char:getY(), targetZ or char:getZ(), char:getDir())
+        pcall(function()
+            if char.setOnFloor then char:setOnFloor(true) end
+            safeSetVar(char, "bOnFloor", true)
+            safeSetVar(char, "Lying", true)
             safeSetVar(char, "ALifeSitGround", false)
-            if type(char.setVariable) == "function" then
-                char:setVariable("bOnFloor", true)
-                char:setVariable("Lying", true)
-                char:setVariable("SitGround", false)
-                char:setVariable("Sitting", false)
-            end
-            if (not alreadyResting) and ZombieOnGroundState ~= nil and type(char.changeState) == "function" then
+            if ZombieOnGroundState ~= nil and char.changeState then
                 char:changeState(ZombieOnGroundState.instance())
             end
-        elseif furnitureName == "cadeira" or furnitureName == "sofa" or furnitureName == "poltrona" then
-            -- Calcula o centro exato do movel (ou tile alvo) e desliga colisao enquanto sentada
-            -- para a fisica do PZ nao empurrar o IsoZombie para fora da cadeira (efeito vai-e-vem).
-            local sx, sy, sz = targetX, targetY, targetZ or char:getZ()
-            if furnitureObj and type(furnitureObj.getSquare) == "function" then
-                local fSq = furnitureObj:getSquare()
-                if fSq then
-                    sx = fSq:getX() + 0.5
-                    sy = fSq:getY() + 0.5
-                    sz = fSq:getZ()
-                end
-            end
-            if type(char.setCollidable) == "function" then char:setCollidable(false) end
-            if type(char.setBlockMovement) == "function" then char:setBlockMovement(false) end
-            if type(char.setPath2) == "function" then char:setPath2(nil) end
-            if sx and sy and type(LivingWorldNPC.moveCharacterInstant) == "function" then
-                local drift = math.sqrt((char:getX() - sx)^2 + (char:getY() - sy)^2)
-                local dzDrift = math.abs((char:getZ() or 0) - (sz or 0))
-                if (not alreadyResting) or drift > 0.04 or dzDrift > 0.1 then
-                    LivingWorldNPC.moveCharacterInstant(char, sx, sy, sz)
-                end
-            end
-            -- Sempre aponta para a frente do movel (SeatingManager retorna String "N"/"S"/"E"/"W" -> IsoDirections)
-            local seatDir = resolveFurnitureFacingDir(furnitureObj)
-            if seatDir then
-                applyFacingDirStrict(char, seatDir)
-            end
-            if type(char.setSitOnGround) == "function" then char:setSitOnGround(false) end
-            if type(char.setOnFloor) == "function" then char:setOnFloor(false) end
-            -- Animacao nativa de sentar do player (Bob_SatChair) via AnimSet ALifeSitFurniture
-            safeSetVar(char, "ALifeSitFurniture", true)
-            safeSetVar(char, "ALifeSitGround", false)
-            if type(char.setVariable) == "function" then
-                char:setVariable("SitGround", false)
-                char:setVariable("Sitting", true)
-                char:setVariable("Lying", false)
-                char:setVariable("bOnFloor", false)
-            end
-            if (not alreadyResting) and ZombieIdleState ~= nil and type(char.changeState) == "function" then
-                char:changeState(ZombieIdleState.instance())
-            end
-        else
-            -- Sentar no chao: animacao nativa do player (Bob_SitGround_Idle) via AnimSet ALifeSitGround
-            if type(char.setSitOnGround) == "function" then char:setSitOnGround(true) end
-            if type(char.setOnFloor) == "function" then char:setOnFloor(false) end
-            safeSetVar(char, "ALifeSitFurniture", false)
-            safeSetVar(char, "ALifeSitGround", true)
-            if type(char.setVariable) == "function" then
-                char:setVariable("SitGround", true)
-                char:setVariable("Sitting", true)
-                char:setVariable("Lying", false)
-                char:setVariable("bOnFloor", false)
-            end
-            if (not alreadyResting) and ZombieIdleState ~= nil and type(char.changeState) == "function" then
-                char:changeState(ZombieIdleState.instance())
-            end
+        end)
+    else
+        local sx = targetX or char:getX()
+        local sy = targetY or char:getY()
+        local sz = targetZ or char:getZ()
+        -- Olha levemente para o jogador / para fora ao sentar no chao
+        local p = type(getPlayer) == "function" and getPlayer() or nil
+        local dir = char.getDir and char:getDir() or (IsoDirections and IsoDirections.S)
+        if p then
+            local _, dName = ActorLib.deltaToCardinalDir(p:getX() - sx, p:getY() - sy)
+            dir = ActorLib.stringToDir(dName) or dir
         end
-    end)
+        ActorLib.enterGroundSit(char, sx, sy, sz, dir)
+    end
 end
 
 function LivingWorldNPC._internal.stopNpcRestVisual(char)
     if not char then return end
     local md = type(char.getModData) == "function" and char:getModData() or nil
-    local wasResting = (md and md.livingVisuallyResting == true) or false
+    local wasResting = (md and md.livingVisuallyResting == true) or ActorLib.isPoseLocked(char)
     if md then md.livingVisuallyResting = false end
-    pcall(function()
-        if type(char.isSitOnGround) == "function" and char:isSitOnGround() then wasResting = true end
-        if type(char.isOnFloor) == "function" and char:isOnFloor() then wasResting = true end
-        if type(char.getVariableBoolean) == "function" then
-            if char:getVariableBoolean("isResting") or char:getVariableBoolean("SitGround")
-                or char:getVariableBoolean("Sitting") or char:getVariableBoolean("Lying")
-                or char:getVariableBoolean("ALifeSitFurniture") or char:getVariableBoolean("ALifeSitGround") then
-                wasResting = true
-            end
+
+    if wasResting then
+        local lock = ActorLib.getPoseLock(char)
+        if lock and (lock.mode == "sit_furniture" or lock.mode == "sit_ground") then
+            ActorLib.clearPoseLock(char, lock.approachX, lock.approachY, lock.approachZ)
+        else
+            ActorLib.clearActionAnimVars(char)
         end
+    end
+
+    pcall(function()
         if type(char.setSitOnGround) == "function" then char:setSitOnGround(false) end
         if type(char.setOnFloor) == "function" and wasResting then char:setOnFloor(false) end
+        safeSetVar(char, "isResting", false)
+        safeSetVar(char, "SitGround", false)
+        safeSetVar(char, "Sitting", false)
+        safeSetVar(char, "Lying", false)
         if wasResting then
-            if type(char.setCollidable) == "function" then char:setCollidable(true) end
-            if type(char.setBlockMovement) == "function" then char:setBlockMovement(true) end
-        end
-        safeSetVar(char, "ALifeSitFurniture", false)
-        safeSetVar(char, "ALifeSitGround", false)
-        if type(char.setVariable) == "function" then
-            char:setVariable("isResting", false)
-            char:setVariable("SitGround", false)
-            char:setVariable("Sitting", false)
-            char:setVariable("Lying", false)
-            if wasResting then char:setVariable("bOnFloor", false) end
-        end
-        if wasResting and type(char.reportEvent) == "function" then
-            char:reportEvent("EventGetUp")
+            safeSetVar(char, "bOnFloor", false)
         end
     end)
 end
 
 function LivingWorldNPC._internal.applyNpcStandUp(char)
     if not char then return end
+    LivingWorldNPC._internal.stopNpcRestVisual(char)
     pcall(function()
         if type(char.setOnFloor) == "function" then char:setOnFloor(false) end
         if type(char.setKnockedDown) == "function" then char:setKnockedDown(false) end
@@ -410,15 +327,137 @@ function LivingWorldNPC._internal.applyNpcStandUp(char)
         if type(char.setHitReaction) == "function" then char:setHitReaction("") end
         if type(char.setHitForce) == "function" then char:setHitForce(0.0) end
         if type(char.setCollidable) == "function" then char:setCollidable(true) end
-        if type(char.setBlockMovement) == "function" then char:setBlockMovement(true) end
-        if ZombieGetUpState ~= nil and type(char.changeState) == "function" then
-            char:changeState(ZombieGetUpState.instance())
-        elseif ZombieIdleState ~= nil and type(char.changeState) == "function" then
+        if type(char.setSolid) == "function" then char:setSolid(true) end
+        if type(char.setIgnoreMovement) == "function" then char:setIgnoreMovement(false) end
+        if ZombieIdleState ~= nil and type(char.changeState) == "function" then
             char:changeState(ZombieIdleState.instance())
         end
-        if type(char.resetModelNextFrame) == "function" then char:resetModelNextFrame() end
     end)
 end
 
+-- Unificado para os modos Seguindo e Aguardando: caminha ate quadrado livre (approach)
+-- sem andar em circulos, e senta perfeitamente alinhado via ActorLib.
+function LivingWorldNPC.updateNpcRestBehavior(char, npc, s, st, p, order, cX, cY, cZ, restRadius)
+    if not char or char:isDead() or not st then return false end
+    local nowMs = getNowMs()
+
+    -- Se ja esta sentado em movel/chao e o movel ainda existe, deixa ActorLib (60 FPS) manter a pose sem tremer
+    if st.restPhase == "sitting" then
+        local lock = ActorLib.getPoseLock(char)
+        if lock and lock.active and (lock.mode == "sit_furniture" or lock.mode == "sit_ground") then
+            if lock.objectInvalidated then
+                -- Movel foi desmontado/destruido enquanto NPC sentava: reavalia
+                LivingWorldNPC.clearNpcRestState(st, char)
+            else
+                return true
+            end
+        end
+    end
+
+    -- Escolhe destino inicial de descanso (quadrado livre de abordagem da cadeira OU ponto livre no chao)
+    if not st.restTargetX then
+        local ax, ay, az, fName, fObj, plan = LivingWorldNPC._internal.findNearbyRestFurniture(char, restRadius or 14)
+        if ax and ay and plan then
+            st.restTargetX = ax
+            st.restTargetY = ay
+            st.restTargetZ = az
+            st.restFurnitureName = fName
+            st.restFurnitureObj = fObj
+            st.restPlan = plan
+        else
+            local gx, gy, gz = LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, p, char)
+            st.restTargetX = gx
+            st.restTargetY = gy
+            st.restTargetZ = gz
+            st.restFurnitureName = "chao"
+            st.restFurnitureObj = nil
+            st.restPlan = nil
+        end
+        st.restPhase = "walking"
+        st.restWalkStartMs = nowMs
+        st.restPrevX = cX
+        st.restPrevY = cY
+        st.restStuckSinceMs = nil
+    end
+
+    local distRest = ActorLib.dist2D(cX, cY, st.restTargetX, st.restTargetY)
+    local dzRest = math.abs((st.restTargetZ or cZ) - cZ)
+
+    -- Chegou no tile de abordagem do movel ou no ponto do chao -> senta de verdade!
+    if distRest <= 0.75 and dzRest < 0.8 then
+        st.restPhase = "sitting"
+        LivingWorldNPC.stopMove(char)
+        if order ~= "Seguindo" then
+            local md = type(char.getModData) == "function" and char:getModData() or nil
+            if md then
+                md.anchorX = st.restTargetX
+                md.anchorY = st.restTargetY
+                md.anchorZ = st.restTargetZ or cZ
+            end
+        end
+        LivingWorldNPC._internal.applyNpcRestVisual(
+            char,
+            st.restFurnitureName,
+            st.restFurnitureObj,
+            st.restTargetX,
+            st.restTargetY,
+            st.restTargetZ or cZ,
+            st.restPlan
+        )
+        return false
+    end
+
+    -- Detecta se travou tentando alcancar a cadeira (em vez de andar em circulos ou teleportar no ar!)
+    local stepMoved = ActorLib.dist2D(cX, cY, st.restPrevX or cX, st.restPrevY or cY)
+    st.restPrevX = cX
+    st.restPrevY = cY
+    if stepMoved < 0.06 then
+        if not st.restStuckSinceMs then st.restStuckSinceMs = nowMs end
+    else
+        st.restStuckSinceMs = nil
+    end
+
+    local walkElapsed = nowMs - (st.restWalkStartMs or nowMs)
+    local stuckMs = st.restStuckSinceMs and (nowMs - st.restStuckSinceMs) or 0
+
+    if walkElapsed >= 5500 or stuckMs >= 2000 then
+        -- Falhou ao alcancar cadeira (caminho bloqueado por outra mesa/NPC):
+        -- NUNCA teleporta no ar perto da cadeira! Muda limpo para sentar no chao no tile walkable mais proximo.
+        if st.restFurnitureName ~= "chao" then
+            local gx, gy, gz = LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, p, char)
+            st.restTargetX = gx
+            st.restTargetY = gy
+            st.restTargetZ = gz
+            st.restFurnitureName = "chao"
+            st.restFurnitureObj = nil
+            st.restPlan = nil
+            st.restWalkStartMs = nowMs
+            st.restStuckSinceMs = nil
+            distRest = ActorLib.dist2D(cX, cY, gx, gy)
+            if distRest <= 1.1 then
+                st.restPhase = "sitting"
+                LivingWorldNPC.stopMove(char)
+                LivingWorldNPC._internal.applyNpcRestVisual(char, "chao", nil, cX, cY, cZ, nil)
+                return false
+            end
+        else
+            -- Ja estava tentando ir para ponto no chao e travou: senta aqui mesmo onde tem chao valido
+            local curSq = char.getCurrentSquare and char:getCurrentSquare() or nil
+            if curSq and ActorLib.isSquareWalkable(curSq) then
+                st.restTargetX, st.restTargetY, st.restTargetZ = cX, cY, cZ
+                st.restPhase = "sitting"
+                LivingWorldNPC.stopMove(char)
+                LivingWorldNPC._internal.applyNpcRestVisual(char, "chao", nil, cX, cY, cZ, nil)
+                return false
+            end
+        end
+    end
+
+    LivingWorldNPC.updatePendingCloseDoors(char, p)
+    LivingWorldNPC.tryOpenDoorAhead(char, st.restTargetX, st.restTargetY, true)
+    local isRun = (distRest > 2.2)
+    LivingWorldNPC.issueMove(char, st.restTargetX, st.restTargetY, st.restTargetZ or cZ, isRun)
+    return isRun
+end
 
 return LivingWorldNPC

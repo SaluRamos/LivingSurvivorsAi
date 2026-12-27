@@ -625,6 +625,9 @@ function LivingWorldNPC.installProtectionHooks()
                 if type(LivingWorldNPC.updateNpcTallWallClimb) == "function" then
                     LivingWorldNPC.updateNpcTallWallClimb(shell)
                 end
+                if LivingWorldNPC.ActorLib and type(LivingWorldNPC.ActorLib.onZombieUpdate) == "function" then
+                    LivingWorldNPC.ActorLib.onZombieUpdate(shell)
+                end
                 local md = type(shell.getModData) == "function" and shell:getModData() or nil
                 if md and md.livingSurvivorId and type(LivingWorldNPC.syncNpcVehiclePos) == "function" then
                     LivingWorldNPC.syncNpcVehiclePos(shell, md.livingSurvivorId)

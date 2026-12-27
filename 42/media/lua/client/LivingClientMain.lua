@@ -1,41 +1,32 @@
 --[[
-    Living Survivors AI (Fork - Core Minimalista) - Project Zomboid Build 42
+    Living Survivors AI (Fork) - Project Zomboid Build 42
     Arquivo: 42/media/lua/client/LivingClientMain.lua
-    Funcionalidades ativas (apenas o nucleo essencial):
-      1. Instanciar NPCs de living_npc_roster.json nas coordenadas (x, y, z)
-      2. Conversar (texto/voz via IPC com LivingSurvivorsAI-Bridge)
-      3. Seguir jogador ("Seguindo")
-      4. Esperar no local ("Aguardando")
-      5. Opcao de invencibilidade (ON/OFF)
-    Demais funcionalidades foram desativadas temporariamente (ver README.md).
+    Funcionalidades do Mod:
+      1. Tecla F8 abre seletor de NPCs do servidor (living_npc_roster.json) e spawna o escolhido ao seu lado.
+      2. Botao direito no NPC -> "Inspecionar NPC" (switches de Seguir e Imortalidade + status de Confianca, Amizade e Romance).
+      3. Push-to-Talk (PTT): segure a tecla V perto do NPC para gravar o microfone e solte para enviar o prompt.
 --]]
 
 require "LivingJSON"
 require "LivingRoster"
-require "LivingQuestState"
-require "LivingI18n"
 require "LivingSurvivorData"
-require "LivingBridgeClient"
 require "LivingWorldNPC"
-require "LivingDialogueUI"
 require "LivingNpcDetailsUI"
 require "LivingContextMenu"
+require "LivingTeleportUI"
+require "LivingBridgeClient"
+require "LivingVoicePTT"
 
 LivingClientMain = {}
 
 function LivingClientMain.onGameStart()
-    local npcs = LivingRoster and LivingRoster.getNpcs and LivingRoster.getNpcs(true) or {}
-    local first = npcs[1]
-    if first then
-        local s = LivingSurvivorData.getOrCreateSurvivor(first.id)
-        LivingQuestState.restoreSurvivorFromSave(s)
-    end
-
+    local npcs = LivingRoster.getNpcs(true)
     print("==================================================================")
-    print("[Living Survivors AI - Fork (Core)] Inicializado na Build 42!")
-    print("[Living Survivors AI - Fork (Core)] NPCs no roster: " .. tostring(#npcs))
-    print("[Living Survivors AI - Fork (Core)] Ativo: Spawn, Conversar, Seguir, Esperar, Invencibilidade")
+    print("[Living Survivors AI - Fork] Inicializado na Build 42!")
+    print("[Living Survivors AI - Fork] NPCs disponiveis no servidor (F8): " .. tostring(#npcs))
     print("==================================================================")
 end
 
 Events.OnGameStart.Add(LivingClientMain.onGameStart)
+
+return LivingClientMain

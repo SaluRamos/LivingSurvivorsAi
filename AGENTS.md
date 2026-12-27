@@ -1,5 +1,26 @@
 # LivingSurvivorsAI (Fork) — Regras do Mod Lua (Build 42)
 
+## 0. Glossário & Nomenclatura Oficial
+- **`bridge` / `server`:** servidor Node.js que roda LLM, TTS, gerencia `characters` e é a **única** fonte dos **enums** (`TrustEnum`, `FriendshipEnum`, `RomanceEnum`).
+- **`mod`:** client Lua que roda dentro do jogo Project Zomboid Build 42, comunica com o `bridge` via IPC e instancia o `character` dentro do jogo (puxa status/rótulos do `bridge`, sem duplicar enums).
+- **`character`:** NPC.
+- **`status`:** atributos do `character` (ex.: confiança, amizade, romance, vida máxima, níveis de habilidades, etc.), exibidos na tela de detalhes do `character` (`LivingNpcDetailsUI.lua`).
+- **`PZ` / `B42`:** Project Zomboid / Build 42.
+- **`LLM`:** modelo de linguagem que gera respostas, fichas e deltas (`gemini`, `groq`, `ollama`, `lmstudio`, `openai`).
+- **`TTS`:** motor de síntese de voz (`kokoro`, `chatterbox-turbo`, `qwen3-tts`, `gemini`, `sapi`).
+- **`STT`:** transcrição de voz do jogador para texto.
+- **`PTT`:** *Push-to-Talk* — segurar `V` para gravar áudio e soltar para enviar ao `character`.
+- **`IPC`:** troca de arquivos JSON entre `bridge` e `mod` (`living_*.json`).
+- **`roster`:** lista oficial de `characters` ativos (`living_npc_roster.json`, vinda de `resources/generated-survivors.json`).
+- **`preset` (de voz):** arquivo `.wav` de referência usado para definir o timbre do `character` (54 arquivos em `chatterbox-tts/voices/`).
+- **`delta`:** variação de um `status` por turno retornada pela `LLM` (`trustDelta`, `friendshipDelta`, `romanceDelta`, em `[-0.10, +0.10]`).
+- **`enum`:** níveis nomeados e imutáveis dos `status` (existem **apenas** no `bridge`).
+- **`ModData`:** armazenamento nativo do save do `PZ` usado pelo `mod` em Lua.
+- **`Workshop`:** pasta original do mod na Steam (**somente leitura**, nunca editar).
+- **`fallback`:** alternativa automática acionada quando o motor/provedor principal falha. Neste projeto, **fallback silencioso entre provedores `LLM` ou `TTS` é proibido** em modo estrito — falhas devem ser retornadas e logadas explicitamente.
+
+---
+
 ## 1. Repositórios Relacionados
 - **Este repo (Mod Client/Server Lua):** `C:\Users\SaluC\Zomboid\mods\LivingSurvivorsAI-Fork` (`https://github.com/SaluRamos/LivingSurvivorsAi.git`)
 - **Bridge Server (Node.js):** `C:\Users\SaluC\Zomboid\LivingSurvivorsAI-Bridge` (`https://github.com/SaluRamos/LivingSurvivorsAiBridge-Fork.git`)

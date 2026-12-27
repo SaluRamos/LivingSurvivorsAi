@@ -1,117 +1,759 @@
 --[[
-    Living Survivors AI (Fork - Core Minimalista) - Project Zomboid Build 42
+    Living Survivors AI (Fork) - Project Zomboid Build 42
     Arquivo: 42/media/lua/client/LivingNpcDetailsUI.lua
-    Descricao: Janela "Ver detalhes do NPC" com switches de:
-      - Seguir jogador (ON = Seguindo | OFF = Aguardando)
-      - Invencibilidade (ON = imortal, nao agra e nao e perseguido por zumbis)
-      - Botao rapido para conversar (ou segurar tecla V para Push-to-Talk)
+    Descricao: Janela "Inspecionar NPC" no estilo Character Info do PZ com 3 abas:
+      - Informacoes: relacionamento, switches (Seguir, Imortalidade, canBeInfected) e raios customizaveis;
+      - Habilidades: categorias estilo PZ com barra de 10 blocos dourados (Forca=5, Aptidao Fisica=5, demais=0);
+      - Saude: barra vertical de vida (apenas nesta aba), estado geral, 16 partes do corpo e Curar Tudo.
+    Nota: o inventario do NPC e acessado por proximidade no painel nativo de Loot do PZ.
 --]]
 
+require "ISUI/ISPanel"
 require "ISUI/ISCollapsableWindow"
+require "ISUI/ISScrollingListBox"
 require "ISUI/ISTickBox"
+require "ISUI/ISTextEntryBox"
 require "ISUI/ISButton"
 require "ISUI/ISLabel"
 require "LivingRoster"
 require "LivingSurvivorData"
 require "LivingWorldNPC"
-require "LivingDialogueUI"
+require "LivingBridgeClient"
 
 LivingNpcDetailsUI = LivingNpcDetailsUI or {}
 LivingNpcDetailsUI.window = nil
 
+local SKILL_GROUPS = {
+    { header = "Agricultura", skills = { "Abate", "Agricultura", "Cuidados com Animais" } },
+    { header = "Combate - Armas de Fogo", skills = { "Pontaria", "Recarga" } },
+    { header = "Combate - Corpo a Corpo", skills = { "Contundentes Curtos", "Contundentes Longos", "Lancas", "Laminas Curtas", "Laminas Longas", "Machados", "Manutencao" } },
+    { header = "Fabricacao", skills = { "Alvenaria", "Carpintaria", "Ceramica", "Costura", "Culinaria", "Eletrica", "Entalhamento", "Ferraria", "Lascamento", "Mecanica", "Soldagem", "Vidraria" } },
+    { header = "Fisica", skills = { "Agilidade", "Aptidao Fisica", "Corrida", "Discricao", "Forca", "Furtividade" } },
+    { header = "Sobrevivencia", skills = { "Armadilhas", "Coleta", "Pesca", "Primeiros Socorros", "Rastreamento" } }
+}
+
 local DetailsWindow = ISCollapsableWindow:derive("LivingNpcDetailsWindow")
+
+-- Slider horizontal simples (0.00 .. 1.00) compativel com qualquer versao do PZ B42
+local StatusSlider = ISPanel:derive("LivingNpcStatusSlider")
+
+function StatusSlider:new(x, y, width, height, value, barColor, onCommit)
+    local o = ISPanel.new(self, x, y, width, height)
+    o.value = math.max(0.0, math.min(1.0, tonumber(value) or 0.0))
+    o.dragging = false
+    o.barColor = barColor or { r = 0.32, g = 0.78, b = 0.96 }
+    o.onCommit = onCommit
+    o.background = false
+    return o
+end
+
+function StatusSlider:setValue(v)
+    self.value = math.max(0.0, math.min(1.0, tonumber(v) or 0.0))
+end
+
+function StatusSlider:updateFromMouse(x)
+    local frac = math.max(0.0, math.min(1.0, (tonumber(x) or 0) / math.max(1, self.width)))
+    self.value = math.floor(frac * 100 + 0.5) / 100
+end
+
+function StatusSlider:onMouseDown(x, y)
+    self.dragging = true
+    self:updateFromMouse(x)
+    return true
+end
+
+function StatusSlider:onMouseMove(dx, dy)
+    if self.dragging then
+        local mx = self:getMouseX()
+        self:updateFromMouse(mx)
+    end
+end
+
+function StatusSlider:onMouseUp(x, y)
+    if self.dragging then
+        self.dragging = false
+        self:updateFromMouse(x)
+        if type(self.onCommit) == "function" then
+            self.onCommit(self.value)
+        end
+    end
+    return true
+end
+
+function StatusSlider:onMouseUpOutside(x, y)
+    if self.dragging then
+        self.dragging = false
+        if type(self.onCommit) == "function" then
+            self.onCommit(self.value)
+        end
+    end
+end
+
+function StatusSlider:prerender()
+    local trackY = math.floor(self.height / 2) - 2
+    self:drawRect(0, trackY, self.width, 4, 0.90, 0.16, 0.16, 0.20)
+    local fillW = math.floor(self.width * self.value)
+    if fillW > 0 then
+        self:drawRect(0, trackY, fillW, 4, 0.95, self.barColor.r, self.barColor.g, self.barColor.b)
+    end
+    local knobX = math.max(0, math.min(self.width - 8, fillW - 4))
+    self:drawRect(knobX, math.floor(self.height / 2) - 6, 8, 12, 0.98, 0.92, 0.94, 0.98)
+end
+
+local function formatScoreWithLabel(score, label)
+    local sTxt = string.format("%.2f", tonumber(score) or 0)
+    if label and label ~= "" then
+        return sTxt .. "  (" .. tostring(label) .. ")"
+    end
+    return sTxt
+end
+
+function DetailsWindow:refreshStatusLabels()
+    local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+    if not s then return end
+
+    if self.trustLbl then
+        self.trustLbl:setName("Confianca:  " .. formatScoreWithLabel(s.trustScore, s.trustLabel))
+    end
+    if self.friendLbl then
+        self.friendLbl:setName("Amizade:    " .. formatScoreWithLabel(s.friendshipScore, s.friendshipLabel))
+    end
+    if self.romanceLbl then
+        self.romanceLbl:setName("Romance:    " .. formatScoreWithLabel(s.romanceScore, s.romanceLabel))
+    end
+    if self.trustSlider and not self.trustSlider.dragging then
+        self.trustSlider:setValue(s.trustScore)
+    end
+    if self.friendSlider and not self.friendSlider.dragging then
+        self.friendSlider:setValue(s.friendshipScore)
+    end
+    if self.romanceSlider and not self.romanceSlider.dragging then
+        self.romanceSlider:setValue(s.romanceScore)
+    end
+    if self.followBox then
+        self.followBox:setSelected(1, s.order == "Seguindo")
+    end
+    if self.immortalBox then
+        self.immortalBox:setSelected(1, LivingWorldNPC.isNpcImmortal(self.npcId))
+    end
+    if self.hostileBox then
+        self.hostileBox:setSelected(1, LivingWorldNPC.isNpcForceHostile(self.npcId))
+    end
+    if self.infectBox then
+        self.infectBox:setSelected(1, LivingWorldNPC.isNpcCanBeInfected(self.npcId))
+    end
+    if self.chaseRadiusEntry then
+        self.chaseRadiusEntry:setText(tostring(LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)))
+    end
+    if self.idleRadiusEntry then
+        self.idleRadiusEntry:setText(tostring(LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)))
+    end
+    if self.wanderRadiusEntry then
+        self.wanderRadiusEntry:setText(tostring(LivingWorldNPC.getNpcWanderRadius(self.npcId)))
+    end
+    if self.zombieSwitchEntry then
+        self.zombieSwitchEntry:setText(string.format("%.2f", LivingWorldNPC.getZombieChangeTargetChance(self.npcId)))
+    end
+
+    self:refreshHealthTab()
+end
+
+function DetailsWindow:refreshHealthTab()
+    local h = LivingWorldNPC.getNpcHealth(self.npcId)
+    if not h then return end
+
+    if self.healthSummaryLbl then
+        local statusTxt = "OK"
+        if h.knoxInfected then
+            statusTxt = "INFECTADO (Knox " .. tostring(math.floor(h.infectionProgress)) .. "%)"
+        elseif h.hp <= 30 then
+            statusTxt = "Dano grave"
+        elseif h.hp <= 60 then
+            statusTxt = "Dano moderado"
+        elseif h.hp < 100 then
+            statusTxt = "Dano minimo"
+        end
+        self.healthSummaryLbl:setName(statusTxt)
+        if h.knoxInfected then
+            self.healthSummaryLbl:setColor(0.95, 0.35, 0.95, 1.0)
+        elseif h.hp <= 30 then
+            self.healthSummaryLbl:setColor(1.0, 0.32, 0.32, 1.0)
+        elseif h.hp <= 60 then
+            self.healthSummaryLbl:setColor(1.0, 0.78, 0.30, 1.0)
+        elseif h.hp < 100 then
+            self.healthSummaryLbl:setColor(0.98, 0.76, 0.76, 1.0)
+        else
+            self.healthSummaryLbl:setColor(0.95, 0.62, 0.68, 1.0)
+        end
+    end
+
+    if self.woundListBox then
+        self.woundListBox:clear()
+        local byPart = {}
+        local order = {}
+        for _, w in ipairs(h.wounds or {}) do
+            if type(w) == "table" and w.part then
+                if not byPart[w.part] then
+                    byPart[w.part] = {}
+                    table.insert(order, w.part)
+                end
+                table.insert(byPart[w.part], w)
+            end
+        end
+        for _, partName in ipairs(order) do
+            self.woundListBox:addItem(partName, { part = partName, wounds = byPart[partName] })
+        end
+    end
+end
+
+function DetailsWindow:applyWindowSizeForTab(tabName)
+    local sw = (type(getCore) == "function" and getCore() and getCore():getScreenWidth()) or 1280
+    local sh = (type(getCore) == "function" and getCore() and getCore():getScreenHeight()) or 720
+    local targetW = (tabName == "skills") and 460 or 520
+    local targetH = (tabName == "skills") and math.min(680, math.max(460, sh - 80)) or 490
+    self:setWidth(targetW)
+    self:setHeight(targetH)
+    if self:getX() + targetW > sw then
+        self:setX(math.max(10, sw - targetW - 10))
+    end
+    if self:getY() + targetH > sh then
+        self:setY(math.max(10, sh - targetH - 10))
+    end
+
+    local tabW = math.floor((targetW - 4) / 3)
+    if self.tabInfoBtn then
+        self.tabInfoBtn:setX(2)
+        self.tabInfoBtn:setWidth(tabW)
+    end
+    if self.tabSkillsBtn then
+        self.tabSkillsBtn:setX(2 + tabW)
+        self.tabSkillsBtn:setWidth(tabW)
+    end
+    if self.tabHealthBtn then
+        self.tabHealthBtn:setX(2 + tabW * 2)
+        self.tabHealthBtn:setWidth(targetW - 4 - tabW * 2)
+    end
+
+    local pad = 16
+    local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
+    local contentTop = tbh + 2 + 24 + 10
+    if self.skList then
+        self.skList:setWidth(targetW - pad * 2)
+        self.skList:setHeight(targetH - contentTop - 44)
+    end
+    if self.closeBtn then
+        self.closeBtn:setX(targetW - pad - 96)
+        self.closeBtn:setY(targetH - 36)
+    end
+    if self.healBtn then
+        self.healBtn:setY(targetH - 36)
+    end
+end
+
+function DetailsWindow:rebuildSkillList()
+    if not self.skList then return end
+    self.skList:clear()
+    self.collapsedGroups = self.collapsedGroups or {}
+    for _, grp in ipairs(SKILL_GROUPS) do
+        local isCollapsed = (self.collapsedGroups[grp.header] == true)
+        self.skList:addItem(grp.header, { isHeader = true, label = grp.header, collapsed = isCollapsed })
+        if not isCollapsed then
+            for _, skName in ipairs(grp.skills) do
+                self.skList:addItem(skName, { isHeader = false, skill = skName })
+            end
+        end
+    end
+end
+
+function DetailsWindow:switchTab(tabName)
+    self.activeTab = tabName
+    self:applyWindowSizeForTab(tabName)
+
+    local map = {
+        info = self.infoControls,
+        skills = self.skillControls,
+        health = self.healthControls
+    }
+    for name, list in pairs(map) do
+        local vis = (name == tabName)
+        for _, child in ipairs(list or {}) do
+            child:setVisible(vis)
+        end
+    end
+
+    local tabBtns = {
+        info = self.tabInfoBtn,
+        skills = self.tabSkillsBtn,
+        health = self.tabHealthBtn
+    }
+    for name, btn in pairs(tabBtns) do
+        if btn then
+            if name == tabName then
+                btn.backgroundColor = { r = 0.24, g = 0.24, b = 0.26, a = 1 }
+                btn.borderColor = { r = 0.72, g = 0.72, b = 0.76, a = 1 }
+            else
+                btn.backgroundColor = { r = 0.0, g = 0.0, b = 0.0, a = 0.96 }
+                btn.borderColor = { r = 0.26, g = 0.26, b = 0.30, a = 0.9 }
+            end
+        end
+    end
+
+    if tabName == "health" then
+        self:refreshHealthTab()
+    elseif tabName == "skills" then
+        self:rebuildSkillList()
+    end
+end
+
+local PART_TO_TEXTURE = {
+    ["Cabeca"] = "head",
+    ["Pescoco"] = "neck",
+    ["Torso"] = "upper_body",
+    ["Braco Esq."] = "upper_arms_left",
+    ["Antebraco Esq."] = "lower_arms_left",
+    ["Mao Esq."] = "hand_left",
+    ["Braco Dir."] = "upper_arms_right",
+    ["Antebraco Dir."] = "lower_arms_right",
+    ["Mao Dir."] = "hand_right",
+    ["Virilha"] = "groin",
+    ["Coxa Esq."] = "upper_legs_left",
+    ["Canela Esq."] = "lower_legs_left",
+    ["Pe Esq."] = "feet_left",
+    ["Coxa Dir."] = "upper_legs_right",
+    ["Canela Dir."] = "lower_legs_right",
+    ["Pe Dir."] = "feet_right"
+}
+
+local function getWoundTint(w)
+    if w and w.causedInfection then
+        return 1.0, 0.22, 0.22
+    elseif w and (w.kind == "Mordida" or w.kind == "Ferimento de bala") then
+        return 0.98, 0.26, 0.24
+    elseif w and (w.kind == "Fratura" or w.kind == "Corte profundo" or w.kind == "Laceracao" or w.kind == "Perfuracao") then
+        return 1.0, 0.56, 0.20
+    elseif w and w.kind == "Hematoma" then
+        return 0.72, 0.45, 0.95
+    end
+    return 0.98, 0.80, 0.28
+end
+
+function DetailsWindow:prerender()
+    ISCollapsableWindow.prerender(self)
+
+    -- Silhueta do corpo do PZ com partes machucadas coloridas + barra de vida vertical APENAS na aba Saude
+    if self.activeTab == "health" then
+        local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+        local sex = (s and s.isFemale) and "female" or "male"
+        local topY = self:titleBarHeight() + 34
+        local h = LivingWorldNPC.getNpcHealth(self.npcId) or { hp = 100, knoxInfected = false, wounds = {} }
+
+        if type(getTexture) == "function" then
+            local bodyTex = getTexture("media/ui/defense/" .. sex .. "_base.png")
+            if bodyTex and type(self.drawTextureScaledAspect) == "function" then
+                self:drawTextureScaledAspect(bodyTex, 8, topY - 4, 128, 286, 0.95, 0.92, 0.92, 0.95)
+            end
+            -- Sobrepoe as texturas das partes do corpo feridas com cor conforme gravidade
+            local drawnPart = {}
+            for _, w in ipairs(h.wounds or {}) do
+                if type(w) == "table" and w.part and not drawnPart[w.part] then
+                    drawnPart[w.part] = true
+                    local suffix = PART_TO_TEXTURE[w.part]
+                    if suffix then
+                        local partTex = getTexture("media/ui/defense/" .. sex .. "_" .. suffix .. ".png")
+                        if partTex and type(self.drawTextureScaledAspect) == "function" then
+                            local tr, tg, tb = getWoundTint(w)
+                            self:drawTextureScaledAspect(partTex, 8, topY - 4, 128, 286, 0.88, tr, tg, tb)
+                        end
+                    end
+                end
+            end
+        end
+
+        local hp = math.max(0, math.min(100, tonumber(h.hp) or 100))
+        local vx, vy, vw, vh = 148, topY + 2, 18, 250
+        self:drawRect(vx, vy, vw, vh, 0.95, 0.08, 0.08, 0.10)
+        local fillH = math.floor((vh - 2) * (hp / 100.0))
+        local r, g, b = 0.92, 0.92, 0.92
+        if h.knoxInfected then
+            r, g, b = 0.78, 0.28, 0.85
+        elseif hp <= 30 then
+            r, g, b = 0.92, 0.25, 0.25
+        elseif hp <= 60 then
+            r, g, b = 0.95, 0.74, 0.24
+        end
+        if fillH > 0 then
+            self:drawRect(vx + 1, vy + vh - 1 - fillH, vw - 2, fillH, 0.95, r, g, b)
+        end
+        self:drawRectBorder(vx, vy, vw, vh, 0.90, 0.55, 0.55, 0.58)
+        local hpTxt = tostring(math.floor(hp + 0.5)) .. "%"
+        self:drawTextCentre(hpTxt, vx + math.floor(vw / 2), vy + vh + 6, 0.94, 0.94, 0.96, 1.0, UIFont.Small)
+    end
+end
 
 function DetailsWindow:createChildren()
     ISCollapsableWindow.createChildren(self)
 
-    local pad = 14
-    local y = 32
-    local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
-    local npcMeta = LivingRoster and LivingRoster.getNpcById and LivingRoster.getNpcById(self.npcId) or nil
-    local locText = "Knox Country"
-    if npcMeta then
-        locText = tostring(npcMeta.town or "Knox Country") .. " (" .. tostring(npcMeta.x) .. ", " .. tostring(npcMeta.y) .. ", Z=" .. tostring(npcMeta.z or 0) .. ")"
-    elseif s.spawnLocation then
-        locText = tostring(s.spawnLocation.town or "Knox Country") .. " (" .. tostring(s.spawnLocation.x or 0) .. ", " .. tostring(s.spawnLocation.y or 0) .. ", Z=" .. tostring(s.spawnLocation.z or 0) .. ")"
-    end
+    local pad = 16
+    local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
+    local tabY = tbh + 2
+    local tabH = 24
+    local contentTop = tabY + tabH + 10
 
-    local tScore = LivingRoster.getTrustScore(s)
-    local fScore = LivingRoster.getFriendshipScore(s)
-    local rScore = LivingRoster.getRomanceScore(s)
-    local age = tonumber(s.age) or 30
-
-    local infoLines = {
-        { text = "Nome: " .. tostring(s.fullname or "Sobrevivente") .. "  (" .. tostring(age) .. " anos)", r = 0.96, g = 0.98, b = 1.0 },
-        { text = "Profissao: " .. tostring(s.profession or "Sobrevivente"), r = 0.80, g = 0.88, b = 0.96 },
-        { text = "Local: " .. locText, r = 0.96, g = 0.80, b = 0.35 },
-        { text = (age < 18)
-            and string.format("Confianca: %.2f  |  Amizade: %.2f", tScore, fScore)
-            or string.format("Confianca: %.2f  |  Amizade: %.2f  |  Romance: %.2f", tScore, fScore, rScore),
-          r = 0.45, g = 0.90, b = 0.72 }
+    local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId) or {
+        fullname = "Sobrevivente",
+        age = 30,
+        profession = "Sobrevivente",
+        trustScore = 0.5,
+        friendshipScore = 0.5,
+        romanceScore = 0.0
     }
+    local age = tonumber(s.age) or 30
+    self.infoControls = {}
+    self.skillControls = {}
+    self.healthControls = {}
+    self.bodyPartLabels = {}
 
-    for _, line in ipairs(infoLines) do
-        local lbl = ISLabel:new(pad, y, 18, line.text, line.r, line.g, line.b, 1.0, UIFont.Small, true)
-        lbl:initialise()
-        self:addChild(lbl)
-        y = y + 20
+    -- Barra de abas posicionada abaixo da barra de titulo (sem invadir o titulo)
+    local tabW = math.floor((self.width - 4) / 3)
+    local function makeTab(idx, label, tabKey)
+        local btn = ISButton:new(2 + (idx - 1) * tabW, tabY, tabW, tabH, label, self, function()
+            self:switchTab(tabKey)
+        end)
+        btn:initialise()
+        btn:instantiate()
+        self:addChild(btn)
+        return btn
     end
 
-    y = y + 10
+    self.tabInfoBtn = makeTab(1, "Informacoes", "info")
+    self.tabSkillsBtn = makeTab(2, "Habilidades", "skills")
+    self.tabHealthBtn = makeTab(3, "Saude", "health")
 
-    -- Switch 1: Seguir jogador
-    self.followBox = ISTickBox:new(pad, y, self.width - pad * 2, 24, "", self, self.onFollowToggle)
+    -- ===== ABA INFORMACOES =====
+    local iy = contentTop
+    local function addInfo(widget)
+        self:addChild(widget)
+        table.insert(self.infoControls, widget)
+    end
+
+    local nameLbl = ISLabel:new(pad, iy, 18, tostring(s.fullname) .. "  (" .. tostring(age) .. " anos - " .. tostring(s.profession) .. ")", 0.96, 0.96, 0.98, 1.0, UIFont.Medium, true)
+    nameLbl:initialise()
+    addInfo(nameLbl)
+    iy = iy + 26
+
+    local function commitStatus(field, val)
+        local st = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+        if not st then return end
+        local clamped = math.max(0.0, math.min(1.0, tonumber(val) or 0.0))
+        if field == "trust" then
+            st.trustScore = clamped
+            -- Ao subir confianca >= 0.20, limpa cooldown de ataque automaticamente
+            if clamped >= 0.20 and LivingWorldNPC.aiState[self.npcId] then
+                LivingWorldNPC.aiState[self.npcId].hostileAttackCooldown = 0
+            end
+        elseif field == "friendship" then
+            st.friendshipScore = clamped
+        elseif field == "romance" then
+            st.romanceScore = ((tonumber(st.age) or 30) < 18) and 0.0 or clamped
+        end
+        LivingSurvivorData.syncToSave(st)
+        LivingBridgeClient.sendStatusUpdate(self.npcId, st.trustScore, st.friendshipScore, st.romanceScore)
+        self:refreshStatusLabels()
+    end
+
+    local sliderW = self.width - pad * 2
+    self.trustLbl = ISLabel:new(pad, iy, 16, "", 0.42, 0.86, 0.98, 1.0, UIFont.Small, true)
+    self.trustLbl:initialise()
+    addInfo(self.trustLbl)
+    iy = iy + 16
+    self.trustSlider = StatusSlider:new(pad, iy, sliderW, 14, s.trustScore, { r = 0.35, g = 0.78, b = 0.98 }, function(v)
+        commitStatus("trust", v)
+    end)
+    self.trustSlider:initialise()
+    addInfo(self.trustSlider)
+    iy = iy + 18
+
+    self.friendLbl = ISLabel:new(pad, iy, 16, "", 0.48, 0.92, 0.68, 1.0, UIFont.Small, true)
+    self.friendLbl:initialise()
+    addInfo(self.friendLbl)
+    iy = iy + 16
+    self.friendSlider = StatusSlider:new(pad, iy, sliderW, 14, s.friendshipScore, { r = 0.42, g = 0.88, b = 0.62 }, function(v)
+        commitStatus("friendship", v)
+    end)
+    self.friendSlider:initialise()
+    addInfo(self.friendSlider)
+    iy = iy + 18
+
+    if age >= 18 then
+        self.romanceLbl = ISLabel:new(pad, iy, 16, "", 0.98, 0.62, 0.78, 1.0, UIFont.Small, true)
+        self.romanceLbl:initialise()
+        addInfo(self.romanceLbl)
+        iy = iy + 16
+        self.romanceSlider = StatusSlider:new(pad, iy, sliderW, 14, s.romanceScore, { r = 0.96, g = 0.52, b = 0.74 }, function(v)
+            commitStatus("romance", v)
+        end)
+        self.romanceSlider:initialise()
+        addInfo(self.romanceSlider)
+        iy = iy + 18
+    end
+
+    iy = iy + 6
+
+    self.followBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onFollowToggle)
     self.followBox:initialise()
     self.followBox:instantiate()
-    self.followBox:addOption("Seguir jogador")
-    local isFollowing = (s.state and s.state.currentOrder == "Seguindo")
-    self.followBox:setSelected(1, isFollowing == true)
-    self:addChild(self.followBox)
-    y = y + 30
+    self.followBox:addOption("Seguir")
+    addInfo(self.followBox)
+    iy = iy + 22
 
-    -- Switch 2: Invencibilidade (nao agra / nao e perseguido por zumbis)
-    self.invBox = ISTickBox:new(pad, y, self.width - pad * 2, 24, "", self, self.onInvincibleToggle)
-    self.invBox:initialise()
-    self.invBox:instantiate()
-    self.invBox:addOption("Invencibilidade (nao agra nem e perseguido por zumbis)")
-    local isInv = LivingWorldNPC.isNpcInvincible and LivingWorldNPC.isNpcInvincible(self.npcId) or true
-    self.invBox:setSelected(1, isInv == true)
-    self:addChild(self.invBox)
-    y = y + 36
+    self.immortalBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onImmortalToggle)
+    self.immortalBox:initialise()
+    self.immortalBox:instantiate()
+    self.immortalBox:addOption("Imortalidade")
+    addInfo(self.immortalBox)
+    iy = iy + 22
 
-    local hint = ISLabel:new(pad, y, 18, "Dica: segure [V] para gravar e solte para enviar a fala para a LLM.", 0.65, 0.76, 0.88, 1.0, UIFont.Small, true)
-    hint:initialise()
-    self:addChild(hint)
+    self.hostileBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onHostileToggle)
+    self.hostileBox:initialise()
+    self.hostileBox:instantiate()
+    self.hostileBox:addOption("Agressivo (atacar jogador)")
+    addInfo(self.hostileBox)
+    iy = iy + 22
 
-    local btnY = self.height - 40
-    self.talkBtn = ISButton:new(pad, btnY, 170, 26, "Conversar (Chat / K)", self, function()
-        local curS = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
-        LivingDialogueUI.openDialogue(curS, "FACE_TO_FACE")
+    self.infectBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onInfectToggle)
+    self.infectBox:initialise()
+    self.infectBox:instantiate()
+    self.infectBox:addOption("Pode ser infectado (canBeInfected)")
+    addInfo(self.infectBox)
+    iy = iy + 26
+
+    local inputW = 72
+    local inputX = self.width - pad - inputW
+
+    local chaseLbl = ISLabel:new(pad, iy + 3, 18, "Distancia fuga perseguida (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    chaseLbl:initialise()
+    addInfo(chaseLbl)
+    self.chaseRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)), inputX, iy, inputW, 22)
+    self.chaseRadiusEntry:initialise()
+    self.chaseRadiusEntry:instantiate()
+    self.chaseRadiusEntry:setOnlyNumbers(true)
+    addInfo(self.chaseRadiusEntry)
+    iy = iy + 26
+
+    local idleLbl = ISLabel:new(pad, iy + 3, 18, "Distancia segura sem perseg. (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    idleLbl:initialise()
+    addInfo(idleLbl)
+    self.idleRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)), inputX, iy, inputW, 22)
+    self.idleRadiusEntry:initialise()
+    self.idleRadiusEntry:instantiate()
+    self.idleRadiusEntry:setOnlyNumbers(true)
+    addInfo(self.idleRadiusEntry)
+    iy = iy + 26
+
+    local radiusLbl = ISLabel:new(pad, iy + 3, 18, "Raio de vagar perdido (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    radiusLbl:initialise()
+    addInfo(radiusLbl)
+    self.wanderRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcWanderRadius(self.npcId)), inputX, iy, inputW, 22)
+    self.wanderRadiusEntry:initialise()
+    self.wanderRadiusEntry:instantiate()
+    self.wanderRadiusEntry:setOnlyNumbers(true)
+    addInfo(self.wanderRadiusEntry)
+    iy = iy + 26
+
+    local zSwitchLbl = ISLabel:new(pad, iy + 3, 18, "zombieChangeTragetChanceWhenProvocated:", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    zSwitchLbl:initialise()
+    addInfo(zSwitchLbl)
+    self.zombieSwitchEntry = ISTextEntryBox:new(string.format("%.2f", LivingWorldNPC.getZombieChangeTargetChance(self.npcId)), inputX, iy, inputW, 22)
+    self.zombieSwitchEntry:initialise()
+    self.zombieSwitchEntry:instantiate()
+    addInfo(self.zombieSwitchEntry)
+    iy = iy + 30
+
+    local micHint = ISLabel:new(pad, iy, 16, "PTT: segure [V] perto do NPC | Loot: aproxime-se.", 0.65, 0.72, 0.80, 1.0, UIFont.Small, true)
+    micHint:initialise()
+    addInfo(micHint)
+
+    self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 118, 24, "Salvar Raios", self, function()
+        self:onSaveWanderRadius()
     end)
-    self.talkBtn:initialise()
-    self.talkBtn:instantiate()
-    self.talkBtn.backgroundColor = { r = 0.08, g = 0.45, b = 0.68, a = 1 }
-    self.talkBtn.borderColor = { r = 0.35, g = 0.78, b = 0.98, a = 1 }
-    self:addChild(self.talkBtn)
+    self.saveRadiusBtn:initialise()
+    self.saveRadiusBtn:instantiate()
+    addInfo(self.saveRadiusBtn)
 
-    self.closeBtn = ISButton:new(self.width - pad - 100, btnY, 100, 26, "Fechar", self, function()
+    -- ===== ABA HABILIDADES (fundo preto, colapsavel, quadrados alinhados a direita, estilo PZ) =====
+    self.collapsedGroups = self.collapsedGroups or {}
+    local skList = ISScrollingListBox:new(pad, contentTop, self.width - pad * 2, self.height - contentTop - 44)
+    skList:initialise()
+    skList:instantiate()
+    skList.itemheight = 28
+    skList.font = UIFont.Small
+    skList.backgroundColor = { r = 0.0, g = 0.0, b = 0.0, a = 0.98 }
+    skList.borderColor = { r = 0.22, g = 0.22, b = 0.25, a = 0.9 }
+    local winRef = self
+    skList.doDrawItem = function(listSelf, y, item)
+        local row = item.item
+        local rowH = listSelf.itemheight
+        listSelf:drawRect(0, y, listSelf:getWidth(), rowH, 1.0, 0.0, 0.0, 0.0)
+        if row.isHeader then
+            -- Icone de colapso 20x20 com seta triangular centralizada pixel a pixel
+            local boxSz = 20
+            local iconX = 8
+            local iconY = y + math.floor((rowH - boxSz) / 2)
+            listSelf:drawRect(iconX, iconY, boxSz, boxSz, 0.95, 0.05, 0.05, 0.06)
+            listSelf:drawRectBorder(iconX, iconY, boxSz, boxSz, 0.95, 0.72, 0.72, 0.76)
+            local cx = iconX + math.floor(boxSz / 2)
+            local cy = iconY + math.floor(boxSz / 2)
+            if row.collapsed then
+                -- Triangulo apontando para a direita (>)
+                for step = 0, 4 do
+                    local h = 9 - step * 2
+                    listSelf:drawRect(cx - 2 + step, cy - math.floor(h / 2), 1, h, 0.98, 0.94, 0.94, 0.96)
+                end
+            else
+                -- Triangulo apontando para baixo (v)
+                for step = 0, 4 do
+                    local w = 9 - step * 2
+                    listSelf:drawRect(cx - math.floor(w / 2), cy - 2 + step, w, 1, 0.98, 0.94, 0.94, 0.96)
+                end
+            end
+            listSelf:drawText(row.label, iconX + boxSz + 10, y + math.floor((rowH - 14) / 2), 0.96, 0.96, 0.98, 1.0, UIFont.Small)
+            -- Linha fina sutil abaixo do cabecalho
+            listSelf:drawRect(6, y + rowH - 1, listSelf:getWidth() - 18, 1, 0.55, 0.35, 0.35, 0.38)
+        else
+            local skills = LivingWorldNPC.getNpcSkills(winRef.npcId) or {}
+            local lvl = math.max(0, math.min(10, tonumber(skills[row.skill]) or 0))
+            local txtColor = (lvl > 0) and 0.95 or 0.55
+            listSelf:drawText(row.skill, 36, y + math.floor((rowH - 14) / 2), txtColor, txtColor, txtColor, 1.0, UIFont.Small)
+
+            -- 10 quadrados perfeitos (altura do texto) alinhados na direita da janela
+            local boxSize = 14
+            local gap = 3
+            local totalW = 10 * boxSize + 9 * gap
+            local rightMargin = 20
+            local barX = listSelf:getWidth() - rightMargin - totalW
+            local boxY = y + math.floor((rowH - boxSize) / 2)
+            for bIdx = 1, 10 do
+                local bx = barX + (bIdx - 1) * (boxSize + gap)
+                if bIdx <= lvl then
+                    listSelf:drawRect(bx, boxY, boxSize, boxSize, 0.98, 0.90, 0.72, 0.25)
+                else
+                    listSelf:drawRect(bx, boxY, boxSize, boxSize, 0.90, 0.04, 0.04, 0.05)
+                end
+                listSelf:drawRectBorder(bx, boxY, boxSize, boxSize, 0.85, 0.42, 0.42, 0.46)
+            end
+        end
+        return y + rowH
+    end
+    skList.onMouseUp = function(listSelf, x, y)
+        ISScrollingListBox.onMouseUp(listSelf, x, y)
+        local rowIdx = listSelf:rowAt(x, y)
+        local item = rowIdx and listSelf.items and listSelf.items[rowIdx] or nil
+        if item and item.item and item.item.isHeader then
+            local hdr = item.item.label
+            winRef.collapsedGroups[hdr] = not (winRef.collapsedGroups[hdr] == true)
+            winRef:rebuildSkillList()
+        end
+    end
+    self.skList = skList
+    self:rebuildSkillList()
+    self:addChild(skList)
+    table.insert(self.skillControls, skList)
+
+    -- ===== ABA SAUDE (silhueta PZ + barra vertical + apenas partes feridas empilhadas) =====
+    local function addHealth(widget)
+        self:addChild(widget)
+        table.insert(self.healthControls, widget)
+    end
+
+    local hx = 184
+    local hy = contentTop + 4
+    local stateTitle = ISLabel:new(hx, hy, 18, "Estado Geral do Corpo", 0.94, 0.94, 0.96, 1.0, UIFont.Small, true)
+    stateTitle:initialise()
+    addHealth(stateTitle)
+    hy = hy + 20
+
+    self.healthSummaryLbl = ISLabel:new(hx, hy, 18, "OK", 0.95, 0.62, 0.68, 1.0, UIFont.Small, true)
+    self.healthSummaryLbl:initialise()
+    addHealth(self.healthSummaryLbl)
+    hy = hy + 26
+
+    local woundBox = ISScrollingListBox:new(hx, hy, self.width - hx - pad, self.height - hy - 44)
+    woundBox:initialise()
+    woundBox:instantiate()
+    woundBox.itemheight = 58
+    woundBox.font = UIFont.Small
+    woundBox.drawBorder = false
+    woundBox.backgroundColor = { r = 0.0, g = 0.0, b = 0.0, a = 0.0 }
+    woundBox.doDrawItem = function(listSelf, y, item)
+        local entry = item.item
+        local wList = entry.wounds or {}
+        local boxH = 26 + (#wList * 20) + 8
+        local stepH = boxH + 6
+        listSelf:drawRect(0, y, listSelf:getWidth() - 10, boxH, 0.92, 0.14, 0.14, 0.16)
+        listSelf:drawRectBorder(0, y, listSelf:getWidth() - 10, boxH, 0.45, 0.35, 0.35, 0.40)
+        listSelf:drawText(entry.part, 10, y + 6, 0.96, 0.96, 0.98, 1.0, UIFont.Small)
+        for i, w in ipairs(wList) do
+            local r, g, b = getWoundTint(w)
+            local line = "- " .. tostring(w.kind or "Ferimento")
+            if w.causedInfection then
+                line = line .. " [INFECTADO]"
+            end
+            listSelf:drawText(line, 16, y + 27 + (i - 1) * 20, r, g, b, 1.0, UIFont.Small)
+        end
+        return y + stepH
+    end
+    self.woundListBox = woundBox
+    addHealth(woundBox)
+
+    self.healBtn = ISButton:new(pad, self.height - 36, 110, 24, "Curar Tudo", self, function()
+        LivingWorldNPC.healNpc(self.npcId)
+        self:refreshStatusLabels()
+    end)
+    self.healBtn:initialise()
+    self.healBtn:instantiate()
+    addHealth(self.healBtn)
+
+    -- Botao fechar comum
+    self.closeBtn = ISButton:new(self.width - pad - 96, self.height - 36, 96, 24, "Fechar", self, function()
         self:close()
     end)
     self.closeBtn:initialise()
     self.closeBtn:instantiate()
     self:addChild(self.closeBtn)
+
+    self:refreshStatusLabels()
+    self:switchTab("info")
 end
 
 function DetailsWindow:onFollowToggle(index, selected)
-    local order = selected and "Seguindo" or "Aguardando"
-    if LivingWorldNPC and LivingWorldNPC.setSimpleOrder then
-        LivingWorldNPC.setSimpleOrder(self.npcId, order)
-    end
+    LivingWorldNPC.setFollowOrder(self.npcId, selected == true)
 end
 
-function DetailsWindow:onInvincibleToggle(index, selected)
-    if LivingWorldNPC and LivingWorldNPC.setNpcInvincible then
-        LivingWorldNPC.setNpcInvincible(self.npcId, selected == true)
+function DetailsWindow:onImmortalToggle(index, selected)
+    LivingWorldNPC.setNpcImmortal(self.npcId, selected == true)
+end
+
+function DetailsWindow:onHostileToggle(index, selected)
+    LivingWorldNPC.setNpcForceHostile(self.npcId, selected == true)
+end
+
+function DetailsWindow:onInfectToggle(index, selected)
+    LivingWorldNPC.setNpcCanBeInfected(self.npcId, selected == true)
+end
+
+function DetailsWindow:onSaveWanderRadius()
+    local chase = self.chaseRadiusEntry and LivingWorldNPC.setNpcChaseSafeRadius(self.npcId, self.chaseRadiusEntry:getText()) or LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)
+    local idle = self.idleRadiusEntry and LivingWorldNPC.setNpcIdleSafeRadius(self.npcId, self.idleRadiusEntry:getText()) or LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)
+    local wander = self.wanderRadiusEntry and LivingWorldNPC.setNpcWanderRadius(self.npcId, self.wanderRadiusEntry:getText()) or LivingWorldNPC.getNpcWanderRadius(self.npcId)
+    local zChance = self.zombieSwitchEntry and LivingWorldNPC.setZombieChangeTargetChance(self.npcId, self.zombieSwitchEntry:getText()) or LivingWorldNPC.getZombieChangeTargetChance(self.npcId)
+    if self.chaseRadiusEntry then self.chaseRadiusEntry:setText(tostring(chase)) end
+    if self.idleRadiusEntry then self.idleRadiusEntry:setText(tostring(idle)) end
+    if self.wanderRadiusEntry then self.wanderRadiusEntry:setText(tostring(wander)) end
+    if self.zombieSwitchEntry then self.zombieSwitchEntry:setText(string.format("%.2f", zChance)) end
+    local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+        or (type(getPlayer) == "function" and getPlayer() or nil)
+    if player and type(player.Say) == "function" then
+        pcall(player.Say, player, string.format("Salvo: fuga=%dm | calma=%dm | vagar=%dm | troca=%d%%.", chase, idle, wander, math.floor(zChance * 100 + 0.5)))
     end
 end
 
@@ -127,11 +769,18 @@ function DetailsWindow:new(x, y, width, height, npcId)
     local o = ISCollapsableWindow.new(self, x, y, width, height)
     o.npcId = npcId
     local s = LivingSurvivorData.getOrCreateSurvivor(npcId)
-    o.title = "Detalhes do NPC - " .. tostring(s.fullname or "Sobrevivente")
+    o.title = "Inspecionar NPC - " .. tostring((s and s.fullname) or "Sobrevivente")
     o.resizable = false
     o.pin = true
-    o.backgroundColor = { r = 0.04, g = 0.06, b = 0.10, a = 0.95 }
+    o.backgroundColor = { r = 0.0, g = 0.0, b = 0.0, a = 0.96 }
     return o
+end
+
+function LivingNpcDetailsUI.refreshIfOpen(npcId)
+    local win = LivingNpcDetailsUI.window
+    if win and win:isVisible() and (not npcId or win.npcId == npcId) then
+        win:refreshStatusLabels()
+    end
 end
 
 function LivingNpcDetailsUI.open(npcId)
@@ -145,7 +794,8 @@ function LivingNpcDetailsUI.open(npcId)
     end
     local sw = getCore():getScreenWidth()
     local sh = getCore():getScreenHeight()
-    local w, h = 440, 250
+    local w = 520
+    local h = 490
     local win = DetailsWindow:new(math.floor((sw - w) / 2), math.floor((sh - h) / 2), w, h, npcId)
     win:initialise()
     win:addToUIManager()

@@ -9,6 +9,7 @@
 --]]
 
 require "LivingJSON"
+require "LivingRelationshipEnums"
 require "LivingRoster"
 require "LivingSurvivorData"
 require "LivingWorldNPC"
@@ -22,9 +23,14 @@ require "LivingVoicePTT"
 LivingClientMain = {}
 
 function LivingClientMain.onGameStart()
+    local enumsReady = LivingRelationshipEnums.initAtMapStart()
     local npcs = LivingRoster.getNpcs(true)
+    if enumsReady and LivingSurvivorData and type(LivingSurvivorData.refreshAllLoadedLabels) == "function" then
+        LivingSurvivorData.refreshAllLoadedLabels()
+    end
     print("==================================================================")
     print("[Living Survivors AI - Fork] Inicializado na Build 42!")
+    print("[Living Survivors AI - Fork] Enums do Bridge em cache: " .. tostring(enumsReady and "OK" or "aguardando Bridge"))
     print("[Living Survivors AI - Fork] NPCs disponiveis no servidor (F8): " .. tostring(#npcs))
     print("==================================================================")
 end

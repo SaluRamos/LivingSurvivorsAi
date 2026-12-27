@@ -16,6 +16,7 @@ require "ISUI/ISTextEntryBox"
 require "ISUI/ISButton"
 require "ISUI/ISLabel"
 require "LivingRoster"
+require "LivingRelationshipEnums"
 require "LivingSurvivorData"
 require "LivingWorldNPC"
 require "LivingBridgeClient"
@@ -38,12 +39,13 @@ local DetailsWindow = ISCollapsableWindow:derive("LivingNpcDetailsWindow")
 -- Slider horizontal simples (0.00 .. 1.00) compativel com qualquer versao do PZ B42
 local StatusSlider = ISPanel:derive("LivingNpcStatusSlider")
 
-function StatusSlider:new(x, y, width, height, value, barColor, onCommit)
+function StatusSlider:new(x, y, width, height, value, barColor, onCommit, onChange)
     local o = ISPanel.new(self, x, y, width, height)
     o.value = math.max(0.0, math.min(1.0, tonumber(value) or 0.0))
     o.dragging = false
     o.barColor = barColor or { r = 0.32, g = 0.78, b = 0.96 }
     o.onCommit = onCommit
+    o.onChange = onChange
     o.background = false
     return o
 end
@@ -54,19 +56,36 @@ end
 
 function StatusSlider:updateFromMouse(x)
     local frac = math.max(0.0, math.min(1.0, (tonumber(x) or 0) / math.max(1, self.width)))
-    self.value = math.floor(frac * 100 + 0.5) / 100
+    local nextVal = math.floor(frac * 100 + 0.5) / 100
+    local changed = math.abs((self.value or 0) - nextVal) >= 0.005
+    self.value = nextVal
+    return changed
 end
 
 function StatusSlider:onMouseDown(x, y)
     self.dragging = true
     self:updateFromMouse(x)
+    if type(self.onChange) == "function" then
+        self.onChange(self.value)
+    end
     return true
 end
 
 function StatusSlider:onMouseMove(dx, dy)
     if self.dragging then
         local mx = self:getMouseX()
-        self:updateFromMouse(mx)
+        if self:updateFromMouse(mx) and type(self.onChange) == "function" then
+            self.onChange(self.value)
+        end
+    end
+end
+
+function StatusSlider:onMouseMoveOutside(dx, dy)
+    if self.dragging then
+        local mx = self:getMouseX()
+        if self:updateFromMouse(mx) and type(self.onChange) == "function" then
+            self.onChange(self.value)
+        end
     end
 end
 
@@ -109,9 +128,12 @@ local function formatScoreWithLabel(score, label)
     return sTxt
 end
 
-function DetailsWindow:refreshStatusLabels()
+function DetailsWindow:refreshStatusLabels(skipExtraPanels)
     local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
     if not s then return end
+    if type(LivingSurvivorData.refreshEnumLabels) == "function" then
+        LivingSurvivorData.refreshEnumLabels(s, false)
+    end
 
     if self.trustLbl then
         self.trustLbl:setName("Confianca:  " .. formatScoreWithLabel(s.trustScore, s.trustLabel))
@@ -121,6 +143,9 @@ function DetailsWindow:refreshStatusLabels()
     end
     if self.romanceLbl then
         self.romanceLbl:setName("Romance:    " .. formatScoreWithLabel(s.romanceScore, s.romanceLabel))
+    end
+    if skipExtraPanels then
+        return
     end
     if self.trustSlider and not self.trustSlider.dragging then
         self.trustSlider:setValue(s.trustScore)
@@ -502,15 +527,25 @@ function DetailsWindow:createChildren()
         table.insert(self.infoControls, widget)
     end
 
-    local nameLbl = ISLabel:new(pad, iy, 18, tostring(s.fullname) .. "  (" .. tostring(age) .. " anos - " .. tostring(s.profession) .. ")", 0.96, 0.96, 0.98, 1.0, UIFont.Medium, true)
+    local rawTitle = tostring(s.fullname) .. "  (" .. tostring(age) .. " anos - " .. tostring(s.profession) .. ")"
+    local tm = getTextManager and getTextManager() or nil
+    local maxHeaderW = self.width - pad * 2
+    local headerFont = UIFont.Medium
+    if tm and type(tm.MeasureStringX) == "function" and tm:MeasureStringX(UIFont.Medium, rawTitle) > maxHeaderW then
+        headerFont = UIFont.Small
+        while string.len(rawTitle) > 12 and tm:MeasureStringX(headerFont, rawTitle) > maxHeaderW do
+            rawTitle = string.sub(rawTitle, 1, string.len(rawTitle) - 4) .. "..."
+        end
+    end
+    local nameLbl = ISLabel:new(pad, iy, 18, rawTitle, 0.96, 0.96, 0.98, 1.0, headerFont, true)
     nameLbl:initialise()
     addInfo(nameLbl)
     iy = iy + 26
 
-    local function commitStatus(field, val)
+    local function applyStatus(field, val, commitToBridge)
         local st = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
         if not st then return end
-        local clamped = math.max(0.0, math.min(1.0, tonumber(val) or 0.0))
+        local clamped = math.floor(math.max(0.0, math.min(1.0, tonumber(val) or 0.0)) * 100 + 0.5) / 100
         if field == "trust" then
             st.trustScore = clamped
             -- Ao subir confianca >= 0.20, limpa cooldown de ataque automaticamente
@@ -522,9 +557,17 @@ function DetailsWindow:createChildren()
         elseif field == "romance" then
             st.romanceScore = ((tonumber(st.age) or 30) < 18) and 0.0 or clamped
         end
-        LivingSurvivorData.syncToSave(st)
-        LivingBridgeClient.sendStatusUpdate(self.npcId, st.trustScore, st.friendshipScore, st.romanceScore)
-        self:refreshStatusLabels()
+        LivingSurvivorData.markLocalStatusEdit(self.npcId)
+        if type(LivingSurvivorData.refreshEnumLabels) == "function" then
+            LivingSurvivorData.refreshEnumLabels(st, true)
+        end
+        if commitToBridge then
+            LivingSurvivorData.syncToSave(st)
+            LivingBridgeClient.sendStatusUpdate(self.npcId, st.trustScore, st.friendshipScore, st.romanceScore)
+            self:refreshStatusLabels(false)
+        else
+            self:refreshStatusLabels(true)
+        end
     end
 
     local sliderW = self.width - pad * 2
@@ -533,7 +576,9 @@ function DetailsWindow:createChildren()
     addInfo(self.trustLbl)
     iy = iy + 16
     self.trustSlider = StatusSlider:new(pad, iy, sliderW, 14, s.trustScore, { r = 0.35, g = 0.78, b = 0.98 }, function(v)
-        commitStatus("trust", v)
+        applyStatus("trust", v, true)
+    end, function(v)
+        applyStatus("trust", v, false)
     end)
     self.trustSlider:initialise()
     addInfo(self.trustSlider)
@@ -544,7 +589,9 @@ function DetailsWindow:createChildren()
     addInfo(self.friendLbl)
     iy = iy + 16
     self.friendSlider = StatusSlider:new(pad, iy, sliderW, 14, s.friendshipScore, { r = 0.42, g = 0.88, b = 0.62 }, function(v)
-        commitStatus("friendship", v)
+        applyStatus("friendship", v, true)
+    end, function(v)
+        applyStatus("friendship", v, false)
     end)
     self.friendSlider:initialise()
     addInfo(self.friendSlider)
@@ -556,7 +603,9 @@ function DetailsWindow:createChildren()
         addInfo(self.romanceLbl)
         iy = iy + 16
         self.romanceSlider = StatusSlider:new(pad, iy, sliderW, 14, s.romanceScore, { r = 0.96, g = 0.52, b = 0.74 }, function(v)
-            commitStatus("romance", v)
+            applyStatus("romance", v, true)
+        end, function(v)
+            applyStatus("romance", v, false)
         end)
         self.romanceSlider:initialise()
         addInfo(self.romanceSlider)
@@ -942,6 +991,10 @@ function DetailsWindow:onSaveAll()
                 LivingWorldNPC.saveNpcInventory(ch, self.npcId)
             end
         end
+        LivingSurvivorData.markLocalStatusEdit(self.npcId)
+        if type(LivingSurvivorData.refreshEnumLabels) == "function" then
+            LivingSurvivorData.refreshEnumLabels(s, true)
+        end
         LivingSurvivorData.syncToSave(s)
         LivingBridgeClient.sendStatusUpdate(self.npcId, s.trustScore, s.friendshipScore, s.romanceScore)
     end
@@ -994,6 +1047,18 @@ function DetailsWindow:new(x, y, width, height, npcId)
     o.pin = true
     o.backgroundColor = { r = 0.0, g = 0.0, b = 0.0, a = 0.96 }
     return o
+end
+
+function DetailsWindow:isDraggingStatusSlider()
+    return (self.trustSlider and self.trustSlider.dragging == true)
+        or (self.friendSlider and self.friendSlider.dragging == true)
+        or (self.romanceSlider and self.romanceSlider.dragging == true)
+end
+
+function LivingNpcDetailsUI.isDraggingNpc(npcId)
+    if not npcId or not LivingNpcDetailsUI.windows then return false end
+    local win = LivingNpcDetailsUI.windows[npcId]
+    return win and win:isVisible() and win:isDraggingStatusSlider()
 end
 
 function LivingNpcDetailsUI.refreshIfOpen(npcId)

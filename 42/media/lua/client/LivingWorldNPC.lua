@@ -200,29 +200,36 @@ function LivingWorldNPC.syncRosterStatusesLive()
     for _, npc in ipairs(npcs) do
         local id = npc.id
         if id then
-            local last = LivingWorldNPC._lastRosterSync[id]
-            local changed = (not last)
-                or (math.abs((last.trust or -1) - (npc.trust or 0.5)) > 0.001)
-                or (math.abs((last.friendship or -1) - (npc.friendship or 0.5)) > 0.001)
-                or (math.abs((last.romance or -1) - (npc.romance or 0.0)) > 0.001)
-            if changed then
-                LivingWorldNPC._lastRosterSync[id] = {
-                    trust = npc.trust,
-                    friendship = npc.friendship,
-                    romance = npc.romance
-                }
-                local s = LivingSurvivorData.getOrCreateSurvivor(id)
-                if s then
-                    local age = tonumber(s.age) or 30
-                    s.trustScore = LivingRoster.normalizeScore(npc.trust, s.trustScore)
-                    s.friendshipScore = LivingRoster.normalizeScore(npc.friendship, s.friendshipScore)
-                    s.romanceScore = (age < 18) and 0.0 or LivingRoster.normalizeScore(npc.romance, s.romanceScore)
-                    if npc.trustLabel and npc.trustLabel ~= "" then s.trustLabel = npc.trustLabel end
-                    if npc.friendshipLabel and npc.friendshipLabel ~= "" then s.friendshipLabel = npc.friendshipLabel end
-                    if age >= 18 and npc.romanceLabel and npc.romanceLabel ~= "" then s.romanceLabel = npc.romanceLabel end
-                    LivingSurvivorData.syncToSave(s)
-                    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
-                        LivingNpcDetailsUI.refreshIfOpen(id)
+            local editingLocally = (LivingNpcDetailsUI and type(LivingNpcDetailsUI.isDraggingNpc) == "function" and LivingNpcDetailsUI.isDraggingNpc(id))
+                or (LivingSurvivorData and type(LivingSurvivorData.hasRecentLocalEdit) == "function" and LivingSurvivorData.hasRecentLocalEdit(id, 2500))
+            if not editingLocally then
+                local last = LivingWorldNPC._lastRosterSync[id]
+                local changed = (not last)
+                    or (math.abs((last.trust or -1) - (npc.trust or 0.5)) > 0.001)
+                    or (math.abs((last.friendship or -1) - (npc.friendship or 0.5)) > 0.001)
+                    or (math.abs((last.romance or -1) - (npc.romance or 0.0)) > 0.001)
+                if changed then
+                    LivingWorldNPC._lastRosterSync[id] = {
+                        trust = npc.trust,
+                        friendship = npc.friendship,
+                        romance = npc.romance
+                    }
+                    local s = LivingSurvivorData.getOrCreateSurvivor(id)
+                    if s then
+                        local age = tonumber(s.age) or 30
+                        s.trustScore = LivingRoster.normalizeScore(npc.trust, s.trustScore)
+                        s.friendshipScore = LivingRoster.normalizeScore(npc.friendship, s.friendshipScore)
+                        s.romanceScore = (age < 18) and 0.0 or LivingRoster.normalizeScore(npc.romance, s.romanceScore)
+                        if npc.trustLabel and npc.trustLabel ~= "" then s.trustLabel = npc.trustLabel end
+                        if npc.friendshipLabel and npc.friendshipLabel ~= "" then s.friendshipLabel = npc.friendshipLabel end
+                        if age >= 18 and npc.romanceLabel and npc.romanceLabel ~= "" then s.romanceLabel = npc.romanceLabel end
+                        if type(LivingSurvivorData.refreshEnumLabels) == "function" then
+                            LivingSurvivorData.refreshEnumLabels(s, false)
+                        end
+                        LivingSurvivorData.syncToSave(s)
+                        if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+                            LivingNpcDetailsUI.refreshIfOpen(id)
+                        end
                     end
                 end
             end

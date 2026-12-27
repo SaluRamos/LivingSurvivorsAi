@@ -10,6 +10,7 @@
 --]]
 
 require "LivingJSON"
+require "LivingRelationshipEnums"
 require "LivingRoster"
 require "LivingSurvivorData"
 require "LivingWorldNPC"
@@ -174,6 +175,14 @@ function LivingBridgeClient.onTick()
     if LivingBridgeClient.pollTick >= 12 then
         LivingBridgeClient.pollTick = 0
         pollIncomingAiResponse()
+        if LivingRelationshipEnums and not LivingRelationshipEnums.isDownloaded() then
+            if LivingRelationshipEnums.ensureDownloaded() then
+                LivingSurvivorData.refreshAllLoadedLabels()
+                if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+                    LivingNpcDetailsUI.refreshIfOpen()
+                end
+            end
+        end
     end
 end
 

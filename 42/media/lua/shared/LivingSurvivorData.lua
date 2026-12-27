@@ -5,10 +5,78 @@
 --]]
 
 require "LivingRoster"
+require "LivingRelationshipEnums"
 
 LivingSurvivorData = LivingSurvivorData or {}
 LivingSurvivorData.MODDATA_KEY = "LivingSurvivorsAI_Fork_v3"
 LivingSurvivorData.Survivors = {}
+LivingSurvivorData._localEditTs = LivingSurvivorData._localEditTs or {}
+
+local function nowMsLocal()
+    if type(getTimestampMs) == "function" then
+        local ok, v = pcall(getTimestampMs)
+        if ok and tonumber(v) then return tonumber(v) end
+    end
+    return (os.time and os.time() or 0) * 1000
+end
+
+function LivingSurvivorData.markLocalStatusEdit(survivorId)
+    if not survivorId then return end
+    LivingSurvivorData._localEditTs[survivorId] = nowMsLocal()
+end
+
+function LivingSurvivorData.hasRecentLocalEdit(survivorId, windowMs)
+    if not survivorId then return false end
+    local ts = tonumber(LivingSurvivorData._localEditTs[survivorId])
+    if not ts then return false end
+    return (nowMsLocal() - ts) <= (tonumber(windowMs) or 2500)
+end
+
+function LivingSurvivorData.refreshEnumLabels(survivor, clearWhenMissing)
+    if type(survivor) ~= "table" then return end
+    local age = tonumber(survivor.age) or 30
+    survivor.trustScore = LivingRoster.normalizeScore(survivor.trustScore, 0.5)
+    survivor.friendshipScore = LivingRoster.normalizeScore(survivor.friendshipScore, 0.5)
+    survivor.romanceScore = (age < 18) and 0.0 or LivingRoster.normalizeScore(survivor.romanceScore, 0.0)
+
+    if LivingRelationshipEnums and LivingRelationshipEnums.isReady() then
+        local tInfo = LivingRelationshipEnums.resolve("trust", survivor.trustScore, age)
+        local fInfo = LivingRelationshipEnums.resolve("friendship", survivor.friendshipScore, age)
+        survivor.trustLabel = (tInfo and tInfo.label) or ""
+        survivor.trustEnum = (tInfo and tInfo.enumName) or ""
+        survivor.friendshipLabel = (fInfo and fInfo.label) or ""
+        survivor.friendshipEnum = (fInfo and fInfo.enumName) or ""
+        if age < 18 then
+            survivor.romanceLabel = ""
+            survivor.romanceEnum = ""
+        else
+            local rInfo = LivingRelationshipEnums.resolve("romance", survivor.romanceScore, age)
+            survivor.romanceLabel = (rInfo and rInfo.label) or ""
+            survivor.romanceEnum = (rInfo and rInfo.enumName) or ""
+        end
+        return
+    end
+
+    if age < 18 then
+        survivor.romanceLabel = ""
+        survivor.romanceEnum = ""
+    end
+    if clearWhenMissing == true then
+        survivor.trustLabel = ""
+        survivor.friendshipLabel = ""
+        survivor.romanceLabel = ""
+    end
+end
+
+function LivingSurvivorData.refreshAllLoadedLabels()
+    if type(LivingSurvivorData.Survivors) ~= "table" then return end
+    for _, cur in pairs(LivingSurvivorData.Survivors) do
+        if type(cur) == "table" then
+            LivingSurvivorData.refreshEnumLabels(cur, false)
+            LivingSurvivorData.syncToSave(cur)
+        end
+    end
+end
 
 function LivingSurvivorData.getSaveRoot()
     if not ModData or type(ModData.getOrCreate) ~= "function" then
@@ -258,6 +326,7 @@ function LivingSurvivorData.getOrCreateSurvivor(survivorId)
     local cur = LivingSurvivorData.Survivors[sId]
     if not cur then
         cur = buildFromRoster(npc, sId)
+        LivingSurvivorData.refreshEnumLabels(cur, false)
         LivingSurvivorData.Survivors[sId] = cur
     elseif npc then
         cur.fullname = npc.fullname or cur.fullname
@@ -269,17 +338,21 @@ function LivingSurvivorData.getOrCreateSurvivor(survivorId)
         cur.profession = npc.profession or cur.profession
         cur.town = npc.town or cur.town
         cur.street = npc.street or cur.street
-        if npc.trustLabel and npc.trustLabel ~= "" and cur.trustLabel == "" then
-            cur.trustLabel = npc.trustLabel
-        end
-        if npc.friendshipLabel and npc.friendshipLabel ~= "" and cur.friendshipLabel == "" then
-            cur.friendshipLabel = npc.friendshipLabel
-        end
-        if cur.age < 18 then
-            cur.romanceScore = 0.0
-            cur.romanceLabel = ""
-        elseif npc.romanceLabel and npc.romanceLabel ~= "" and cur.romanceLabel == "" then
-            cur.romanceLabel = npc.romanceLabel
+        if LivingRelationshipEnums and LivingRelationshipEnums.isReady() then
+            LivingSurvivorData.refreshEnumLabels(cur, false)
+        else
+            if npc.trustLabel and npc.trustLabel ~= "" and cur.trustLabel == "" then
+                cur.trustLabel = npc.trustLabel
+            end
+            if npc.friendshipLabel and npc.friendshipLabel ~= "" and cur.friendshipLabel == "" then
+                cur.friendshipLabel = npc.friendshipLabel
+            end
+            if cur.age < 18 then
+                cur.romanceScore = 0.0
+                cur.romanceLabel = ""
+            elseif npc.romanceLabel and npc.romanceLabel ~= "" and cur.romanceLabel == "" then
+                cur.romanceLabel = npc.romanceLabel
+            end
         end
     end
     return cur
@@ -324,12 +397,14 @@ function LivingSurvivorData.applyBridgeUpdate(npcId, resp)
         s.friendshipLabel = resp.friendshipLabel
     end
 
+    LivingSurvivorData.refreshEnumLabels(s, false)
     LivingSurvivorData.syncToSave(s)
     return s
 end
 
 function LivingSurvivorData.resetCache()
     LivingSurvivorData.Survivors = {}
+    LivingSurvivorData._localEditTs = {}
 end
 
 if type(Events) == "table" and Events.OnMainMenuEnter then

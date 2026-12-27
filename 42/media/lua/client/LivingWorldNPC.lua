@@ -827,7 +827,7 @@ function LivingWorldNPC.onTick()
             if not (md and md.livingVisuallyResting) and not (LivingWorldNPC.ActorLib and LivingWorldNPC.ActorLib.isPoseLocked(char)) then
                 LivingWorldNPC.maintainHumanPosture(char, isMovingNow, runNow)
             end
-            if LivingWorldNPC._rosterPollCounter == 0 and type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
+            if type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
                 LivingWorldNPC.syncWornClothesFromInventory(char, false)
             end
             end
@@ -924,6 +924,9 @@ function LivingWorldNPC.installLootContainerHook()
                                 local capInfo = LivingWorldNPC.calculateNpcMaxCarry(ch, npc.id)
                                 if type(inv.setCapacity) == "function" then
                                     inv:setCapacity(capInfo.maxCarry)
+                                end
+                                if type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
+                                    LivingWorldNPC.syncWornClothesFromInventory(ch, false)
                                 end
                                 local label = tostring(npc.fullname or "NPC")
                                 local iconTex = (type(getTexture) == "function") and getTexture("media/ui/npc_container_icon.png") or nil

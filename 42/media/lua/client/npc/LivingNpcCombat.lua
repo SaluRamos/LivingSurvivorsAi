@@ -1320,22 +1320,30 @@ function LivingWorldNPC.equipBestWeaponFromInventory(char, survivorId, chaserCou
     if not loadout then return nil end
 
     local chosen = (loadout.mode ~= "unarmed") and loadout.weapon or nil
+    local handChanged = false
     pcall(function()
         local curPrimary = type(char.getPrimaryHandItem) == "function" and char:getPrimaryHandItem() or nil
+        local curSecondary = type(char.getSecondaryHandItem) == "function" and char:getSecondaryHandItem() or nil
         if chosen then
-            if curPrimary ~= chosen then
+            local is2H = loadout.twoHanded or (type(chosen.isTwoHandWeapon) == "function" and chosen:isTwoHandWeapon())
+            local wantSecondary = is2H and chosen or nil
+            if curPrimary ~= chosen or curSecondary ~= wantSecondary then
                 if type(char.setSecondaryHandItem) == "function" then char:setSecondaryHandItem(nil) end
                 if type(char.setPrimaryHandItem) == "function" then char:setPrimaryHandItem(chosen) end
-                local is2H = loadout.twoHanded or (type(chosen.isTwoHandWeapon) == "function" and chosen:isTwoHandWeapon())
                 if is2H and type(char.setSecondaryHandItem) == "function" then
                     char:setSecondaryHandItem(chosen)
                 end
+                handChanged = true
             end
         else
-            if curPrimary ~= nil then
+            if curPrimary ~= nil or curSecondary ~= nil then
                 if type(char.setPrimaryHandItem) == "function" then char:setPrimaryHandItem(nil) end
                 if type(char.setSecondaryHandItem) == "function" then char:setSecondaryHandItem(nil) end
+                handChanged = true
             end
+        end
+        if handChanged and type(char.resetModelNextFrame) == "function" then
+            char:resetModelNextFrame()
         end
         if type(char.setNoTeeth) == "function" then char:setNoTeeth(true) end
     end)

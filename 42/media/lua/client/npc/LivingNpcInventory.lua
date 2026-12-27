@@ -178,10 +178,12 @@ function LivingWorldNPC.syncWornClothesFromInventory(char, isCorpse)
     if not items or type(items.size) ~= "function" then return false end
 
     local changed = false
+    local invSet = {}
     local desiredByLoc = {}
     for i = 0, items:size() - 1 do
         local item = items:get(i)
         if item then
+            invSet[item] = true
             pcall(function()
                 local isClothing = (type(item.IsClothing) == "function" and item:IsClothing() == true)
                     or (type(item.isClothing) == "function" and item:isClothing() == true)
@@ -189,20 +191,109 @@ function LivingWorldNPC.syncWornClothesFromInventory(char, isCorpse)
                 if isClothing or isBag then
                     local loc = getItemWearLocation(item)
                     if loc ~= nil then
-                        desiredByLoc[loc] = item
-                        local curWorn = (type(worn.getItem) == "function") and worn:getItem(loc) or nil
-                        if curWorn ~= item then
-                            if (not isCorpse) and type(char.setWornItem) == "function" then
-                                char:setWornItem(loc, item)
-                            elseif type(worn.setItem) == "function" then
-                                worn:setItem(loc, item)
-                            end
-                            changed = true
+                        local locKey = tostring(loc)
+                        local curWornAtLoc = (type(worn.getItem) == "function") and worn:getItem(loc) or nil
+                        if not desiredByLoc[locKey] then
+                            desiredByLoc[locKey] = { loc = loc, item = item }
+                        elseif curWornAtLoc == item then
+                            desiredByLoc[locKey] = { loc = loc, item = item }
                         end
                     end
                 end
             end)
         end
+    end
+
+    -- Remove pecas/mochilas/acessorios que estavam equipados mas sairam do inventario do NPC
+    local toRemove = {}
+    if type(worn.size) == "function" and type(worn.get) == "function" then
+        for wi = 0, worn:size() - 1 do
+            pcall(function()
+                local wiEntry = worn:get(wi)
+                local wItem = wiEntry and type(wiEntry.getItem) == "function" and wiEntry:getItem() or nil
+                local wLoc = wiEntry and type(wiEntry.getLocation) == "function" and wiEntry:getLocation() or nil
+                local isBandage = wiEntry and type(wiEntry.isBandageOrWound) == "function" and wiEntry:isBandageOrWound() == true
+                if (not isBandage) and wItem then
+                    local locKey = wLoc and tostring(wLoc) or ""
+                    local desired = (locKey ~= "") and desiredByLoc[locKey] or nil
+                    if (not invSet[wItem]) or (not desired) or (desired.item ~= wItem) then
+                        table.insert(toRemove, { loc = wLoc, item = wItem })
+                    end
+                end
+            end)
+        end
+    end
+
+    for _, rem in ipairs(toRemove) do
+        pcall(function()
+            if (not isCorpse) and type(char.removeWornItem) == "function" and rem.item then
+                char:removeWornItem(rem.item)
+                changed = true
+            elseif rem.loc and type(worn.setItem) == "function" then
+                worn:setItem(rem.loc, nil)
+                changed = true
+            elseif rem.item and type(worn.remove) == "function" then
+                worn:remove(rem.item)
+                changed = true
+            end
+        end)
+    end
+
+    -- Equipa pecas/mochilas/acessorios presentes no inventario
+    for _, entry in pairs(desiredByLoc) do
+        pcall(function()
+            local curWorn = (type(worn.getItem) == "function") and worn:getItem(entry.loc) or nil
+            if curWorn ~= entry.item then
+                if (not isCorpse) and type(char.setWornItem) == "function" then
+                    char:setWornItem(entry.loc, entry.item)
+                elseif type(worn.setItem) == "function" then
+                    worn:setItem(entry.loc, entry.item)
+                end
+                changed = true
+            end
+        end)
+    end
+
+    -- Remove itens anexados (cinto/costas) ou armas nas maos que nao estao mais no inventario
+    if not isCorpse then
+        pcall(function()
+            local attached = type(char.getAttachedItems) == "function" and char:getAttachedItems() or nil
+            if attached and type(attached.size) == "function" and type(attached.getItemByIndex) == "function" then
+                local attRemove = {}
+                for ai = 0, attached:size() - 1 do
+                    local attItem = attached:getItemByIndex(ai)
+                    if attItem and not invSet[attItem] then
+                        table.insert(attRemove, attItem)
+                    end
+                end
+                for _, remAtt in ipairs(attRemove) do
+                    if type(char.removeAttachedItem) == "function" then
+                        char:removeAttachedItem(remAtt)
+                        changed = true
+                    elseif type(attached.remove) == "function" then
+                        attached:remove(remAtt)
+                        changed = true
+                    end
+                end
+            end
+
+            local curPrimary = type(char.getPrimaryHandItem) == "function" and char:getPrimaryHandItem() or nil
+            if curPrimary and not invSet[curPrimary] then
+                local ft = (type(curPrimary.getFullType) == "function") and tostring(curPrimary:getFullType()) or ""
+                if ft ~= "Base.BareHands" and type(char.setPrimaryHandItem) == "function" then
+                    char:setPrimaryHandItem(nil)
+                    changed = true
+                end
+            end
+            local curSecondary = type(char.getSecondaryHandItem) == "function" and char:getSecondaryHandItem() or nil
+            if curSecondary and not invSet[curSecondary] then
+                local ft = (type(curSecondary.getFullType) == "function") and tostring(curSecondary:getFullType()) or ""
+                if ft ~= "Base.BareHands" and type(char.setSecondaryHandItem) == "function" then
+                    char:setSecondaryHandItem(nil)
+                    changed = true
+                end
+            end
+        end)
     end
 
     -- Verifica se o ItemVisuals esta desatualizado mesmo quando wornItems ja continha a peca
@@ -214,10 +305,10 @@ function LivingWorldNPC.syncWornClothesFromInventory(char, isCorpse)
         if ok then itemVisuals = res end
     end
     local needsVisualRebuild = changed
-    if not needsVisualRebuild and itemVisuals and type(itemVisuals.size) == "function" and type(worn.getItems) == "function" then
+    if not needsVisualRebuild and itemVisuals and type(itemVisuals.size) == "function" then
         pcall(function()
-            local wList = worn:getItems()
-            if wList and type(wList.size) == "function" and wList:size() ~= itemVisuals:size() then
+            local wCount = (type(worn.size) == "function" and worn:size()) or 0
+            if wCount ~= itemVisuals:size() then
                 needsVisualRebuild = true
             end
         end)
@@ -230,6 +321,9 @@ function LivingWorldNPC.syncWornClothesFromInventory(char, isCorpse)
             end
             if type(char.onWornItemsChanged) == "function" then char:onWornItemsChanged() end
             if type(char.resetModelNextFrame) == "function" then char:resetModelNextFrame() end
+            if (not isCorpse) and changed and type(char.resetModel) == "function" then
+                char:resetModel()
+            end
             if isCorpse and type(char.invalidateRenderChunkLevel) == "function" then
                 char:invalidateRenderChunkLevel(2)
             end

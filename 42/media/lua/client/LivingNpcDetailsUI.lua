@@ -21,6 +21,7 @@ require "LivingWorldNPC"
 require "LivingBridgeClient"
 
 LivingNpcDetailsUI = LivingNpcDetailsUI or {}
+LivingNpcDetailsUI.windows = LivingNpcDetailsUI.windows or {}
 LivingNpcDetailsUI.window = nil
 
 local SKILL_GROUPS = {
@@ -139,6 +140,9 @@ function DetailsWindow:refreshStatusLabels()
     if self.hostileBox then
         self.hostileBox:setSelected(1, LivingWorldNPC.isNpcForceHostile(self.npcId))
     end
+    if self.restBox then
+        self.restBox:setSelected(1, LivingWorldNPC.isNpcResting(self.npcId))
+    end
     if self.infectBox then
         self.infectBox:setSelected(1, LivingWorldNPC.isNpcCanBeInfected(self.npcId))
     end
@@ -150,6 +154,9 @@ function DetailsWindow:refreshStatusLabels()
     end
     if self.wanderRadiusEntry then
         self.wanderRadiusEntry:setText(tostring(LivingWorldNPC.getNpcWanderRadius(self.npcId)))
+    end
+    if self.restRadiusEntry then
+        self.restRadiusEntry:setText(tostring(LivingWorldNPC.getNpcRestRadius(self.npcId)))
     end
     if self.zombieSwitchEntry then
         self.zombieSwitchEntry:setText(string.format("%.2f", LivingWorldNPC.getZombieChangeTargetChance(self.npcId)))
@@ -210,7 +217,7 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
     local sw = (type(getCore) == "function" and getCore() and getCore():getScreenWidth()) or 1280
     local sh = (type(getCore) == "function" and getCore() and getCore():getScreenHeight()) or 720
     local targetW = (tabName == "skills") and 460 or 520
-    local targetH = (tabName == "skills") and math.min(680, math.max(460, sh - 80)) or 490
+    local targetH = (tabName == "skills") and math.min(680, math.max(460, sh - 80)) or 540
     self:setWidth(targetW)
     self:setHeight(targetH)
     if self:getX() + targetW > sw then
@@ -220,7 +227,7 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
         self:setY(math.max(10, sh - targetH - 10))
     end
 
-    local tabW = math.floor((targetW - 4) / 3)
+    local tabW = math.floor((targetW - 4) / 4)
     if self.tabInfoBtn then
         self.tabInfoBtn:setX(2)
         self.tabInfoBtn:setWidth(tabW)
@@ -231,7 +238,11 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
     end
     if self.tabHealthBtn then
         self.tabHealthBtn:setX(2 + tabW * 2)
-        self.tabHealthBtn:setWidth(targetW - 4 - tabW * 2)
+        self.tabHealthBtn:setWidth(tabW)
+    end
+    if self.tabTempBtn then
+        self.tabTempBtn:setX(2 + tabW * 3)
+        self.tabTempBtn:setWidth(targetW - 4 - tabW * 3)
     end
 
     local pad = 16
@@ -247,6 +258,9 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
     end
     if self.healBtn then
         self.healBtn:setY(targetH - 36)
+    end
+    if self.killBtn then
+        self.killBtn:setY(targetH - 36)
     end
 end
 
@@ -272,7 +286,8 @@ function DetailsWindow:switchTab(tabName)
     local map = {
         info = self.infoControls,
         skills = self.skillControls,
-        health = self.healthControls
+        health = self.healthControls,
+        temp = self.tempControls
     }
     for name, list in pairs(map) do
         local vis = (name == tabName)
@@ -284,7 +299,8 @@ function DetailsWindow:switchTab(tabName)
     local tabBtns = {
         info = self.tabInfoBtn,
         skills = self.tabSkillsBtn,
-        health = self.tabHealthBtn
+        health = self.tabHealthBtn,
+        temp = self.tabTempBtn
     }
     for name, btn in pairs(tabBtns) do
         if btn then
@@ -302,6 +318,30 @@ function DetailsWindow:switchTab(tabName)
         self:refreshHealthTab()
     elseif tabName == "skills" then
         self:rebuildSkillList()
+    elseif tabName == "temp" then
+        self:refreshTempTab()
+    end
+end
+
+function DetailsWindow:refreshTempTab()
+    local ch = LivingWorldNPC.findExistingCompanion(self.npcId)
+    local info = LivingWorldNPC.getNpcTemperatureInfo(self.npcId, ch)
+    if self.tempBodyLbl then
+        self.tempBodyLbl:setName(string.format("Temp. Corporal: %.1f C", info.bodyTemp))
+        self.tempBodyLbl:setColor(info.tint[1], info.tint[2], info.tint[3], 1.0)
+    end
+    if self.tempAmbLbl then
+        self.tempAmbLbl:setName(string.format("Temp. Ambiente: %.1f C", info.ambient))
+    end
+    if self.tempInsLbl then
+        self.tempInsLbl:setName(string.format("Isolamento (roupas): +%.1f C", info.insulation))
+    end
+    if self.tempStatusLbl then
+        self.tempStatusLbl:setName("Estado: " .. tostring(info.status))
+        self.tempStatusLbl:setColor(info.tint[1], info.tint[2], info.tint[3], 1.0)
+    end
+    if self.tempPenaltyLbl then
+        self.tempPenaltyLbl:setName("Penalidade: " .. tostring(info.penalty))
     end
 end
 
@@ -388,6 +428,21 @@ function DetailsWindow:prerender()
         local hpTxt = tostring(math.floor(hp + 0.5)) .. "%"
         self:drawTextCentre(hpTxt, vx + math.floor(vw / 2), vy + vh + 6, 0.94, 0.94, 0.96, 1.0, UIFont.Small)
     end
+
+    -- Silhueta colorida termicamente na aba Temperatura
+    if self.activeTab == "temp" then
+        local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+        local sex = (s and s.isFemale) and "female" or "male"
+        local ch = LivingWorldNPC.findExistingCompanion(self.npcId)
+        local info = LivingWorldNPC.getNpcTemperatureInfo(self.npcId, ch)
+        local topY = self:titleBarHeight() + 34
+        if type(getTexture) == "function" then
+            local bodyTex = getTexture("media/ui/defense/" .. sex .. "_base.png")
+            if bodyTex and type(self.drawTextureScaledAspect) == "function" then
+                self:drawTextureScaledAspect(bodyTex, 14, topY - 4, 134, 290, 0.92, info.tint[1], info.tint[2], info.tint[3])
+            end
+        end
+    end
 end
 
 function DetailsWindow:createChildren()
@@ -411,10 +466,11 @@ function DetailsWindow:createChildren()
     self.infoControls = {}
     self.skillControls = {}
     self.healthControls = {}
+    self.tempControls = {}
     self.bodyPartLabels = {}
 
     -- Barra de abas posicionada abaixo da barra de titulo (sem invadir o titulo)
-    local tabW = math.floor((self.width - 4) / 3)
+    local tabW = math.floor((self.width - 4) / 4)
     local function makeTab(idx, label, tabKey)
         local btn = ISButton:new(2 + (idx - 1) * tabW, tabY, tabW, tabH, label, self, function()
             self:switchTab(tabKey)
@@ -428,6 +484,7 @@ function DetailsWindow:createChildren()
     self.tabInfoBtn = makeTab(1, "Informacoes", "info")
     self.tabSkillsBtn = makeTab(2, "Habilidades", "skills")
     self.tabHealthBtn = makeTab(3, "Saude", "health")
+    self.tabTempBtn = makeTab(4, "Temperatura", "temp")
 
     -- ===== ABA INFORMACOES =====
     local iy = contentTop
@@ -520,6 +577,13 @@ function DetailsWindow:createChildren()
     addInfo(self.hostileBox)
     iy = iy + 22
 
+    self.restBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onRestToggle)
+    self.restBox:initialise()
+    self.restBox:instantiate()
+    self.restBox:addOption("Descansar (sentar/deitar)")
+    addInfo(self.restBox)
+    iy = iy + 22
+
     self.infectBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onInfectToggle)
     self.infectBox:initialise()
     self.infectBox:instantiate()
@@ -560,7 +624,17 @@ function DetailsWindow:createChildren()
     addInfo(self.wanderRadiusEntry)
     iy = iy + 26
 
-    local zSwitchLbl = ISLabel:new(pad, iy + 3, 18, "zombieChangeTragetChanceWhenProvocated:", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    local restRadLbl = ISLabel:new(pad, iy + 3, 18, "Alcance do descanso (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    restRadLbl:initialise()
+    addInfo(restRadLbl)
+    self.restRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcRestRadius(self.npcId)), inputX, iy, inputW, 22)
+    self.restRadiusEntry:initialise()
+    self.restRadiusEntry:instantiate()
+    self.restRadiusEntry:setOnlyNumbers(true)
+    addInfo(self.restRadiusEntry)
+    iy = iy + 26
+
+    local zSwitchLbl = ISLabel:new(pad, iy + 3, 18, "zombieChangeTargetChanceWhenProvocated:", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
     zSwitchLbl:initialise()
     addInfo(zSwitchLbl)
     self.zombieSwitchEntry = ISTextEntryBox:new(string.format("%.2f", LivingWorldNPC.getZombieChangeTargetChance(self.npcId)), inputX, iy, inputW, 22)
@@ -579,6 +653,15 @@ function DetailsWindow:createChildren()
     self.saveRadiusBtn:initialise()
     self.saveRadiusBtn:instantiate()
     addInfo(self.saveRadiusBtn)
+
+    self.killBtn = ISButton:new(pad + 128, self.height - 36, 104, 24, "Matar NPC", self, function()
+        LivingWorldNPC.killNpc(self.npcId)
+    end)
+    self.killBtn:initialise()
+    self.killBtn:instantiate()
+    self.killBtn.backgroundColor = { r = 0.48, g = 0.12, b = 0.12, a = 0.96 }
+    self.killBtn.borderColor = { r = 0.85, g = 0.30, b = 0.30, a = 1.0 }
+    addInfo(self.killBtn)
 
     -- ===== ABA HABILIDADES (fundo preto, colapsavel, quadrados alinhados a direita, estilo PZ) =====
     self.collapsedGroups = self.collapsedGroups or {}
@@ -713,6 +796,47 @@ function DetailsWindow:createChildren()
     self.healBtn:instantiate()
     addHealth(self.healBtn)
 
+    -- ===== ABA TEMPERATURA =====
+    local function addTemp(widget)
+        self:addChild(widget)
+        table.insert(self.tempControls, widget)
+    end
+    local tx = 166
+    local ty = contentTop + 12
+    local tTitle = ISLabel:new(tx, ty, 18, "Temperatura do NPC", 0.96, 0.96, 0.98, 1.0, UIFont.Medium, true)
+    tTitle:initialise()
+    addTemp(tTitle)
+    ty = ty + 30
+
+    self.tempBodyLbl = ISLabel:new(tx, ty, 18, "", 0.35, 0.90, 0.45, 1.0, UIFont.Small, true)
+    self.tempBodyLbl:initialise()
+    addTemp(self.tempBodyLbl)
+    ty = ty + 24
+
+    self.tempAmbLbl = ISLabel:new(tx, ty, 18, "", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    self.tempAmbLbl:initialise()
+    addTemp(self.tempAmbLbl)
+    ty = ty + 24
+
+    self.tempInsLbl = ISLabel:new(tx, ty, 18, "", 0.78, 0.84, 0.92, 1.0, UIFont.Small, true)
+    self.tempInsLbl:initialise()
+    addTemp(self.tempInsLbl)
+    ty = ty + 28
+
+    self.tempStatusLbl = ISLabel:new(tx, ty, 18, "", 0.35, 0.90, 0.45, 1.0, UIFont.Small, true)
+    self.tempStatusLbl:initialise()
+    addTemp(self.tempStatusLbl)
+    ty = ty + 24
+
+    self.tempPenaltyLbl = ISLabel:new(tx, ty, 18, "", 0.90, 0.80, 0.56, 1.0, UIFont.Small, true)
+    self.tempPenaltyLbl:initialise()
+    addTemp(self.tempPenaltyLbl)
+    ty = ty + 36
+
+    local tNote = ISLabel:new(tx, ty, 16, "Sem roupas = sem isolamento termico.", 0.65, 0.70, 0.78, 1.0, UIFont.Small, true)
+    tNote:initialise()
+    addTemp(tNote)
+
     -- Botao fechar comum
     self.closeBtn = ISButton:new(self.width - pad - 96, self.height - 36, 96, 24, "Fechar", self, function()
         self:close()
@@ -737,6 +861,10 @@ function DetailsWindow:onHostileToggle(index, selected)
     LivingWorldNPC.setNpcForceHostile(self.npcId, selected == true)
 end
 
+function DetailsWindow:onRestToggle(index, selected)
+    LivingWorldNPC.setNpcResting(self.npcId, selected == true)
+end
+
 function DetailsWindow:onInfectToggle(index, selected)
     LivingWorldNPC.setNpcCanBeInfected(self.npcId, selected == true)
 end
@@ -745,23 +873,37 @@ function DetailsWindow:onSaveWanderRadius()
     local chase = self.chaseRadiusEntry and LivingWorldNPC.setNpcChaseSafeRadius(self.npcId, self.chaseRadiusEntry:getText()) or LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)
     local idle = self.idleRadiusEntry and LivingWorldNPC.setNpcIdleSafeRadius(self.npcId, self.idleRadiusEntry:getText()) or LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)
     local wander = self.wanderRadiusEntry and LivingWorldNPC.setNpcWanderRadius(self.npcId, self.wanderRadiusEntry:getText()) or LivingWorldNPC.getNpcWanderRadius(self.npcId)
+    local restR = self.restRadiusEntry and LivingWorldNPC.setNpcRestRadius(self.npcId, self.restRadiusEntry:getText()) or LivingWorldNPC.getNpcRestRadius(self.npcId)
     local zChance = self.zombieSwitchEntry and LivingWorldNPC.setZombieChangeTargetChance(self.npcId, self.zombieSwitchEntry:getText()) or LivingWorldNPC.getZombieChangeTargetChance(self.npcId)
     if self.chaseRadiusEntry then self.chaseRadiusEntry:setText(tostring(chase)) end
     if self.idleRadiusEntry then self.idleRadiusEntry:setText(tostring(idle)) end
     if self.wanderRadiusEntry then self.wanderRadiusEntry:setText(tostring(wander)) end
+    if self.restRadiusEntry then self.restRadiusEntry:setText(tostring(restR)) end
     if self.zombieSwitchEntry then self.zombieSwitchEntry:setText(string.format("%.2f", zChance)) end
     local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
         or (type(getPlayer) == "function" and getPlayer() or nil)
     if player and type(player.Say) == "function" then
-        pcall(player.Say, player, string.format("Salvo: fuga=%dm | calma=%dm | vagar=%dm | troca=%d%%.", chase, idle, wander, math.floor(zChance * 100 + 0.5)))
+        pcall(player.Say, player, string.format("Salvo: fuga=%dm | calma=%dm | vagar=%dm | descanso=%dm | troca=%d%%.", chase, idle, wander, restR, math.floor(zChance * 100 + 0.5)))
     end
 end
 
 function DetailsWindow:close()
     self:setVisible(false)
     self:removeFromUIManager()
+    LivingNpcDetailsUI.windows = LivingNpcDetailsUI.windows or {}
+    if self.npcId and LivingNpcDetailsUI.windows[self.npcId] == self then
+        LivingNpcDetailsUI.windows[self.npcId] = nil
+    end
+    local nextWin = nil
+    for _, w in pairs(LivingNpcDetailsUI.windows) do
+        nextWin = w
+        break
+    end
     if LivingNpcDetailsUI.window == self then
-        LivingNpcDetailsUI.window = nil
+        LivingNpcDetailsUI.window = nextWin
+    end
+    if not nextWin then
+        LivingNpcDetailsUI.releaseCursorGuard()
     end
 end
 
@@ -777,29 +919,107 @@ function DetailsWindow:new(x, y, width, height, npcId)
 end
 
 function LivingNpcDetailsUI.refreshIfOpen(npcId)
-    local win = LivingNpcDetailsUI.window
-    if win and win:isVisible() and (not npcId or win.npcId == npcId) then
-        win:refreshStatusLabels()
+    LivingNpcDetailsUI.windows = LivingNpcDetailsUI.windows or {}
+    if npcId then
+        local win = LivingNpcDetailsUI.windows[npcId]
+        if win and win:isVisible() then
+            win:refreshStatusLabels()
+        end
+        return
+    end
+    for _, win in pairs(LivingNpcDetailsUI.windows) do
+        if win and win:isVisible() then
+            win:refreshStatusLabels()
+        end
+    end
+end
+
+function LivingNpcDetailsUI.closeIfOpen(npcId)
+    LivingNpcDetailsUI.windows = LivingNpcDetailsUI.windows or {}
+    if npcId then
+        local win = LivingNpcDetailsUI.windows[npcId]
+        if win then
+            pcall(function() win:close() end)
+        end
+        return
+    end
+    local snapshot = {}
+    for _, win in pairs(LivingNpcDetailsUI.windows) do
+        table.insert(snapshot, win)
+    end
+    for _, win in ipairs(snapshot) do
+        pcall(function() win:close() end)
+    end
+end
+
+-- Marcador invisivel registrado no UIManager enquanto a janela do NPC esta aberta.
+-- Mods de camera em 1a/3a pessoa (ex.: Viewpoint) verificam UIElement.Type em GamePopups
+-- para liberar o cursor do mouse e pausar o giro da camera sem alterar o Type real da janela.
+function LivingNpcDetailsUI.acquireCursorGuard()
+    if LivingNpcDetailsUI._cursorGuard then
+        pcall(function() LivingNpcDetailsUI._cursorGuard:setVisible(true) end)
+        return
+    end
+    local guard = ISPanel:new(0, 0, 0, 0)
+    guard.Type = "ISCharacterInfoWindow"
+    guard.background = false
+    guard.borderColor = { r = 0, g = 0, b = 0, a = 0 }
+    guard.backgroundColor = { r = 0, g = 0, b = 0, a = 0 }
+    guard:initialise()
+    guard:instantiate()
+    guard:setVisible(true)
+    guard:addToUIManager()
+    LivingNpcDetailsUI._cursorGuard = guard
+end
+
+function LivingNpcDetailsUI.releaseCursorGuard()
+    local guard = LivingNpcDetailsUI._cursorGuard
+    LivingNpcDetailsUI._cursorGuard = nil
+    if guard then
+        pcall(function()
+            guard:setVisible(false)
+            guard:removeFromUIManager()
+        end)
     end
 end
 
 function LivingNpcDetailsUI.open(npcId)
     if not npcId then return end
-    if LivingNpcDetailsUI.window then
-        pcall(function()
-            LivingNpcDetailsUI.window:setVisible(false)
-            LivingNpcDetailsUI.window:removeFromUIManager()
-        end)
-        LivingNpcDetailsUI.window = nil
+    LivingNpcDetailsUI.windows = LivingNpcDetailsUI.windows or {}
+
+    local existing = LivingNpcDetailsUI.windows[npcId]
+    if existing and existing:isVisible() then
+        existing:refreshStatusLabels()
+        LivingNpcDetailsUI.acquireCursorGuard()
+        existing:bringToTop()
+        LivingNpcDetailsUI.window = existing
+        return existing
     end
+
+    local openCount = 0
+    for _, win in pairs(LivingNpcDetailsUI.windows) do
+        if win and win:isVisible() then
+            openCount = openCount + 1
+        end
+    end
+
     local sw = getCore():getScreenWidth()
     local sh = getCore():getScreenHeight()
     local w = 520
-    local h = 490
-    local win = DetailsWindow:new(math.floor((sw - w) / 2), math.floor((sh - h) / 2), w, h, npcId)
+    local h = 540
+    local offset = (openCount % 6) * 28
+    local x = math.max(10, math.min(sw - w - 10, math.floor((sw - w) / 2) + offset))
+    local y = math.max(10, math.min(sh - h - 10, math.floor((sh - h) / 2) + offset))
+
+    local win = DetailsWindow:new(x, y, w, h, npcId)
     win:initialise()
     win:addToUIManager()
+    win:setVisible(true)
+    LivingNpcDetailsUI.windows[npcId] = win
     LivingNpcDetailsUI.window = win
+    LivingNpcDetailsUI.acquireCursorGuard()
+    win:bringToTop()
+    return win
 end
 
 return LivingNpcDetailsUI

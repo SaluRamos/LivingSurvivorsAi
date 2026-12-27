@@ -92,6 +92,7 @@ function LivingSurvivorData.syncToSave(survivor)
     rec.order = (survivor.order == "Seguindo") and "Seguindo" or "Aguardando"
     rec.immortal = (survivor.immortal ~= false)
     rec.forceHostile = (survivor.forceHostile == true)
+    rec.resting = (survivor.resting == true)
     rec.canBeInfected = (survivor.canBeInfected == true)
     rec.skills = copyDefaultSkills(survivor.skills)
     if type(survivor.inventoryItems) == "table" then
@@ -144,7 +145,10 @@ function LivingSurvivorData.syncToSave(survivor)
             lastSeenPlayerZ = tonumber(survivor.aiState.lastSeenPlayerZ),
             lostOriginX = tonumber(survivor.aiState.lostOriginX),
             lostOriginY = tonumber(survivor.aiState.lostOriginY),
-            lostOriginZ = tonumber(survivor.aiState.lostOriginZ)
+            lostOriginZ = tonumber(survivor.aiState.lostOriginZ),
+            migrationTargetX = tonumber(survivor.aiState.migrationTargetX),
+            migrationTargetY = tonumber(survivor.aiState.migrationTargetY),
+            migrationTargetZ = tonumber(survivor.aiState.migrationTargetZ)
         }
     end
     if type(survivor.worldPos) == "table" then
@@ -192,6 +196,7 @@ local function buildFromRoster(npc, fallbackId)
         order = (saved and saved.order == "Seguindo") and "Seguindo" or "Aguardando",
         immortal = (saved == nil or saved.immortal ~= false),
         forceHostile = (saved and saved.forceHostile == true) or false,
+        resting = (saved and saved.resting == true) or false,
         canBeInfected = (saved and saved.canBeInfected == true) or false,
         skills = copyDefaultSkills(saved and saved.skills),
         inventoryItems = (saved and type(saved.inventoryItems) == "table") and saved.inventoryItems or nil,
@@ -227,7 +232,10 @@ local function buildFromRoster(npc, fallbackId)
             lastSeenPlayerZ = tonumber(saved.aiState.lastSeenPlayerZ),
             lostOriginX = tonumber(saved.aiState.lostOriginX),
             lostOriginY = tonumber(saved.aiState.lostOriginY),
-            lostOriginZ = tonumber(saved.aiState.lostOriginZ)
+            lostOriginZ = tonumber(saved.aiState.lostOriginZ),
+            migrationTargetX = tonumber(saved.aiState.migrationTargetX),
+            migrationTargetY = tonumber(saved.aiState.migrationTargetY),
+            migrationTargetZ = tonumber(saved.aiState.migrationTargetZ)
         } or nil,
         worldPos = (saved and type(saved.worldPos) == "table") and saved.worldPos or nil
     }

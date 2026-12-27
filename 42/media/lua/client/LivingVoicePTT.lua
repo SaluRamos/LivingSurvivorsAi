@@ -28,22 +28,41 @@ function RecIndicator:new(x, y, width, height)
     o.borderColor = { r = 0.92, g = 0.22, b = 0.22, a = 0.95 }
     o.moveWithMouse = false
     o.keepOnScreen = true
-    o.labelText = "REC  Gravando mic... (solte V)"
     return o
 end
 
 function RecIndicator:prerender()
-    ISPanel.prerender(self)
     local pulse = (math.sin((LivingVoicePTT.pulseTimer or 0) * 8) + 1) * 0.5
-    local dotAlpha = 0.45 + 0.55 * pulse
-    self:drawRect(12, math.floor((self.height - 12) / 2), 12, 12, dotAlpha, 0.95, 0.16, 0.16)
-    self:drawText(self.labelText, 32, 9, 1.0, 0.92, 0.92, 1.0, UIFont.Small)
+    local dotAlpha = 0.35 + 0.65 * pulse
+    self.borderColor.a = 0.65 + 0.30 * pulse
+    ISPanel.prerender(self)
+
+    -- Icone de microfone centralizado (sem texto)
+    local cx = math.floor(self.width / 2)
+    local mr, mg, mb, ma = 1.0, 0.93, 0.93, 0.96
+
+    -- Capsula do microfone
+    self:drawRect(cx - 3, 8, 6, 2, ma, mr, mg, mb)
+    self:drawRect(cx - 4, 10, 8, 10, ma, mr, mg, mb)
+    self:drawRect(cx - 3, 20, 6, 2, ma, mr, mg, mb)
+
+    -- Suporte em U
+    self:drawRect(cx - 7, 16, 2, 7, ma, mr, mg, mb)
+    self:drawRect(cx + 5, 16, 2, 7, ma, mr, mg, mb)
+    self:drawRect(cx - 6, 23, 12, 2, ma, mr, mg, mb)
+
+    -- Haste e base
+    self:drawRect(cx - 1, 25, 2, 5, ma, mr, mg, mb)
+    self:drawRect(cx - 5, 30, 10, 2, ma, mr, mg, mb)
+
+    -- Ponto vermelho pulsante de gravacao no canto superior direito
+    self:drawRect(self.width - 10, 5, 5, 5, dotAlpha, 0.96, 0.16, 0.16)
 end
 
 local function ensureIndicator()
     local sw = (type(getCore) == "function" and getCore() and getCore():getScreenWidth()) or 1280
     local sh = (type(getCore) == "function" and getCore() and getCore():getScreenHeight()) or 720
-    local w, h = 250, 32
+    local w, h = 42, 42
     local x = 18
     local y = math.max(18, sh - h - 22)
 
@@ -107,12 +126,7 @@ function LivingVoicePTT.startRecording(player)
     local npcPayload = getNearestNpcPayload(player)
     LivingVoicePTT.activeNpcPayload = npcPayload
 
-    local ind = ensureIndicator()
-    if npcPayload and npcPayload.fullname then
-        ind.labelText = "REC  " .. tostring(npcPayload.fullname) .. " (solte V)"
-    else
-        ind.labelText = "REC  Gravando mic... (solte V)"
-    end
+    ensureIndicator()
 
     LivingBridgeClient.sendVoiceControl("START_RECORD", { npc = npcPayload })
 end

@@ -5,12 +5,14 @@
                (living_npc_roster.json) deve ser spawnado ao lado do jogador.
 --]]
 
+require "ISUI/ISPanel"
 require "ISUI/ISCollapsableWindow"
 require "ISUI/ISScrollingListBox"
 require "ISUI/ISButton"
 require "ISUI/ISLabel"
 require "LivingRoster"
 require "LivingWorldNPC"
+require "LivingNpcDetailsUI"
 
 LivingTeleportUI = LivingTeleportUI or {}
 LivingTeleportUI.TOGGLE_KEY = (Keyboard and Keyboard.KEY_F8) or 66
@@ -37,7 +39,8 @@ local function spawnSelectedNpcBesidePlayer(npc)
     local sx = math.floor(tonumber(spawned:getX()) or player:getX() or 0)
     local sy = math.floor(tonumber(spawned:getY()) or player:getY() or 0)
     local sz = math.floor(tonumber(spawned:getZ()) or player:getZ() or 0)
-    local verb = (statusOrErr == "moved") and "trazido para o seu lado" or "spawnado ao seu lado"
+    local verb = (statusOrErr == "revived") and "ressuscitado ao seu lado (100% vida)"
+        or ((statusOrErr == "moved") and "trazido para o seu lado" or "spawnado ao seu lado")
     local msg = tostring(npc.fullname or "NPC") .. " " .. verb .. " (" .. tostring(sx) .. ", " .. tostring(sy) .. ", Z=" .. tostring(sz) .. ")"
     showPlayerMessage(player, msg)
     return true
@@ -129,6 +132,148 @@ local function teleportPlayerToNpc(npc, window)
     return true
 end
 
+local function runQuickTestCheat(window)
+    local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+        or (type(getPlayer) == "function" and getPlayer() or nil)
+    if not player then return false end
+
+    -- 1. Curar personagem completamente
+    pcall(function()
+        local bd = type(player.getBodyDamage) == "function" and player:getBodyDamage() or nil
+        if bd then
+            if type(bd.RestoreToFullHealth) == "function" then bd:RestoreToFullHealth() end
+            if type(bd.setOverallBodyHealth) == "function" then bd:setOverallBodyHealth(100) end
+            if type(bd.setInfected) == "function" then bd:setInfected(false) end
+            if type(bd.setInfectionLevel) == "function" then bd:setInfectionLevel(0) end
+            if type(bd.setIsFakeInfected) == "function" then bd:setIsFakeInfected(false) end
+            if type(bd.setFakeInfectionLevel) == "function" then bd:setFakeInfectionLevel(0) end
+            if type(bd.setFoodSicknessLevel) == "function" then bd:setFoodSicknessLevel(0) end
+            if type(bd.setPoisonLevel) == "function" then bd:setPoisonLevel(0) end
+            if type(bd.setWetness) == "function" then bd:setWetness(0) end
+            if type(bd.setColdStrength) == "function" then bd:setColdStrength(0) end
+            if type(bd.setCatchACold) == "function" then bd:setCatchACold(0) end
+            if type(bd.setSneezeCoughActive) == "function" then bd:setSneezeCoughActive(0) end
+            if type(bd.setHasACold) == "function" then bd:setHasACold(false) end
+            if type(bd.setUnhappynessLevel) == "function" then bd:setUnhappynessLevel(0) end
+            if type(bd.setBoredomLevel) == "function" then bd:setBoredomLevel(0) end
+            if type(bd.setPanicReductionValue) == "function" then bd:setPanicReductionValue(100) end
+            if type(bd.setTemperature) == "function" then bd:setTemperature(37.0) end
+            local parts = type(bd.getBodyParts) == "function" and bd:getBodyParts() or nil
+            if parts and type(parts.size) == "function" then
+                for i = 0, parts:size() - 1 do
+                    local bp = parts:get(i)
+                    if bp then
+                        pcall(function()
+                            if type(bp.RestoreToFullHealth) == "function" then bp:RestoreToFullHealth() end
+                            if type(bp.setBleeding) == "function" then bp:setBleeding(false) end
+                            if type(bp.setBitten) == "function" then bp:setBitten(false) end
+                            if type(bp.setScratched) == "function" then bp:setScratched(false, true) end
+                            if type(bp.setCut) == "function" then bp:setCut(false) end
+                            if type(bp.setDeepWounded) == "function" then bp:setDeepWounded(false) end
+                            if type(bp.setFractureTime) == "function" then bp:setFractureTime(0) end
+                            if type(bp.setBurnTime) == "function" then bp:setBurnTime(0) end
+                            if type(bp.setHaveGlass) == "function" then bp:setHaveGlass(false) end
+                            if type(bp.setHaveBullet) == "function" then bp:setHaveBullet(false, 0) end
+                            if type(bp.setStiffness) == "function" then bp:setStiffness(0) end
+                            if type(bp.setHealth) == "function" then bp:setHealth(100) end
+                        end)
+                    end
+                end
+            end
+        end
+    end)
+
+    -- 2. Resetar todos os moodles e stats
+    pcall(function()
+        local stats = type(player.getStats) == "function" and player:getStats() or nil
+        if stats then
+            if type(stats.setHunger) == "function" then stats:setHunger(0) end
+            if type(stats.setThirst) == "function" then stats:setThirst(0) end
+            if type(stats.setFatigue) == "function" then stats:setFatigue(0) end
+            if type(stats.setEndurance) == "function" then stats:setEndurance(1) end
+            if type(stats.setStress) == "function" then stats:setStress(0) end
+            if type(stats.setStressFromCigarettes) == "function" then stats:setStressFromCigarettes(0) end
+            if type(stats.setPanic) == "function" then stats:setPanic(0) end
+            if type(stats.setBoredom) == "function" then stats:setBoredom(0) end
+            if type(stats.setUnhappyness) == "function" then stats:setUnhappyness(0) end
+            if type(stats.setPain) == "function" then stats:setPain(0) end
+            if type(stats.setSickness) == "function" then stats:setSickness(0) end
+            if type(stats.setWetness) == "function" then stats:setWetness(0) end
+            if type(stats.setDrunkenness) == "function" then stats:setDrunkenness(0) end
+            if type(stats.setAnger) == "function" then stats:setAnger(0) end
+            if type(stats.setFear) == "function" then stats:setFear(0) end
+            if type(stats.setMorale) == "function" then stats:setMorale(1) end
+            if type(stats.setSanity) == "function" then stats:setSanity(1) end
+            if type(stats.setTripping) == "function" then stats:setTripping(false) end
+        end
+        local moodles = type(player.getMoodles) == "function" and player:getMoodles() or nil
+        if moodles and type(moodles.Update) == "function" then
+            moodles:Update()
+        end
+    end)
+
+    -- 3. Remover todos os cadaveres proximos (raio 25 tiles)
+    local removed = 0
+    pcall(function()
+        local cell = type(getCell) == "function" and getCell() or nil
+        if not cell or type(cell.getGridSquare) ~= "function" then return end
+        local px = math.floor(tonumber(player:getX()) or 0)
+        local py = math.floor(tonumber(player:getY()) or 0)
+        local pz = math.floor(tonumber(player:getZ()) or 0)
+        local r = 25
+        for dz = -2, 2 do
+            local z = pz + dz
+            if z >= 0 then
+                for dx = -r, r do
+                    for dy = -r, r do
+                        local sq = cell:getGridSquare(px + dx, py + dy, z)
+                        if sq then
+                            local toRemove = {}
+                            if type(sq.getDeadBodys) == "function" then
+                                local list = sq:getDeadBodys()
+                                if list and type(list.size) == "function" then
+                                    for i = 0, list:size() - 1 do
+                                        local b = list:get(i)
+                                        if b then table.insert(toRemove, b) end
+                                    end
+                                end
+                            end
+                            if type(sq.getStaticMovingObjects) == "function" then
+                                local objs = sq:getStaticMovingObjects()
+                                if objs and type(objs.size) == "function" then
+                                    for i = 0, objs:size() - 1 do
+                                        local o = objs:get(i)
+                                        if o and type(instanceof) == "function" and instanceof(o, "IsoDeadBody") then
+                                            table.insert(toRemove, o)
+                                        end
+                                    end
+                                end
+                            end
+                            for _, body in ipairs(toRemove) do
+                                pcall(function()
+                                    if type(sq.removeCorpse) == "function" then
+                                        sq:removeCorpse(body, false)
+                                    end
+                                    if type(body.removeFromSquare) == "function" then body:removeFromSquare() end
+                                    if type(body.removeFromWorld) == "function" then body:removeFromWorld() end
+                                end)
+                                removed = removed + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    local msg = string.format("Cheat: curado, moodles resetados e %d cadaver(es) removido(s).", removed)
+    if window and window.infoLabel and (type(window.isVisible) ~= "function" or window:isVisible()) then
+        window.infoLabel:setName(msg)
+    end
+    showPlayerMessage(player, msg)
+    return true
+end
+
 local SpawnWindow = ISCollapsableWindow:derive("LivingSpawnNpcWindow")
 
 function SpawnWindow:createChildren()
@@ -136,9 +281,10 @@ function SpawnWindow:createChildren()
 
     local pad = 12
     local btnH = 28
+    local rowGap = 8
     local headerH = 26
     local listTop = headerH + 26
-    local listH = self.height - listTop - btnH - pad * 2
+    local listH = self.height - listTop - (btnH * 2 + rowGap) - pad * 2
 
     self.infoLabel = ISLabel:new(pad, headerH + 4, 18, "Selecione um NPC para spawnar ao lado ou teleportar até ele.", 0.78, 0.86, 0.94, 1, UIFont.Small, true)
     self.infoLabel:initialise()
@@ -175,20 +321,21 @@ function SpawnWindow:createChildren()
     self.listbox.onMouseDoubleClick = function(listSelf)
         local item = listSelf.items and listSelf.items[listSelf.selected]
         if item and item.item then
-            if spawnSelectedNpcBesidePlayer(item.item) then self:close() end
+            spawnSelectedNpcBesidePlayer(item.item)
         end
     end
     self:addChild(self.listbox)
 
-    local btnY = self.height - btnH - pad
-    local teleportW = 142
-    local spawnW = 160
+    local btnRow1Y = self.height - (btnH * 2 + rowGap) - pad
+    local btnRow2Y = self.height - btnH - pad
+    local teleportW = 104
+    local spawnW = 148
     local teleportX = self.width - pad - teleportW
     local spawnX = teleportX - 8 - spawnW
-    self.spawnBtn = ISButton:new(spawnX, btnY, spawnW, btnH, "Spawnar ao Lado", self, function()
+    self.spawnBtn = ISButton:new(spawnX, btnRow1Y, spawnW, btnH, "Spawnar ao Lado", self, function()
         local item = self.listbox.items and self.listbox.items[self.listbox.selected]
         if item and item.item then
-            if spawnSelectedNpcBesidePlayer(item.item) then self:close() end
+            spawnSelectedNpcBesidePlayer(item.item)
         end
     end)
     self.spawnBtn:initialise()
@@ -197,7 +344,7 @@ function SpawnWindow:createChildren()
     self.spawnBtn.borderColor = { r = 0.35, g = 0.78, b = 0.98, a = 1 }
     self:addChild(self.spawnBtn)
 
-    self.teleportBtn = ISButton:new(teleportX, btnY, teleportW, btnH, "Teleportar", self, function()
+    self.teleportBtn = ISButton:new(teleportX, btnRow1Y, teleportW, btnH, "Teleportar", self, function()
         local item = self.listbox.items and self.listbox.items[self.listbox.selected]
         if item and item.item then
             teleportPlayerToNpc(item.item, self)
@@ -209,12 +356,35 @@ function SpawnWindow:createChildren()
     self.teleportBtn.borderColor = { r = 0.35, g = 0.78, b = 0.98, a = 1 }
     self:addChild(self.teleportBtn)
 
-    self.refreshBtn = ISButton:new(pad, btnY, 130, btnH, "Atualizar Lista", self, function()
+    self.refreshBtn = ISButton:new(pad, btnRow1Y, 118, btnH, "Atualizar Lista", self, function()
         self:reloadNpcs()
     end)
     self.refreshBtn:initialise()
     self.refreshBtn:instantiate()
     self:addChild(self.refreshBtn)
+
+    local cheatX = pad + 118 + 8
+    local cheatW = math.max(150, spawnX - cheatX - 8)
+    self.cheatBtn = ISButton:new(cheatX, btnRow1Y, cheatW, btnH, "Curar + Moodles + Limpar", self, function()
+        runQuickTestCheat(self)
+    end)
+    self.cheatBtn:initialise()
+    self.cheatBtn:instantiate()
+    self.cheatBtn.backgroundColor = { r = 0.14, g = 0.48, b = 0.24, a = 1 }
+    self.cheatBtn.borderColor = { r = 0.42, g = 0.88, b = 0.52, a = 1 }
+    self:addChild(self.cheatBtn)
+
+    self.inspectBtn = ISButton:new(pad, btnRow2Y, 190, btnH, "Abrir Janela do NPC", self, function()
+        local item = self.listbox.items and self.listbox.items[self.listbox.selected]
+        if item and item.item and item.item.id then
+            LivingNpcDetailsUI.open(item.item.id)
+        end
+    end)
+    self.inspectBtn:initialise()
+    self.inspectBtn:instantiate()
+    self.inspectBtn.backgroundColor = { r = 0.22, g = 0.26, b = 0.44, a = 1 }
+    self.inspectBtn.borderColor = { r = 0.52, g = 0.62, b = 0.96, a = 1 }
+    self:addChild(self.inspectBtn)
 
     self:reloadNpcs()
 end
@@ -241,20 +411,58 @@ function SpawnWindow:new(x, y, width, height)
     return o
 end
 
+function SpawnWindow:close()
+    LivingTeleportUI.releaseCursorGuard()
+    self:setVisible(false)
+    self:removeFromUIManager()
+    if LivingTeleportUI.window == self then
+        LivingTeleportUI.window = nil
+    end
+end
+
+function LivingTeleportUI.acquireCursorGuard()
+    if LivingTeleportUI._cursorGuard then
+        pcall(function() LivingTeleportUI._cursorGuard:setVisible(true) end)
+        return
+    end
+    local guard = ISPanel:new(0, 0, 0, 0)
+    guard.Type = "ISCharacterInfoWindow"
+    guard.background = false
+    guard.borderColor = { r = 0, g = 0, b = 0, a = 0 }
+    guard.backgroundColor = { r = 0, g = 0, b = 0, a = 0 }
+    guard:initialise()
+    guard:instantiate()
+    guard:setVisible(true)
+    guard:addToUIManager()
+    LivingTeleportUI._cursorGuard = guard
+end
+
+function LivingTeleportUI.releaseCursorGuard()
+    local guard = LivingTeleportUI._cursorGuard
+    LivingTeleportUI._cursorGuard = nil
+    if guard then
+        pcall(function()
+            guard:setVisible(false)
+            guard:removeFromUIManager()
+        end)
+    end
+end
+
 function LivingTeleportUI.toggleWindow()
     local win = LivingTeleportUI.window
     if win and win:isVisible() then
-        win:setVisible(false)
-        win:removeFromUIManager()
-        LivingTeleportUI.window = nil
+        win:close()
         return
     end
     local sw = getCore():getScreenWidth()
     local sh = getCore():getScreenHeight()
-    local w, h = 540, 410
+    local w, h = 620, 446
     win = SpawnWindow:new(math.floor((sw - w) / 2), math.floor((sh - h) / 2), w, h)
     win:initialise()
     win:addToUIManager()
+    win:setVisible(true)
+    LivingTeleportUI.acquireCursorGuard()
+    win:bringToTop()
     LivingTeleportUI.window = win
 end
 

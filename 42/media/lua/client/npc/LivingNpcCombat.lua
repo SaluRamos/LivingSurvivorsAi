@@ -272,6 +272,101 @@ function LivingWorldNPC.findZombieThreatState(char, chaseRadius, idleRadius)
     }
 end
 
+-- Superioridade numerica tatica em raio curto (padrao 3m):
+-- Se houver ao menos 1 zumbi no raio de 3m E a quantidade de zumbis for menor que
+-- a quantidade de aliados proximos (NPCs vivos nao-hostis + jogador), NPCs com
+-- combate ativo atacam automaticamente sem esperar o jogador bater primeiro.
+function LivingWorldNPC.getCombatAdvantageState(char, player, radius)
+    local out = {
+        zombieCount = 0,
+        allyCount = 0,
+        hasAdvantage = false,
+        outnumberedOrEven = false
+    }
+    if not char or char:isDead() then return out end
+
+    local r = tonumber(radius) or 3.0
+    local rSq = r * r
+    local allyScopeSq = 10.0 * 10.0
+    local cX, cY, cZ = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+
+    local allyCount = 0
+    for _, npc in ipairs(LivingRoster.getNpcs(false)) do
+        local other = LivingWorldNPC.findExistingCompanion(npc.id)
+        if other and not other:isDead() then
+            local inVeh = (type(other.getVehicle) == "function") and (other:getVehicle() ~= nil)
+            if not inVeh then
+                local s = LivingSurvivorData.getOrCreateSurvivor(npc.id)
+                local trust = (s and tonumber(s.trustScore)) or 0.5
+                local hostile = (type(LivingWorldNPC.isNpcForceHostile) == "function") and LivingWorldNPC.isNpcForceHostile(npc.id)
+                if (not hostile) and trust >= 0.20 then
+                    if other == char then
+                        allyCount = allyCount + 1
+                    else
+                        local oz = tonumber(other:getZ()) or 0
+                        if math.abs(oz - cZ) < 1.0 then
+                            local dx = (tonumber(other:getX()) or 0) - cX
+                            local dy = (tonumber(other:getY()) or 0) - cY
+                            if (dx * dx + dy * dy) <= allyScopeSq then
+                                allyCount = allyCount + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if allyCount < 1 and not ((type(char.getVehicle) == "function") and (char:getVehicle() ~= nil)) then
+        allyCount = 1
+    end
+
+    local playerIncluded = false
+    local pX, pY, pZ = 0, 0, 0
+    if player and not (type(player.isDead) == "function" and player:isDead()) then
+        local pInVeh = (type(player.getVehicle) == "function") and (player:getVehicle() ~= nil)
+        if not pInVeh then
+            pX = tonumber(player:getX()) or 0
+            pY = tonumber(player:getY()) or 0
+            pZ = tonumber(player:getZ()) or 0
+            if math.abs(pZ - cZ) < 1.0 then
+                local dpx = pX - cX
+                local dpy = pY - cY
+                if (dpx * dpx + dpy * dpy) <= allyScopeSq then
+                    allyCount = allyCount + 1
+                    playerIncluded = true
+                end
+            end
+        end
+    end
+
+    local cell = type(getCell) == "function" and getCell() or nil
+    local zList = cell and type(cell.getZombieList) == "function" and cell:getZombieList() or nil
+    local zombieCount = 0
+    if zList then
+        for i = 0, zList:size() - 1 do
+            local z = zList:get(i)
+            if z and z ~= char and not z:isDead() and not LivingWorldNPC.isLivingSurvivorShell(z) then
+                local zz = tonumber(z:getZ()) or 0
+                if math.abs(zz - cZ) < 1.0 then
+                    local zx = tonumber(z:getX()) or 0
+                    local zy = tonumber(z:getY()) or 0
+                    local nearNpc = ((zx - cX)^2 + (zy - cY)^2) <= rSq
+                    local nearPlayer = playerIncluded and (((zx - pX)^2 + (zy - pY)^2) <= rSq)
+                    if nearNpc or nearPlayer then
+                        zombieCount = zombieCount + 1
+                    end
+                end
+            end
+        end
+    end
+
+    out.zombieCount = zombieCount
+    out.allyCount = allyCount
+    out.hasAdvantage = (zombieCount >= 1) and (zombieCount < allyCount)
+    out.outnumberedOrEven = (zombieCount >= allyCount)
+    return out
+end
+
 function LivingWorldNPC.hasLineOfSight(charA, charB)
     if not charA or not charB then return false end
     local x0, y0, z0 = tonumber(charA:getX()) or 0, tonumber(charA:getY()) or 0, tonumber(charA:getZ()) or 0
@@ -1489,6 +1584,10 @@ local function findBestZombieTarget(char, player, maxRange)
     if not zList then return nil, 999 end
 
     local cX, cY, cZ = char:getX(), char:getY(), char:getZ() or 0
+    local pX = player and (tonumber(player:getX()) or nil) or nil
+    local pY = player and (tonumber(player:getY()) or nil) or nil
+    local pZ = player and (tonumber(player:getZ()) or nil) or nil
+    local hasPlayerPos = (pX ~= nil and pY ~= nil and pZ ~= nil and math.abs(pZ - cZ) < 1.0)
     local limitSq = (maxRange or 12.0) * (maxRange or 12.0)
     local bestZ, bestScore, bestDist = nil, 999999, 999
 
@@ -1508,6 +1607,9 @@ local function findBestZombieTarget(char, player, maxRange)
                         score = score - 2.0
                     elseif player and zTarget == player then
                         score = score - 1.0
+                    end
+                    if hasPlayerPos and ((zx - pX)^2 + (zy - pY)^2) <= (3.5 * 3.5) then
+                        score = score - 1.5
                     end
                     if score < bestScore then
                         bestScore = score
@@ -1545,7 +1647,7 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
     if not loadout then return false end
 
     local isFirearm = (loadout.mode == "firearm")
-    local scanRange = isFirearm and math.max(10.0, math.min(15.0, loadout.maxRange or 12.0)) or 9.0
+    local scanRange = isFirearm and math.max(10.0, math.min(15.0, loadout.maxRange or 12.0)) or 13.0
     local targetZ, targetDist = findBestZombieTarget(char, player, scanRange)
     if not targetZ then
         -- Sem alvo visivel: abaixa mira de combate

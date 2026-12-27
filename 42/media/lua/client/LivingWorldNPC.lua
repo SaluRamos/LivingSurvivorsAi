@@ -550,13 +550,22 @@ function LivingWorldNPC.onTick()
             end
 
             -- Histerese: inicia fuga ao entrar no raio seguro; so para quando sair de raioSeguro + 3m
-            -- Combate contra zumbis so inicia se o switch de combate estiver ligado E o jogador entrar em combate primeiro
+            -- Combate contra zumbis inicia se switch ligado E (jogador entrou em combate OU zumbis em 3m < npcs + player)
             local shouldFlee = threat.threatened or (st.mode == "fleeing" and not threat.shouldStopFlee)
             local combatEnabled = (type(LivingWorldNPC.isNpcCombatEnabled) == "function") and LivingWorldNPC.isNpcCombatEnabled(npc.id)
             local playerInCombat = (type(LivingWorldNPC.isPlayerInCombat) == "function") and LivingWorldNPC.isPlayerInCombat(p) or false
-            local continueExistingFight = (st.mode == "combat") and (threat.chased or threat.nearestDist <= 5.5)
-            local wantsCombat = combatEnabled and (playerInCombat or continueExistingFight) and (
-                threat.chased
+            local combatAdv = combatEnabled
+                and (type(LivingWorldNPC.getCombatAdvantageState) == "function")
+                and LivingWorldNPC.getCombatAdvantageState(char, p, 3.0)
+                or nil
+            local hasAdvantage = (combatAdv and combatAdv.hasAdvantage == true) or false
+            local overcrowdedNoPlayer = (not playerInCombat) and (combatAdv and combatAdv.outnumberedOrEven == true)
+            local continueExistingFight = (st.mode == "combat")
+                and (not overcrowdedNoPlayer)
+                and (threat.chased or threat.nearestDist <= 5.5)
+            local wantsCombat = combatEnabled and (playerInCombat or hasAdvantage or continueExistingFight) and (
+                hasAdvantage
+                or threat.chased
                 or (threat.nearestDist <= 6.5)
                 or (playerInCombat and threat.nearestDist <= 8.5)
                 or (st.mode == "combat" and threat.nearestDist <= 10.0)

@@ -1,0 +1,18 @@
+# Arquivos temporários e caches do SO / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+*.bak
+
+# Dados de runtime / IPC (gerados localmente)
+living_ai_request.json
+living_ai_response.json
+living_voice_cmd.json
+living_heartbeat.json
+living_npc_roster.json
+
+# Editor
+.vscode/
+.idea/

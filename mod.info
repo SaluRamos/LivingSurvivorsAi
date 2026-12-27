@@ -1,0 +1,8 @@
+name=Living Survivors AI (Fork)
+id=LivingSurvivorsAI_Fork
+description=Fork local integrado ao LivingSurvivorsAI-Bridge (NPCs customizados, Confianca 20 niveis, Amizade 20 niveis, Romance 10 niveis, Memoria persistente e teleporte F8).
+poster=poster.png
+modversion=1.0.0-fork
+versionMin=42.0
+author=SaluRamos (fork de acaiteriaJC)
+url=https://github.com/SaluRamos/LivingSurvivorsAiBridge-Fork

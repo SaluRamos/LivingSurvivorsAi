@@ -358,10 +358,20 @@ function ViewpointNpcCard:new()
     return o
 end
 
-local function drawKeyCap(self, x, y, w, h, keyText)
-    self:drawRect(x, y, w, h, 0.92, 0.16, 0.17, 0.20)
-    self:drawRectBorder(x, y, w, h, 0.72, 0.58, 0.62, 0.68)
-    self:drawTextCentre(keyText, x + math.floor(w / 2), y + 1, 0.97, 0.97, 0.98, 1.0, UIFont.Small)
+local function drawKeyCap(self, tm, fontH, x, y, w, h, keyText)
+    self:drawRect(x, y, w, h, 0.92, 0.16, 0.17, 0.21)
+    self:drawRectBorder(x, y, w, h, 0.78, 0.58, 0.62, 0.68)
+    local kw = (tm and tm.MeasureStringX and tm:MeasureStringX(UIFont.Small, keyText)) or 8
+    local tx = x + math.floor((w - kw) / 2)
+    local ty = y + math.floor((h - fontH) / 2) - 1
+    self:drawText(keyText, tx, ty, 0.97, 0.98, 1.0, 1.0, UIFont.Small)
+end
+
+local function measureKeyCap(tm, fontH, keyText)
+    local kw = (tm and tm.MeasureStringX and tm:MeasureStringX(UIFont.Small, keyText)) or 8
+    local capH = math.max(22, fontH + 6)
+    local capW = math.max(capH, kw + 10)
+    return capW, capH
 end
 
 function ViewpointNpcCard:prerender()
@@ -392,19 +402,61 @@ function ViewpointNpcCard:prerender()
         .. (isResting and "  |  Descansando" or "")
         .. string.format("  |  HP %d%%", hpVal)
 
-    local tm = getTextManager and getTextManager() or nil
-    local headerW = (tm and tm:MeasureStringX(UIFont.Small, titleStr .. "  " .. weightStr) or 190) + 52
-    local statusW = (tm and tm:MeasureStringX(UIFont.Small, statusLine) or 230) + 28
-    local w = math.max(278, math.min(370, math.max(headerW, statusW)))
+    local followLabel = isFollow and "Aguardar" or "Seguir"
+    local combatLabel = combatOn and "Combate: ON" or "Combate: OFF"
+    local lootLabel = "Inventario / Loot"
+    local talkLabel = "Falar (PTT)"
 
+    local tm = getTextManager and getTextManager() or nil
+    local fontH = (tm and tm.getFontHeight and tm:getFontHeight(UIFont.Small)) or 18
+    local function textW(str)
+        return (tm and tm.MeasureStringX and tm:MeasureStringX(UIFont.Small, tostring(str))) or (string.len(tostring(str)) * 7)
+    end
+
+    local padX = 12
+    local capEW, capEH = measureKeyCap(tm, fontH, interactLabel)
+    local capGW, capH = measureKeyCap(tm, fontH, "G")
+    local capTW = measureKeyCap(tm, fontH, "T")
+    local capIW = measureKeyCap(tm, fontH, "I")
+    local capVW = measureKeyCap(tm, fontH, "V")
+    local footCapW = math.max(capGW, capTW, capIW, capVW)
+
+    local col1TextW = math.max(textW(followLabel), textW(lootLabel))
+    local col2TextW = math.max(textW("Combate: OFF"), textW(talkLabel))
+    local col1W = footCapW + 8 + col1TextW
+    local col2W = footCapW + 8 + col2TextW
+    local colGap = 24
+    local footerMinW = padX + col1W + colGap + col2W + padX
+
+    local headerW = 24 + textW(titleStr) + 20 + textW(weightStr) + padX * 2
+    local actionMinW = padX + capEW + 10 + textW("Inspecionar NPC") + padX * 2
+    local statusW = textW(statusLine) + padX * 2
+
+    local maxItemNameW = 0
+    local maxWeightW = textW("00.00")
+    for _, it in ipairs(previewItems) do
+        local nw = textW(it.name)
+        if nw > maxItemNameW then maxItemNameW = nw end
+    end
+    local itemsMinW = padX + 22 + math.min(220, maxItemNameW) + 18 + maxWeightW + padX
+    local w = math.max(300, math.min(430, math.max(headerW, actionMinW, statusW, footerMinW, itemsMinW)))
+
+    local headerH = math.max(28, fontH + 10)
+    local actionPadTop = 6
+    local actionH = capEH + 6
+    local actionPadBot = 6
+    local statusH = fontH + 12
+    local itemsPadTop = 6
+    local itemRowH = math.max(22, fontH + 6)
     local itemRows = (#previewItems > 0) and #previewItems or 1
-    local extraLineH = (totalItems > #previewItems) and 15 or 0
-    local headerH = 26
-    local actionH = 24
-    local statusH = 18
-    local itemsH = itemRows * 18 + extraLineH + 6
-    local footerH = 38
-    local h = headerH + actionH + statusH + itemsH + footerH
+    local extraLineH = (totalItems > #previewItems) and (fontH + 8) or 0
+    local itemsPadBot = 8
+    local itemsH = itemsPadTop + itemRows * itemRowH + extraLineH + itemsPadBot
+
+    local footPadY = 9
+    local footRowGap = 8
+    local footerH = footPadY + capH + footRowGap + capH + footPadY
+    local h = headerH + actionPadTop + actionH + actionPadBot + statusH + itemsH + footerH
 
     local core = type(getCore) == "function" and getCore() or nil
     local sw = (core and core:getScreenWidth()) or 1280
@@ -423,67 +475,80 @@ function ViewpointNpcCard:prerender()
 
     -- Cabecalho com icone de genero + nome + peso
     local iconTex = ContainerButtonIcons and ContainerButtonIcons[isFem and "inventoryfemale" or "inventorymale"] or nil
-    local titleX = 8
+    local titleX = padX
+    local headTextY = math.floor((headerH - fontH) / 2) - 1
     if iconTex then
-        self:drawTextureScaledAspect(iconTex, 8, 5, 16, 16, 0.95, 1, 1, 1)
-        titleX = 28
+        local iconY = math.floor((headerH - 16) / 2)
+        self:drawTextureScaledAspect(iconTex, padX, iconY, 16, 16, 0.95, 1, 1, 1)
+        titleX = padX + 22
     end
-    self:drawText(titleStr, titleX, 5, 0.96, 0.97, 0.99, 1.0, UIFont.Small)
-    self:drawTextRight(weightStr, w - 8, 5, 0.72, 0.75, 0.80, 0.95, UIFont.Small)
-    self:drawRect(6, headerH, w - 12, 1, 0.28, 0.70, 0.74, 0.80)
+    self:drawText(titleStr, titleX, headTextY, 0.96, 0.97, 0.99, 1.0, UIFont.Small)
+    self:drawTextRight(weightStr, w - padX, headTextY, 0.72, 0.75, 0.80, 0.95, UIFont.Small)
+    self:drawRect(8, headerH, w - 16, 1, 0.28, 0.70, 0.74, 0.80)
 
     -- Acao principal destacada com tecla [E]
-    local rowY = headerH + 3
-    self:drawRect(4, rowY, w - 8, actionH - 2, 0.38, 0.24, 0.42, 0.62)
-    drawKeyCap(self, 8, rowY + 2, 18, 17, interactLabel)
-    self:drawText("Inspecionar NPC", 32, rowY + 3, 0.96, 0.98, 1.0, 1.0, UIFont.Small)
+    local rowY = headerH + actionPadTop
+    self:drawRect(6, rowY, w - 12, actionH, 0.38, 0.24, 0.42, 0.62)
+    local capEY = rowY + math.floor((actionH - capEH) / 2)
+    local actionTextY = capEY + math.floor((capEH - fontH) / 2) - 1
+    drawKeyCap(self, tm, fontH, padX, capEY, capEW, capEH, interactLabel)
+    self:drawText("Inspecionar NPC", padX + capEW + 10, actionTextY, 0.96, 0.98, 1.0, 1.0, UIFont.Small)
 
     -- Status compacto (ordem, combate, descanso, vida)
-    local stY = headerH + actionH + 2
+    local stY = rowY + actionH + actionPadBot
+    local stTextY = stY + math.floor((statusH - fontH) / 2) - 1
     local sr, sg, sb = isFollow and 0.45 or 0.88, isFollow and 0.92 or 0.78, isFollow and 0.65 or 0.45
-    self:drawText(statusLine, 8, stY, sr, sg, sb, 0.96, UIFont.Small)
-    self:drawRect(6, stY + statusH - 2, w - 12, 1, 0.18, 0.70, 0.74, 0.80)
+    self:drawText(statusLine, padX, stTextY, sr, sg, sb, 0.96, UIFont.Small)
+    self:drawRect(8, stY + statusH - 1, w - 16, 1, 0.22, 0.70, 0.74, 0.80)
 
     -- Previa de itens carregados/equipados
-    local itemY = stY + statusH + 2
+    local itemY = stY + statusH + itemsPadTop
+    local maxItemLabelW = w - (padX + 22 + maxWeightW + 18 + padX)
     if #previewItems == 0 then
-        self:drawText("Inventario vazio", 10, itemY + 1, 0.62, 0.65, 0.70, 0.85, UIFont.Small)
+        local emptyY = itemY + math.floor((itemRowH - fontH) / 2) - 1
+        self:drawText("Inventario vazio", padX, emptyY, 0.62, 0.65, 0.70, 0.85, UIFont.Small)
     else
         for idx, it in ipairs(previewItems) do
-            local iy = itemY + (idx - 1) * 18
-            local textX = 10
+            local iy = itemY + (idx - 1) * itemRowH
+            local textX = padX
             if it.tex then
-                self:drawTextureScaledAspect(it.tex, 10, iy + 1, 14, 14, 0.95, 1, 1, 1)
-                textX = 28
+                local texY = iy + math.floor((itemRowH - 16) / 2)
+                self:drawTextureScaledAspect(it.tex, padX, texY, 16, 16, 0.95, 1, 1, 1)
+                textX = padX + 22
             end
             local itemLabel = it.name
-            if string.len(itemLabel) > 26 then
-                itemLabel = string.sub(itemLabel, 1, 24) .. ".."
+            while string.len(itemLabel) > 4 and textW(itemLabel) > maxItemLabelW do
+                itemLabel = string.sub(itemLabel, 1, string.len(itemLabel) - 3) .. ".."
             end
-            self:drawText(itemLabel, textX, iy + 1, 0.88, 0.90, 0.93, 0.96, UIFont.Small)
-            self:drawTextRight(string.format("%.2f", it.weight or 0), w - 8, iy + 1, 0.68, 0.71, 0.76, 0.92, UIFont.Small)
+            local itemTextY = iy + math.floor((itemRowH - fontH) / 2) - 1
+            self:drawText(itemLabel, textX, itemTextY, 0.88, 0.90, 0.93, 0.96, UIFont.Small)
+            self:drawTextRight(string.format("%.2f", it.weight or 0), w - padX, itemTextY, 0.68, 0.71, 0.76, 0.92, UIFont.Small)
         end
         if totalItems > #previewItems then
-            local remY = itemY + #previewItems * 18
-            self:drawText(string.format("+ %d outro(s) item(ns)", totalItems - #previewItems), 10, remY, 0.62, 0.66, 0.72, 0.85, UIFont.Small)
+            local remY = itemY + #previewItems * itemRowH + 2
+            self:drawText(string.format("+ %d outro(s) item(ns)", totalItems - #previewItems), padX, remY, 0.62, 0.66, 0.72, 0.85, UIFont.Small)
         end
     end
 
-    -- Rodape escuro com atalhos rapidos
-    local footY = h - footerH + 3
-    drawKeyCap(self, 8, footY, 16, 15, "G")
-    self:drawText(isFollow and "Aguardar" or "Seguir", 28, footY, 0.86, 0.89, 0.94, 0.95, UIFont.Small)
+    -- Rodape escuro com atalhos rapidos alinhados e espacados
+    local footTop = h - footerH
+    self:drawRect(0, footTop, w, 1, 0.25, 0.60, 0.64, 0.70)
+    local footY = footTop + footPadY
+    local footTextOff = math.floor((capH - fontH) / 2) - 1
+    local midX = math.max(padX + col1W + colGap, math.floor(w * 0.52))
 
-    local midX = math.floor(w * 0.52)
-    drawKeyCap(self, midX, footY, 16, 15, "T")
-    self:drawText(combatOn and "Combate: ON" or "Combate: OFF", midX + 20, footY, combatOn and 0.52 or 0.92, combatOn and 0.92 or 0.56, 0.56, 0.95, UIFont.Small)
+    drawKeyCap(self, tm, fontH, padX, footY, footCapW, capH, "G")
+    self:drawText(followLabel, padX + footCapW + 8, footY + footTextOff, 0.86, 0.89, 0.94, 0.95, UIFont.Small)
 
-    local footY2 = footY + 17
-    drawKeyCap(self, 8, footY2, 16, 15, "I")
-    self:drawText("Inventario / Loot", 28, footY2, 0.82, 0.85, 0.90, 0.92, UIFont.Small)
+    drawKeyCap(self, tm, fontH, midX, footY, footCapW, capH, "T")
+    self:drawText(combatLabel, midX + footCapW + 8, footY + footTextOff, combatOn and 0.52 or 0.92, combatOn and 0.92 or 0.56, 0.56, 0.95, UIFont.Small)
 
-    drawKeyCap(self, midX, footY2, 16, 15, "V")
-    self:drawText("Falar (PTT)", midX + 20, footY2, 0.82, 0.85, 0.90, 0.92, UIFont.Small)
+    local footY2 = footY + capH + footRowGap
+    drawKeyCap(self, tm, fontH, padX, footY2, footCapW, capH, "I")
+    self:drawText(lootLabel, padX + footCapW + 8, footY2 + footTextOff, 0.82, 0.85, 0.90, 0.92, UIFont.Small)
+
+    drawKeyCap(self, tm, fontH, midX, footY2, footCapW, capH, "V")
+    self:drawText(talkLabel, midX + footCapW + 8, footY2 + footTextOff, 0.82, 0.85, 0.90, 0.92, UIFont.Small)
 end
 
 local function ensurePanel()

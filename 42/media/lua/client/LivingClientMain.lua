@@ -1,24 +1,24 @@
 --[[
-    Living Survivors AI - Mod para Project Zomboid (Build 42)
-    Arquivo: media/lua/client/LivingClientMain.lua
-    Descricao: Ponto de entrada do cliente e restauracao da Campanha da Clementine
-               (Ato I: Irvington -> Ato II: Edificio Bateman em Louisville | 102.2 MHz).
+    Living Survivors AI (Fork - Core Minimalista) - Project Zomboid Build 42
+    Arquivo: 42/media/lua/client/LivingClientMain.lua
+    Funcionalidades ativas (apenas o nucleo essencial):
+      1. Instanciar NPCs de living_npc_roster.json nas coordenadas (x, y, z)
+      2. Conversar (texto/voz via IPC com LivingSurvivorsAI-Bridge)
+      3. Seguir jogador ("Seguindo")
+      4. Esperar no local ("Aguardando")
+      5. Opcao de invencibilidade (ON/OFF)
+    Demais funcionalidades foram desativadas temporariamente (ver README.md).
 --]]
 
-require "LivingQuestState"
+require "LivingJSON"
 require "LivingRoster"
+require "LivingQuestState"
 require "LivingI18n"
-require "LivingPsychology"
-require "LivingSocialSystem"
-require "LivingDecisions"
 require "LivingSurvivorData"
-require "LivingRadioClient"
+require "LivingBridgeClient"
 require "LivingWorldNPC"
-require "LivingSocialManager"
-require "LivingDecisionsUI"
 require "LivingDialogueUI"
 require "LivingContextMenu"
-require "LivingTeleportUI"
 
 LivingClientMain = {}
 
@@ -31,9 +31,9 @@ function LivingClientMain.onGameStart()
     end
 
     print("==================================================================")
-    print("[Living Survivors AI - Fork] Inicializado com sucesso na Build 42!")
-    print("[Living Survivors AI - Fork] Modo Roster Dinamico: " .. tostring(#npcs) .. " NPC(s) em living_npc_roster.json")
-    print("[Living Survivors AI - Fork] Teleporte rapido integrado na tecla [F8]")
+    print("[Living Survivors AI - Fork (Core)] Inicializado na Build 42!")
+    print("[Living Survivors AI - Fork (Core)] NPCs no roster: " .. tostring(#npcs))
+    print("[Living Survivors AI - Fork (Core)] Ativo: Spawn, Conversar, Seguir, Esperar, Invencibilidade")
     print("==================================================================")
 end
 

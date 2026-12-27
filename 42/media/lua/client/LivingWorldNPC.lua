@@ -172,6 +172,82 @@ function LivingWorldNPC.findExistingElena()
 end
 
 LivingWorldNPC.companions = LivingWorldNPC.companions or {}
+LivingWorldNPC.invincibleState = LivingWorldNPC.invincibleState or {}
+
+-- Controle explicito de invencibilidade por NPC (ligado por padrao para testes seguros)
+function LivingWorldNPC.isNpcInvincible(survivorId)
+    if not survivorId then return true end
+    if LivingWorldNPC.invincibleState[survivorId] == nil then
+        LivingWorldNPC.invincibleState[survivorId] = true
+    end
+    return LivingWorldNPC.invincibleState[survivorId] == true
+end
+
+function LivingWorldNPC.setNpcInvincible(survivorId, enabled)
+    if not survivorId then return false end
+    local flag = (enabled == true)
+    LivingWorldNPC.invincibleState[survivorId] = flag
+    local ch = LivingWorldNPC.findExistingCompanion(survivorId)
+    if ch and not ch:isDead() then
+        pcall(function()
+            local md = ch:getModData()
+            if md then md.livingInvincible = flag end
+            if type(ch.setInvulnerable) == "function" then ch:setInvulnerable(flag) end
+            if type(ch.setNoDamage) == "function" then ch:setNoDamage(flag) end
+            if flag and type(ch.setHealth) == "function" then ch:setHealth(10.0) end
+        end)
+        LivingWorldNPC.applyFriendlyFireShield(ch, flag)
+        LivingWorldNPC.sayCompanionOverhead(survivorId, flag and "Invencibilidade: LIGADA" or "Invencibilidade: DESLIGADA")
+    end
+    return flag
+end
+
+function LivingWorldNPC.toggleNpcInvincible(survivorId)
+    local nextVal = not LivingWorldNPC.isNpcInvincible(survivorId)
+    return LivingWorldNPC.setNpcInvincible(survivorId, nextVal)
+end
+
+-- Ordens simplificadas do modo Core (apenas Seguindo e Aguardando, sem corte/combate/esconder)
+function LivingWorldNPC.setSimpleOrder(survivorId, orderName)
+    if not survivorId then return false end
+    local normalized = (orderName == "Seguindo") and "Seguindo" or "Aguardando"
+    local s = LivingSurvivorData and LivingSurvivorData.getOrCreateSurvivor and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    if s then
+        s.state = s.state or {}
+        s.state.currentOrder = normalized
+        if LivingQuestState and LivingQuestState.syncSurvivorToSave then
+            LivingQuestState.syncSurvivorToSave(s)
+        end
+    end
+    local char = LivingWorldNPC.findExistingCompanion(survivorId)
+    local p = getPlayer()
+    if char and not char:isDead() then
+        local md = type(char.getModData) == "function" and char:getModData() or nil
+        if normalized == "Seguindo" then
+            if md then
+                md.anchorX = nil
+                md.anchorY = nil
+                md.anchorZ = nil
+            end
+            LivingWorldNPC.setCrouch(char, false)
+            if p then
+                if type(char.faceThisObject) == "function" then pcall(char.faceThisObject, char, p) end
+                LivingWorldNPC.issueMove(char, p:getX(), p:getY(), p:getZ(), false)
+            end
+            LivingWorldNPC.sayCompanionOverhead(survivorId, "Ok, estou te seguindo!")
+        else
+            LivingWorldNPC.stopMove(char)
+            if md then
+                md.anchorX = char:getX()
+                md.anchorY = char:getY()
+                md.anchorZ = char:getZ()
+            end
+            LivingWorldNPC.setCrouch(char, false)
+            LivingWorldNPC.sayCompanionOverhead(survivorId, "Ok, esperando aqui.")
+        end
+    end
+    return true
+end
 
 -- Localiza qualquer companheiro do Ato III (Frank, Daniel, Hannah, Marcus) na cell atual pelo survivorId
 function LivingWorldNPC.findExistingCompanion(survivorId)

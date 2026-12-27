@@ -489,6 +489,43 @@ function LivingWorldNPC.updatePendingCloseDoors(shell, player)
     end
 end
 
+local function isDoorUnlockedAndUsable(door)
+    if not door then return false end
+    local usable = false
+    pcall(function()
+        if type(door.isDestroyed) == "function" and door:isDestroyed() == true then return end
+        if type(door.isBarricaded) == "function" and door:isBarricaded() == true then return end
+        local locked = (type(door.isLocked) == "function" and door:isLocked() == true)
+            or (type(door.isLockedByKey) == "function" and door:isLockedByKey() == true)
+        if locked then return end
+        usable = true
+    end)
+    return usable
+end
+
+local function tryOpenSingleDoor(shell, door, sq, adj, recordForClose)
+    if not door or not isDoorUnlockedAndUsable(door) then return false end
+    local opened = false
+    pcall(function()
+        if type(door.IsOpen) == "function" and door:IsOpen() then
+            opened = true
+            return
+        end
+        if type(door.ToggleDoorSilent) == "function" then
+            door:ToggleDoorSilent()
+            opened = true
+        elseif type(door.ToggleDoor) == "function" then
+            door:ToggleDoor(shell)
+            opened = true
+        end
+        if opened and recordForClose and sq and adj then
+            recordDoorForClose(shell, door, sq, adj)
+        end
+    end)
+    return opened
+end
+
+-- Abre exclusivamente portas destrancadas/nao-barricadas (NUNCA abre janelas automaticamente)
 function LivingWorldNPC.tryOpenDoorAhead(shell, targetX, targetY, recordForClose)
     if not shell or shell:isDead() then return false end
     local opened = false
@@ -498,49 +535,30 @@ function LivingWorldNPC.tryOpenDoorAhead(shell, targetX, targetY, recordForClose
         if not sq or not IsoDirections or type(sq.getAdjacentSquare) ~= "function" then return end
         local dx = (tonumber(targetX) or shell:getX()) - shell:getX()
         local dy = (tonumber(targetY) or shell:getY()) - shell:getY()
-        local dirs = math.abs(dx) > math.abs(dy)
-            and (dx >= 0 and { IsoDirections.E, IsoDirections.N, IsoDirections.S } or { IsoDirections.W, IsoDirections.N, IsoDirections.S })
-            or (dy >= 0 and { IsoDirections.S, IsoDirections.E, IsoDirections.W } or { IsoDirections.N, IsoDirections.E, IsoDirections.W })
-        for _, d in ipairs(dirs) do
-            local adj = sq:getAdjacentSquare(d)
-            if adj then
-                if type(sq.getDoorTo) == "function" then
-                    local door = sq:getDoorTo(adj)
+        local dirs = math.abs(dx) >= math.abs(dy)
+            and (dx >= 0 and { IsoDirections.E, IsoDirections.N, IsoDirections.S, IsoDirections.W } or { IsoDirections.W, IsoDirections.N, IsoDirections.S, IsoDirections.E })
+            or (dy >= 0 and { IsoDirections.S, IsoDirections.E, IsoDirections.W, IsoDirections.N } or { IsoDirections.N, IsoDirections.E, IsoDirections.W, IsoDirections.S })
+
+        local function scanSquareDoors(scanSq)
+            if not scanSq or type(scanSq.getAdjacentSquare) ~= "function" then return end
+            for _, d in ipairs(dirs) do
+                local adj = scanSq:getAdjacentSquare(d)
+                if adj then
+                    local door = ActorLib.getDoorBetween(scanSq, adj)
                     if door and type(door.IsOpen) == "function" and not door:IsOpen() then
-                        local locked = (type(door.isLocked) == "function" and door:isLocked() == true)
-                            or (type(door.isBarricaded) == "function" and door:isBarricaded() == true)
-                        if not locked then
-                            local didOpen = false
-                            if type(door.ToggleDoorSilent) == "function" then
-                                door:ToggleDoorSilent()
-                                didOpen = true
-                            elseif type(door.ToggleDoor) == "function" then
-                                door:ToggleDoor(shell)
-                                didOpen = true
-                            end
-                            if didOpen then
-                                opened = true
-                                if recordForClose then
-                                    recordDoorForClose(shell, door, sq, adj)
-                                end
-                            end
-                        end
-                    end
-                end
-                if type(sq.getWindowTo) == "function" then
-                    local win = sq:getWindowTo(adj)
-                    if win and type(win.IsOpen) == "function" and not win:IsOpen() then
-                        local locked = (type(win.isLocked) == "function" and win:isLocked() == true)
-                            or (type(win.isBarricaded) == "function" and win:isBarricaded() == true)
-                        if not locked and type(win.ToggleWindow) == "function" then
-                            pcall(win.ToggleWindow, win, shell)
-                            if win:IsOpen() then
-                                opened = true
-                            end
+                        if tryOpenSingleDoor(shell, door, scanSq, adj, recordForClose) then
+                            opened = true
                         end
                     end
                 end
             end
+        end
+
+        scanSquareDoors(sq)
+        -- Verifica tambem o quadrado imediatamente a frente para abrir portas antes que o pathfinder desvie por uma janela
+        local frontSq = dirs[1] and sq:getAdjacentSquare(dirs[1]) or nil
+        if frontSq and not ActorLib.hasWindowBetween(sq, frontSq) then
+            scanSquareDoors(frontSq)
         end
     end)
     return opened
@@ -677,11 +695,186 @@ end
 -- MOVIMENTACAO (SEGUIR / PARAR)
 -- =========================================================================
 
+local function isPathHeadingThroughWindow(shell)
+    if not shell or type(shell.getPathFindBehavior2) ~= "function" then return false end
+    local behavior = shell:getPathFindBehavior2()
+    if not behavior then return false end
+    local sq = (type(shell.getCurrentSquare) == "function" and shell:getCurrentSquare())
+        or (type(shell.getSquare) == "function" and shell:getSquare())
+    if not sq then return false end
+
+    local isWin = false
+    pcall(function()
+        if not behavior.pathNextIsSet then return end
+        local cell = type(getCell) == "function" and getCell() or nil
+        if not cell then return end
+        local nz = math.floor((tonumber(shell:getZ()) or 0) + 0.5)
+        local nx = math.floor(tonumber(behavior.pathNextX) or sq:getX())
+        local ny = math.floor(tonumber(behavior.pathNextY) or sq:getY())
+        local nextSq = cell:getGridSquare(nx, ny, nz)
+        if nextSq and nextSq ~= sq and ActorLib.hasWindowBetween(sq, nextSq) then
+            isWin = true
+            return
+        end
+        local stepDx = (tonumber(behavior.pathNextX) or shell:getX()) - shell:getX()
+        local stepDy = (tonumber(behavior.pathNextY) or shell:getY()) - shell:getY()
+        if math.abs(stepDx) > 0.05 or math.abs(stepDy) > 0.05 then
+            local checkDir = nil
+            if IsoDirections then
+                if math.abs(stepDx) >= math.abs(stepDy) then
+                    checkDir = (stepDx >= 0) and IsoDirections.E or IsoDirections.W
+                else
+                    checkDir = (stepDy >= 0) and IsoDirections.S or IsoDirections.N
+                end
+            end
+            local adj = checkDir and sq:getAdjacentSquare(checkDir) or nil
+            if adj and ActorLib.hasWindowBetween(sq, adj) then
+                isWin = true
+            end
+        end
+    end)
+    return isWin
+end
+
+local function hasWindowEdgeOnStraightRay(cX, cY, tX, tY, floorZ)
+    local dist = ActorLib.dist2D(cX, cY, tX, tY)
+    if dist < 1.2 or dist > 16.0 then return false end
+    local cell = type(getCell) == "function" and getCell() or nil
+    if not cell then return false end
+
+    local steps = math.min(18, math.max(3, math.ceil(dist * 1.5)))
+    local prevX = math.floor(cX)
+    local prevY = math.floor(cY)
+    local prevSq = cell:getGridSquare(prevX, prevY, floorZ)
+    for i = 1, steps do
+        local frac = i / steps
+        local sx = math.floor(cX + (tX - cX) * frac)
+        local sy = math.floor(cY + (tY - cY) * frac)
+        if sx ~= prevX or sy ~= prevY then
+            local curSq = cell:getGridSquare(sx, sy, floorZ)
+            if prevSq and curSq then
+                if sx ~= prevX and sy ~= prevY then
+                    local midSq1 = cell:getGridSquare(sx, prevY, floorZ)
+                    local midSq2 = cell:getGridSquare(prevX, sy, floorZ)
+                    if (midSq1 and (ActorLib.hasWindowBetween(prevSq, midSq1) or ActorLib.hasWindowBetween(midSq1, curSq)))
+                        or (midSq2 and (ActorLib.hasWindowBetween(prevSq, midSq2) or ActorLib.hasWindowBetween(midSq2, curSq))) then
+                        return true
+                    end
+                elseif ActorLib.hasWindowBetween(prevSq, curSq) then
+                    return true
+                end
+            end
+            prevX, prevY, prevSq = sx, sy, curSq
+        end
+    end
+    return false
+end
+
+local function findPreferredDoorWaypoint(shell, targetX, targetY, floorZ, searchRadius)
+    if not shell or shell:isDead() then return nil end
+    local cell = type(getCell) == "function" and getCell() or nil
+    if not cell then return nil end
+
+    local cX, cY = shell:getX(), shell:getY()
+    local cSqX, cSqY = math.floor(cX), math.floor(cY)
+    local radius = tonumber(searchRadius) or 11
+    local directDist = ActorLib.dist2D(cX, cY, targetX, targetY)
+    local md = type(shell.getModData) == "function" and shell:getModData() or nil
+    local cooldownMap = md and md.livingRecentDoorCooldown or nil
+    local now = getNowMs()
+
+    local bestDetour = nil
+    local bestScore = 999999
+
+    local cSq = (type(shell.getCurrentSquare) == "function" and shell:getCurrentSquare())
+        or (type(shell.getSquare) == "function" and shell:getSquare())
+    local curRoom = nil
+    pcall(function()
+        if cSq and cSq.getRoom then curRoom = cSq:getRoom() end
+    end)
+
+    local function considerEdge(sqA, sqB)
+        if not sqA or not sqB then return end
+        local door = ActorLib.getDoorBetween(sqA, sqB)
+        if not door or not isDoorUnlockedAndUsable(door) then return end
+        if cooldownMap and cooldownMap[door] and now < cooldownMap[door] then return end
+        if not ActorLib.isSquareWalkable(sqA) or not ActorLib.isSquareWalkable(sqB) then return end
+
+        local rA, rB = nil, nil
+        pcall(function()
+            if sqA.getRoom then rA = sqA:getRoom() end
+            if sqB.getRoom then rB = sqB:getRoom() end
+        end)
+        -- Garante acessibilidade: ao menos um lado da porta precisa estar na mesma zona/sala atual do NPC (ex.: exterior=nil)
+        if (rA ~= curRoom) and (rB ~= curRoom) then return end
+
+        local ax, ay = sqA:getX() + 0.5, sqA:getY() + 0.5
+        local bx, by = sqB:getX() + 0.5, sqB:getY() + 0.5
+        local dAToT = ActorLib.dist2D(ax, ay, targetX, targetY)
+        local dBToT = ActorLib.dist2D(bx, by, targetX, targetY)
+        local exitSq, entrySq
+        if curRoom ~= nil and (rA ~= rB) then
+            entrySq = (rA == curRoom) and sqA or sqB
+            exitSq = (entrySq == sqA) and sqB or sqA
+        else
+            exitSq = (dBToT < dAToT) and sqB or sqA
+            entrySq = (exitSq == sqB) and sqA or sqB
+        end
+
+        local entryX, entryY = entrySq:getX() + 0.5, entrySq:getY() + 0.5
+        local exitX, exitY = exitSq:getX() + 0.5, exitSq:getY() + 0.5
+        local dNpcToEntry = ActorLib.dist2D(cX, cY, entryX, entryY)
+        local dExitToTarget = ActorLib.dist2D(exitX, exitY, targetX, targetY)
+        if dExitToTarget > directDist + 5.5 then return end
+
+        local totalPath = dNpcToEntry + 1.0 + dExitToTarget
+        if totalPath > directDist + 16.0 then return end
+
+        local roomBonus = (rA ~= rB) and -3.0 or 0
+        local score = totalPath + roomBonus
+        if score < bestScore then
+            bestScore = score
+            bestDetour = {
+                door = door,
+                entrySq = entrySq,
+                exitSq = exitSq,
+                targetX = exitX,
+                targetY = exitY,
+                targetZ = floorZ,
+                midX = (entryX + exitX) * 0.5,
+                midY = (entryY + exitY) * 0.5,
+                pX = targetX,
+                pY = targetY,
+                score = totalPath,
+                entryDist = dNpcToEntry,
+                untilMs = now + 3500,
+            }
+        end
+    end
+
+    for ox = -radius, radius do
+        local gx = cSqX + ox
+        for oy = -radius, radius do
+            local gy = cSqY + oy
+            local sq = cell:getGridSquare(gx, gy, floorZ)
+            if sq then
+                local sqN = cell:getGridSquare(gx, gy - 1, floorZ)
+                if sqN then considerEdge(sq, sqN) end
+                local sqW = cell:getGridSquare(gx - 1, gy, floorZ)
+                if sqW then considerEdge(sq, sqW) end
+            end
+        end
+    end
+
+    return bestDetour
+end
+
 function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
     if not shell or shell:isDead() then return false end
     if ActorLib and ActorLib.isPoseLocked(shell) then return false end
     local mdPre = type(shell.getModData) == "function" and shell:getModData() or nil
-    if mdPre and mdPre.livingAttackAnimUntilMs and getNowMs() < mdPre.livingAttackAnimUntilMs then
+    local now = getNowMs()
+    if mdPre and mdPre.livingAttackAnimUntilMs and now < mdPre.livingAttackAnimUntilMs then
         return true
     end
     if type(shell.getPathFindBehavior2) ~= "function" then return false end
@@ -690,11 +883,65 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
     local behavior = shell:getPathFindBehavior2()
     if not behavior then return false end
 
-    local md = type(shell.getModData) == "function" and shell:getModData() or nil
+    local md = mdPre
+    local cX, cY, cZ = shell:getX(), shell:getY(), shell:getZ()
+    local cFloorZ = math.floor((tonumber(cZ) or 0) + 0.5)
     local floorZ = math.floor((tonumber(targetZ) or 0) + 0.5)
+    local routeX, routeY, routeZ = targetX, targetY, floorZ
+
+    -- Preferencia por portas sobre janelas (e proibicao de pular janelas sem o jogador ter pulado)
+    local allowingWindowNow = md and tonumber(md.livingAllowWindowClimbUntilMs) and (now <= md.livingAllowWindowClimbUntilMs)
+    if md and not allowingWindowNow and cFloorZ == floorZ then
+        local detour = md.livingDoorDetour
+        if detour then
+            local pShifted = ActorLib.dist2D(targetX, targetY, detour.pX or targetX, detour.pY or targetY) > 12.0
+            local reachedExit = ActorLib.dist2D(cX, cY, detour.targetX or cX, detour.targetY or cY) <= 0.85
+            if reachedExit then
+                md.livingRecentDoorCooldown = md.livingRecentDoorCooldown or {}
+                if detour.door then
+                    md.livingRecentDoorCooldown[detour.door] = now + 4000
+                end
+                md.livingDoorDetour = nil
+                md.livingWindowSteerUntilMs = nil
+                md.lastTargetX = nil
+                detour = nil
+            elseif pShifted or now > (detour.untilMs or 0) or not isDoorUnlockedAndUsable(detour.door) then
+                md.livingDoorDetour = nil
+                detour = nil
+            end
+        end
+
+        local headingWindow = isPathHeadingThroughWindow(shell)
+        if not detour then
+            local windowOnWay = (md.livingWindowSteerUntilMs and now < md.livingWindowSteerUntilMs)
+                or headingWindow
+                or hasWindowEdgeOnStraightRay(cX, cY, targetX, targetY, floorZ)
+            if windowOnWay and now >= (md.livingNextDoorScanMs or 0) then
+                md.livingNextDoorScanMs = now + 450
+                detour = findPreferredDoorWaypoint(shell, targetX, targetY, floorZ, 11)
+                if detour then
+                    md.livingDoorDetour = detour
+                    md.lastTargetX = nil
+                end
+            end
+        end
+
+        if detour then
+            routeX, routeY, routeZ = detour.targetX, detour.targetY, detour.targetZ
+            if ActorLib.dist2D(cX, cY, detour.midX or routeX, detour.midY or routeY) <= 2.3 then
+                tryOpenSingleDoor(shell, detour.door, detour.entrySq, detour.exitSq, true)
+            end
+        elseif headingWindow or (md.livingUnauthorizedWindowMs and (now - md.livingUnauthorizedWindowMs) < 900) then
+            LivingWorldNPC.stopMove(shell)
+            return false
+        end
+    elseif md then
+        md.livingDoorDetour = nil
+    end
+
     local targetShift = 999
-    if md and md.lastTargetX and md.lastTargetY and md.lastTargetZ == floorZ then
-        targetShift = math.sqrt((targetX - md.lastTargetX)^2 + (targetY - md.lastTargetY)^2)
+    if md and md.lastTargetX and md.lastTargetY and md.lastTargetZ == routeZ then
+        targetShift = math.sqrt((routeX - md.lastTargetX)^2 + (routeY - md.lastTargetY)^2)
     end
 
     local ok = pcall(function()
@@ -707,11 +954,11 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
             pcall(function() behavior:reset() end)
             safeCall(shell, "setPath2", nil)
             if md then
-                md.lastTargetX = targetX
-                md.lastTargetY = targetY
-                md.lastTargetZ = floorZ
+                md.lastTargetX = routeX
+                md.lastTargetY = routeY
+                md.lastTargetZ = routeZ
             end
-            behavior:pathToLocationF(targetX, targetY, floorZ)
+            behavior:pathToLocationF(routeX, routeY, routeZ)
         end
 
         safeCall(shell, "setTarget", nil)
@@ -781,6 +1028,9 @@ end
 
 local function isTallWallHoppableTo(sq, dir, adj, allowAbleCheck)
     if not sq or not dir or not adj then return false end
+    if ActorLib.hasWindowBetween(sq, adj) or ActorLib.getDoorBetween(sq, adj) ~= nil then
+        return false
+    end
     local hop = false
     pcall(function()
         if type(sq.getWallHoppableTo) == "function" and sq:getWallHoppableTo(adj) ~= nil then
@@ -816,7 +1066,7 @@ local function getClimbSignedProgress(x, y, climb)
     return signed, lateral
 end
 
-local function pruneAndRecordPlayerClimb(entrySq, destSq, pDir, isWall)
+local function pruneAndRecordPlayerClimb(entrySq, destSq, pDir, isWall, isWindow)
     if not entrySq or not pDir then return nil end
     local ex, ey, ez = entrySq:getX() + 0.5, entrySq:getY() + 0.5, entrySq:getZ()
     local dxCoord = destSq and (destSq:getX() + 0.5) or nil
@@ -861,6 +1111,7 @@ local function pruneAndRecordPlayerClimb(entrySq, destSq, pDir, isWall)
         dir = pDir,
         dirName = dirName,
         isTallWall = isWall == true,
+        isWindow = isWindow == true,
         ts = now,
     }
     table.insert(hist, rec)
@@ -874,10 +1125,17 @@ end
 function LivingWorldNPC.recordPlayerClimbOnUpdate(player)
     if not player or (type(player.isDead) == "function" and player:isDead()) then return end
     local isWall = false
+    local isWindow = false
     local isAnyClimb = false
     pcall(function()
-        if ClimbOverWallState ~= nil and type(player.getCurrentState) == "function" and player:getCurrentState() == ClimbOverWallState.instance() then
+        local curState = (type(player.getCurrentState) == "function") and player:getCurrentState() or nil
+        if ClimbOverWallState ~= nil and curState == ClimbOverWallState.instance() then
             isWall = true
+            isAnyClimb = true
+            return
+        end
+        if ClimbThroughWindowState ~= nil and curState == ClimbThroughWindowState.instance() then
+            isWindow = true
             isAnyClimb = true
             return
         end
@@ -886,7 +1144,10 @@ function LivingWorldNPC.recordPlayerClimbOnUpdate(player)
             if string.find(stName, "climbwall", 1, true) then
                 isWall = true
                 isAnyClimb = true
-            elseif string.find(stName, "climbfence", 1, true) or string.find(stName, "climbwindow", 1, true) then
+            elseif string.find(stName, "climbwindow", 1, true) then
+                isWindow = true
+                isAnyClimb = true
+            elseif string.find(stName, "climbfence", 1, true) then
                 isAnyClimb = true
             end
         end
@@ -900,15 +1161,35 @@ function LivingWorldNPC.recordPlayerClimbOnUpdate(player)
             local entrySq = sq
             local destSq = (type(sq.getAdjacentSquare) == "function") and sq:getAdjacentSquare(pDir) or nil
             -- Caso o frame tenha capturado apos cruzar a borda, corrige entrySq usando o quadrado anterior
-            if not destSq or (isWall and not isTallWallHoppableTo(entrySq, pDir, destSq, true)) then
-                local backDir = oppositeIsoDir(pDir)
-                local prevSq = (backDir and type(sq.getAdjacentSquare) == "function") and sq:getAdjacentSquare(backDir) or nil
-                if prevSq and ((isWall and isTallWallHoppableTo(prevSq, pDir, sq, true)) or (not isWall and ActorLib.isLowFenceEdge(prevSq, pDir))) then
-                    entrySq = prevSq
-                    destSq = sq
+            local validHere = false
+            if destSq then
+                if isWindow then
+                    validHere = ActorLib.hasWindowBetween(entrySq, destSq)
+                elseif isWall then
+                    validHere = isTallWallHoppableTo(entrySq, pDir, destSq, true)
+                else
+                    validHere = ActorLib.isLowFenceEdge(entrySq, pDir)
                 end
             end
-            pruneAndRecordPlayerClimb(entrySq, destSq, pDir, isWall)
+            if not destSq or not validHere then
+                local backDir = oppositeIsoDir(pDir)
+                local prevSq = (backDir and type(sq.getAdjacentSquare) == "function") and sq:getAdjacentSquare(backDir) or nil
+                if prevSq then
+                    local validPrev = false
+                    if isWindow then
+                        validPrev = ActorLib.hasWindowBetween(prevSq, sq)
+                    elseif isWall then
+                        validPrev = isTallWallHoppableTo(prevSq, pDir, sq, true)
+                    else
+                        validPrev = ActorLib.isLowFenceEdge(prevSq, pDir)
+                    end
+                    if validPrev then
+                        entrySq = prevSq
+                        destSq = sq
+                    end
+                end
+            end
+            pruneAndRecordPlayerClimb(entrySq, destSq, pDir, isWall, isWindow)
         end
     end
     LivingWorldNPC._playerWasClimbing = isAnyClimb
@@ -933,7 +1214,30 @@ end
 local function syncLowClimbCompletion(shell)
     if not shell or not shell.getModData then return end
     local md = shell:getModData()
-    if not md or not md.livingActiveLowClimb then return end
+    if not md then return end
+
+    if md.livingActiveWindowClimb then
+        local activeWin = md.livingActiveWindowClimb
+        local traversing = LivingWorldNPC.isTraversingFenceOrWindow(shell)
+        local timedOut = (getNowMs() - (activeWin.startedMs or 0)) > 3600
+        if not traversing or timedOut then
+            md.livingActiveWindowClimb = nil
+            md.livingAllowWindowClimbUntilMs = nil
+            md.livingWindowSteerUntilMs = nil
+            md.livingDoorDetour = nil
+            markClimbCompleted(shell, activeWin.climbId, nil)
+            pcall(function()
+                if shell.clearVariable then
+                    shell:clearVariable("ClimbWindowOutcome")
+                    shell:clearVariable("ClimbWindowStarted")
+                    shell:clearVariable("ClimbWindowEnd")
+                    shell:clearVariable("ClimbWindowFinished")
+                end
+            end)
+        end
+    end
+
+    if not md.livingActiveLowClimb then return end
     local traversing = LivingWorldNPC.isTraversingFenceOrWindow(shell)
     if traversing then return end
 
@@ -1113,10 +1417,84 @@ local function startNpcLowFenceClimb(shell, dir, fromSq, toSq, climbId, edgeKey)
     return false
 end
 
+local function startNpcWindowClimb(shell, climb, fromSq, toSq)
+    if not shell or shell:isDead() or not climb or not climb.isWindow or not fromSq or not toSq then return false end
+    local md = shell.getModData and shell:getModData() or nil
+    if not md then return false end
+    local now = getNowMs()
+    if now < (md.livingFenceCooldownUntilMs or 0) then return false end
+    if type(shell.climbThroughWindow) ~= "function" then return false end
+
+    local win = ActorLib.getWindowBetween(fromSq, toSq)
+    if not win then return false end
+
+    local busy = false
+    pcall(function()
+        if type(win.getFirstCharacterClimbingThrough) == "function" then
+            local other = win:getFirstCharacterClimbingThrough()
+            if other and other ~= shell then
+                busy = true
+            end
+        end
+    end)
+    if busy then return true end
+
+    local canClimb = false
+    pcall(function()
+        if type(instanceof) == "function" and instanceof(win, "IsoWindow") then
+            if type(win.isBarricaded) == "function" and win:isBarricaded() == true then return end
+            if type(win.isPermaLocked) == "function" and win:isPermaLocked() == true then return end
+            if type(win.IsOpen) == "function" and not win:IsOpen() then
+                if type(win.isLocked) == "function" and win:isLocked() == true then return end
+                if type(win.ToggleWindow) == "function" then
+                    pcall(win.ToggleWindow, win, shell)
+                end
+            end
+            if type(win.canClimbThrough) == "function" and win:canClimbThrough(shell) == true then
+                canClimb = true
+            end
+        elseif type(win.canClimbThrough) == "function" and win:canClimbThrough(shell) == true then
+            canClimb = true
+        end
+    end)
+    if not canClimb then return false end
+
+    ActorLib.cancelMove(shell)
+    ActorLib.clearPoseLock(shell)
+    ActorLib.faceDirectionImmediate(shell, climb.dir)
+    safeSetVar(shell, "ClimbWindowOutcome", "success")
+    safeSetVar(shell, "FenceLungeX", 0.0)
+    safeSetVar(shell, "FenceLungeY", 0.0)
+
+    md.livingAllowWindowClimbUntilMs = now + 2800
+    md.livingActiveWindowClimb = {
+        climbId = climb.id,
+        endX = climb.destX,
+        endY = climb.destY,
+        dir = climb.dir,
+        startedMs = now,
+    }
+
+    pcall(function()
+        shell:climbThroughWindow(win)
+    end)
+    if LivingWorldNPC.isTraversingFenceOrWindow(shell) then
+        return true
+    end
+    md.livingActiveWindowClimb = nil
+    md.livingAllowWindowClimbUntilMs = nil
+    return false
+end
+
 local function canCrossBarrierAtSquare(shell, sq, dir, allowPlayerWallFlag)
     if not sq or not dir then return false, nil, false end
     local adj = sq.getAdjacentSquare and sq:getAdjacentSquare(dir) or nil
     if not adj then return false, nil, false end
+
+    -- Janelas e portas jamais podem ser confundidas com cercas ou muros escalaveis
+    if ActorLib.hasWindowBetween(sq, adj) or ActorLib.getDoorBetween(sq, adj) ~= nil then
+        return false, nil, false
+    end
 
     local okLow = ActorLib.isLowFenceEdge(sq, dir)
     if okLow then
@@ -1224,11 +1602,32 @@ local function tryHopFenceTowardPlayer(shell, pX, pY, pZ)
     if not sq then return false end
 
     -- 1. Pulo pendente registrado pelo jogador: garante que TODOS os NPCs (inclusive o 2o/3o)
-    -- atravessem na mesma direcao, podendo usar quadrados paralelos da mesma cerca ate 2.5 tiles!
+    -- atravessem na mesma direcao; para janelas, exige que o jogador tenha pulado a janela e prefere porta se existir
     local climb = findPendingClimbForNpc(shell, cX, cY, cZ, pX, pY, pZ)
     if climb and climb.dir then
         local npcSigned, lateral = getClimbSignedProgress(cX, cY, climb)
-        if npcSigned < 0.02 and npcSigned >= -0.98 and lateral <= 2.5 then
+        if climb.isWindow == true then
+            local doorDetour = findPreferredDoorWaypoint(shell, pX, pY, cZ, 11)
+            if doorDetour then
+                local winTotal = ActorLib.dist2D(cX, cY, climb.x, climb.y)
+                    + ActorLib.dist2D(climb.destX or climb.x, climb.destY or climb.y, pX, pY)
+                if doorDetour.score <= winTotal + 3.5 then
+                    if md then md.livingDoorDetour = doorDetour end
+                    return false
+                end
+            end
+            if npcSigned < 0.02 and npcSigned >= -0.98 and lateral <= 1.25 then
+                local dEntry = ActorLib.dist2D(cX, cY, climb.x, climb.y)
+                if dEntry <= 0.95 then
+                    local cell = (type(getCell) == "function") and getCell() or nil
+                    local entrySq = cell and cell:getGridSquare(math.floor(climb.x), math.floor(climb.y), cZ) or sq
+                    local destSq = entrySq and entrySq.getAdjacentSquare and entrySq:getAdjacentSquare(climb.dir) or nil
+                    if entrySq and destSq then
+                        return startNpcWindowClimb(shell, climb, entrySq, destSq)
+                    end
+                end
+            end
+        elseif npcSigned < 0.02 and npcSigned >= -0.98 and lateral <= 2.5 then
             -- Tenta primeiro atravessar direto da propria casa atual do NPC (evita 2 NPCs entalarem no mesmo quadrado)
             local canSelf, selfAdj, selfTall = canCrossBarrierAtSquare(shell, sq, climb.dir, climb.isTallWall == true)
             if canSelf and selfAdj then
@@ -1321,8 +1720,8 @@ function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, 
             local dPlayerFromClimb = ActorLib.dist2D(pX, pY, pendingClimb.x, pendingClimb.y)
             local npcSigned = getClimbSignedProgress(cX, cY, pendingClimb)
             if npcSigned < -0.05 and dNpcToClimb > 0.65 and dPlayerFromClimb <= 25.0 then
-                -- Pequeno deslocamento lateral por offsetIdx para 2 NPCs nao engarrafarem no mesmo tile
-                local latStep = ((offsetIdx or 1) > 1) and (((offsetIdx % 2 == 0) and 0.65 or -0.65)) or 0
+                -- Janela ocupa 1 tile exato (nao aplica deslocamento lateral); cercas espalham por offsetIdx
+                local latStep = ((not pendingClimb.isWindow) and (offsetIdx or 1) > 1) and (((offsetIdx % 2 == 0) and 0.65 or -0.65)) or 0
                 local tx = pendingClimb.x + (-(pendingClimb.vy or 0) * latStep)
                 local ty = pendingClimb.y + ((pendingClimb.vx or 0) * latStep)
                 targetX, targetY, targetZ = tx, ty, pendingClimb.z

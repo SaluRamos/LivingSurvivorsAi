@@ -164,13 +164,11 @@ function ActorLib.faceDirectionImmediate(char, dir, vx, vy)
         if isoDir and char.setDir then
             char:setDir(isoDir)
         end
-        if lookX ~= nil and lookY ~= nil then
-            local ap = char.getAnimationPlayer and char:getAnimationPlayer() or nil
-            if ap and ap.setTargetAndCurrentDirection and Vector2 then
-                ap:setTargetAndCurrentDirection(Vector2.new(lookX, lookY))
-            elseif char.setForwardDirection and Vector2 then
-                char:setForwardDirection(Vector2.new(lookX, lookY))
-            end
+        if isoDir and char.faceDirection then
+            char:faceDirection(isoDir)
+        end
+        if lookX ~= nil and lookY ~= nil and Vector2 and char.setForwardDirection then
+            char:setForwardDirection(Vector2.new(lookX, lookY))
         end
     end)
 end
@@ -478,6 +476,8 @@ function ActorLib.onZombieUpdate(char)
     local okDead, dead = pcall(function() return char:isDead() end)
     if okDead and dead then return end
 
+    local md = char.getModData and char:getModData() or nil
+
     -- Always guard zombie fence climb against zombie lunge animation/state hijack
     local okClimbing, climbing = pcall(function()
         return char.isClimbingFence and char:isClimbingFence()
@@ -493,8 +493,54 @@ function ActorLib.onZombieUpdate(char)
         end)
     end
 
+    -- Enforce player-only window climbing: abort ClimbThroughWindowState immediately unless explicitly authorized
+    local inClimbWindow = false
+    pcall(function()
+        if ClimbThroughWindowState ~= nil and char.getCurrentState then
+            inClimbWindow = (char:getCurrentState() == ClimbThroughWindowState.instance())
+        end
+        if (not inClimbWindow) and char.getActionStateName then
+            local stName = string.lower(tostring(char:getActionStateName() or ""))
+            if string.find(stName, "climbwindow", 1, true) then
+                inClimbWindow = true
+            end
+        end
+    end)
+    if inClimbWindow then
+        local now = ActorLib.nowMs()
+        local allowed = md and tonumber(md.livingAllowWindowClimbUntilMs) and (now <= md.livingAllowWindowClimbUntilMs)
+        if not allowed then
+            pcall(function()
+                if md then
+                    md.livingUnauthorizedWindowMs = now
+                    md.livingWindowSteerUntilMs = now + 5000
+                end
+                if ZombieIdleState ~= nil and char.changeState then
+                    char:changeState(ZombieIdleState.instance())
+                end
+                if char.setIgnoreMovement then char:setIgnoreMovement(false) end
+                if char.setHideWeaponModel then char:setHideWeaponModel(false) end
+                if char.clearVariable then
+                    char:clearVariable("ClimbWindowStarted")
+                    char:clearVariable("ClimbWindowEnd")
+                    char:clearVariable("ClimbWindowFinished")
+                    char:clearVariable("ClimbWindowOutcome")
+                end
+                ActorLib.cancelMove(char)
+            end)
+        else
+            pcall(function()
+                local outcome = char.getVariableString and char:getVariableString("ClimbWindowOutcome")
+                if outcome == "lunge" then
+                    char:setVariable("ClimbWindowOutcome", "success")
+                end
+                char:setVariable("FenceLungeX", 0.0)
+                char:setVariable("FenceLungeY", 0.0)
+            end)
+        end
+    end
+
     -- Keep active combat swing/shoot animation clean at 60 FPS without falling
-    local md = char.getModData and char:getModData() or nil
     if md and md.livingAttackAnimUntilMs then
         local now = ActorLib.nowMs()
         local finished = false
@@ -843,6 +889,63 @@ local function hasSlopedRoofWithoutEave(sq)
     return ok and res
 end
 
+function ActorLib.getDoorBetween(sq1, sq2)
+    if not sq1 or not sq2 then return nil end
+    local found = nil
+    pcall(function()
+        if sq1.getDoorTo then
+            local d = sq1:getDoorTo(sq2)
+            if d and ((type(instanceof) == "function" and instanceof(d, "IsoDoor"))
+                or (d.isDoor and d:isDoor())) then
+                found = d
+                return
+            end
+        end
+        if sq2.getDoorTo then
+            local d = sq2:getDoorTo(sq1)
+            if d and ((type(instanceof) == "function" and instanceof(d, "IsoDoor"))
+                or (d.isDoor and d:isDoor())) then
+                found = d
+                return
+            end
+        end
+    end)
+    return found
+end
+
+function ActorLib.getWindowBetween(sq1, sq2)
+    if not sq1 or not sq2 then return nil, false end
+    local winObj = nil
+    local hasWin = false
+    pcall(function()
+        if sq1.getWindowTo then
+            local w = sq1:getWindowTo(sq2)
+            if w then winObj = w; hasWin = true; return end
+        end
+        if sq2.getWindowTo then
+            local w = sq2:getWindowTo(sq1)
+            if w then winObj = w; hasWin = true; return end
+        end
+        if sq1.getWindowThumpableTo then
+            local w = sq1:getWindowThumpableTo(sq2)
+            if w then winObj = w; hasWin = true; return end
+        end
+        if sq2.getWindowThumpableTo then
+            local w = sq2:getWindowThumpableTo(sq1)
+            if w then winObj = w; hasWin = true; return end
+        end
+        if (sq1.isWindowTo and sq1:isWindowTo(sq2)) or (sq2.isWindowTo and sq2:isWindowTo(sq1)) then
+            hasWin = true
+        end
+    end)
+    return winObj, hasWin
+end
+
+function ActorLib.hasWindowBetween(sq1, sq2)
+    local _, hasWin = ActorLib.getWindowBetween(sq1, sq2)
+    return hasWin
+end
+
 function ActorLib.isLowFenceEdge(curSq, dir)
     if not curSq or not dir then return false end
     local dirName = ActorLib.dirToName(dir)
@@ -852,6 +955,11 @@ function ActorLib.isLowFenceEdge(curSq, dir)
     local isoDir = ActorLib.stringToDir(dirName)
     local adjSq = curSq.getAdjacentSquare and curSq:getAdjacentSquare(isoDir) or nil
     if not adjSq then return false end
+
+    -- Never confuse windows or doors with hoppable low fences
+    if ActorLib.hasWindowBetween(curSq, adjSq) or ActorLib.getDoorBetween(curSq, adjSq) ~= nil then
+        return false
+    end
 
     local okHop = false
     if curSq.isHoppableTo then

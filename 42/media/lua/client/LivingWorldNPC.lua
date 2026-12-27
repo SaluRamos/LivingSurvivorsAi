@@ -183,20 +183,72 @@ function LivingWorldNPC.isNpcInvincible(survivorId)
     return LivingWorldNPC.invincibleState[survivorId] == true
 end
 
+function LivingWorldNPC.clearZombieAggroOnNpc(char)
+    if not char or char:isDead() then return end
+    local cell = type(getCell) == "function" and getCell() or nil
+    if not cell or type(cell.getZombieList) ~= "function" then return end
+    local zList = cell:getZombieList()
+    if not zList then return end
+    local nX, nY = char:getX(), char:getY()
+    for i = 0, zList:size() - 1 do
+        local z = zList:get(i)
+        if z and z ~= char and not z:isDead() then
+            local md = type(z.getModData) == "function" and z:getModData() or nil
+            if not (md and md.isLivingSurvivor == true) then
+                local isTargeting = false
+                pcall(function()
+                    if type(z.getTarget) == "function" and z:getTarget() == char then
+                        isTargeting = true
+                    end
+                end)
+                if isTargeting then
+                    pcall(function()
+                        if type(z.setTarget) == "function" then z:setTarget(nil) end
+                        if type(z.setAttackTarget) == "function" then z:setAttackTarget(nil) end
+                        if type(z.setPath2) == "function" then z:setPath2(nil) end
+                        if type(z.AllowRepathDelay) == "number" then z.AllowRepathDelay = 60 end
+                    end)
+                else
+                    local dx = (z:getX() or 0) - nX
+                    local dy = (z:getY() or 0) - nY
+                    if (dx * dx + dy * dy) <= 16.0 then
+                        pcall(function()
+                            if type(z.getTarget) == "function" and z:getTarget() == char then
+                                z:setTarget(nil)
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+    end
+end
+
+function LivingWorldNPC.applyInvincibleFlags(char, flag)
+    if not char or char:isDead() then return end
+    pcall(function()
+        local md = char:getModData()
+        if md then md.livingInvincible = (flag == true) end
+        if type(char.setInvulnerable) == "function" then char:setInvulnerable(flag == true) end
+        if type(char.setNoDamage) == "function" then char:setNoDamage(flag == true) end
+        if type(char.setUseless) == "function" then char:setUseless(flag == true) end
+        if type(char.setGhostMode) == "function" then char:setGhostMode(flag == true) end
+        if type(char.setCanAttack) == "function" and flag == true then char:setCanAttack(false) end
+        if flag == true and type(char.setHealth) == "function" then char:setHealth(10.0) end
+    end)
+    LivingWorldNPC.applyFriendlyFireShield(char, flag == true)
+    if flag == true then
+        LivingWorldNPC.clearZombieAggroOnNpc(char)
+    end
+end
+
 function LivingWorldNPC.setNpcInvincible(survivorId, enabled)
     if not survivorId then return false end
     local flag = (enabled == true)
     LivingWorldNPC.invincibleState[survivorId] = flag
     local ch = LivingWorldNPC.findExistingCompanion(survivorId)
     if ch and not ch:isDead() then
-        pcall(function()
-            local md = ch:getModData()
-            if md then md.livingInvincible = flag end
-            if type(ch.setInvulnerable) == "function" then ch:setInvulnerable(flag) end
-            if type(ch.setNoDamage) == "function" then ch:setNoDamage(flag) end
-            if flag and type(ch.setHealth) == "function" then ch:setHealth(10.0) end
-        end)
-        LivingWorldNPC.applyFriendlyFireShield(ch, flag)
+        LivingWorldNPC.applyInvincibleFlags(ch, flag)
         LivingWorldNPC.sayCompanionOverhead(survivorId, flag and "Invencibilidade: LIGADA" or "Invencibilidade: DESLIGADA")
     end
     return flag
@@ -5965,6 +6017,12 @@ function LivingWorldNPC.onTick()
     end
 
     LivingWorldNPC.tickAllCompanions(p)
+    -- Mantem invencibilidade e remove aggro de zumbis para NPCs com switch ligado
+    for sId, comp in pairs(LivingWorldNPC.companions or {}) do
+        if comp and not comp:isDead() and LivingWorldNPC.isNpcInvincible(sId) then
+            LivingWorldNPC.clearZombieAggroOnNpc(comp)
+        end
+    end
     LivingWorldNPC.tickCompanion3DRecognition(p)
     if LivingSocialManager and type(LivingSocialManager.tick) == "function" then
         LivingSocialManager.tick(p)

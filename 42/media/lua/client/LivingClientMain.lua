@@ -18,6 +18,7 @@ require "LivingSurvivorData"
 require "LivingBridgeClient"
 require "LivingWorldNPC"
 require "LivingDialogueUI"
+require "LivingNpcDetailsUI"
 require "LivingContextMenu"
 
 LivingClientMain = {}

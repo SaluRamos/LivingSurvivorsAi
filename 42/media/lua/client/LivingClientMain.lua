@@ -14,6 +14,7 @@ require "LivingWorldNPC"
 require "LivingNpcDetailsUI"
 require "LivingContextMenu"
 require "LivingTeleportUI"
+require "LivingViewpointHUD"
 require "LivingBridgeClient"
 require "LivingVoicePTT"
 

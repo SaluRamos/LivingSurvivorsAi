@@ -975,6 +975,13 @@ function DetailsWindow:close()
     end
     if not nextWin then
         LivingNpcDetailsUI.releaseCursorGuard()
+        if LivingNpcDetailsUI._relockViewpointOnClose then
+            LivingNpcDetailsUI._relockViewpointOnClose = nil
+            local qol = rawget(_G, "ViewpointQOL")
+            if type(qol) == "table" and type(qol.lockMouse) == "function" then
+                pcall(qol.lockMouse)
+            end
+        end
     end
 end
 
@@ -1041,6 +1048,23 @@ function LivingNpcDetailsUI.acquireCursorGuard()
     guard:setVisible(true)
     guard:addToUIManager()
     LivingNpcDetailsUI._cursorGuard = guard
+    local qol = rawget(_G, "ViewpointQOL")
+    if type(qol) == "table" and type(qol.isViewpointActive) == "function" then
+        local okAct, act = pcall(qol.isViewpointActive)
+        if okAct and act == true then
+            local wasCaptured = true
+            if type(qol.isLookCaptured) == "function" then
+                local okCap, cap = pcall(qol.isLookCaptured)
+                if okCap then wasCaptured = (cap == true) end
+            end
+            if wasCaptured then
+                LivingNpcDetailsUI._relockViewpointOnClose = true
+            end
+            if type(qol.unlockMouse) == "function" then
+                pcall(qol.unlockMouse)
+            end
+        end
+    end
 end
 
 function LivingNpcDetailsUI.releaseCursorGuard()

@@ -904,6 +904,9 @@ function LivingWorldNPC.installLootContainerHook()
             or (type(getPlayer) == "function" and getPlayer() or nil)
         if not p or p:isDead() then return end
         local pX, pY, pZ = p:getX(), p:getY(), math.floor((p:getZ() or 0) + 0.5)
+        local preferredLootId = (LivingViewpointHUD and type(LivingViewpointHUD.consumePendingLootNpcId) == "function")
+            and LivingViewpointHUD.consumePendingLootNpcId(p) or nil
+        local preferredInv = nil
         for _, npc in ipairs(LivingRoster.getNpcs(false)) do
             local ch = LivingWorldNPC.findExistingCompanion(npc.id)
             if ch and not ch:isDead() then
@@ -911,7 +914,7 @@ function LivingWorldNPC.installLootContainerHook()
                 if cZ == pZ then
                     local dx = (ch:getX() or 0) - pX
                     local dy = (ch:getY() or 0) - pY
-                    if (dx * dx + dy * dy) <= (2.8 * 2.8) then
+                    if (dx * dx + dy * dy) <= (3.6 * 3.6) then
                         pcall(function()
                             local inv = type(ch.getInventory) == "function" and ch:getInventory() or nil
                             if inv then
@@ -932,12 +935,18 @@ function LivingWorldNPC.installLootContainerHook()
                                 local iconTex = (type(getTexture) == "function") and getTexture("media/ui/npc_container_icon.png") or nil
                                 if type(page.addContainerButton) == "function" then
                                     page:addContainerButton(inv, iconTex, label, label)
+                                    if preferredLootId and npc.id == preferredLootId then
+                                        preferredInv = inv
+                                    end
                                 end
                             end
                         end)
                     end
                 end
             end
+        end
+        if preferredInv and type(page.setForceSelectedContainer) == "function" then
+            pcall(page.setForceSelectedContainer, page, preferredInv, 1200)
         end
     end)
 end

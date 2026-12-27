@@ -16,9 +16,9 @@ require "LivingNpcDetailsUI"
 LivingViewpointHUD = LivingViewpointHUD or {}
 
 local Z_SCALE = 2.4494896
-local MAX_REACH = 3.6
+local MAX_REACH = 4.2
 local MAX_ITEMS_PREVIEW = 4
-local HIDE_GRACE_MS = 110
+local HIDE_GRACE_MS = 140
 
 local _panel = nil
 local _target = nil
@@ -206,7 +206,7 @@ local function computeCrosshairRay(player)
     return nil
 end
 
-local function shouldYieldToForegroundLootPanel(player, npcDist)
+local function shouldYieldToForegroundLootPanel(player, best)
     local qol = rawget(_G, "ViewpointQOL")
     local lootShown = false
     if type(qol) == "table" and type(qol.isLootShown) == "function" then
@@ -236,9 +236,15 @@ local function shouldYieldToForegroundLootPanel(player, npcDist)
         ox = sq:getX() + 0.5
         oy = sq:getY() + 0.5
     end
-    if not ox or not oy then return true end
+    if not ox or not oy then return false end
+    local npcDist = tonumber(best and best.dist) or 1.0
+    local horizMiss = tonumber(best and best.horizMiss) or 0.30
     local dObj = math.sqrt((ox - player:getX())^2 + (oy - player:getY())^2)
-    return dObj <= (npcDist + 0.25)
+    -- So cede ao painel do Viewpoint se o objeto interativo estiver realmente a frente do NPC
+    if dObj < (npcDist - 0.20) then
+        return (horizMiss > 0.22) or (dObj < (npcDist - 0.35))
+    end
+    return false
 end
 
 local function findLookedAtNpc(player)
@@ -259,13 +265,13 @@ local function findLookedAtNpc(player)
                     isFloor = (ch.isOnFloor and ch:isOnFloor()) or (ch.isKnockedDown and ch:isKnockedDown())
                 end)
                 local isSit = ActorLib and type(ActorLib.isPoseLocked) == "function" and ActorLib.isPoseLocked(ch)
-                local zMin = nz - 0.05
-                local zMax = nz + (isFloor and 0.36 or (isSit and 0.58 or 0.78))
+                local zMin = nz - 0.08
+                local zMax = nz + (isFloor and 0.38 or (isSit and 0.62 or 0.82))
                 local zMid = (zMin + zMax) * 0.5
 
                 local t3D = (nx - ex) * dx + (ny - ey) * dy + ((zMid - ez) * Z_SCALE) * dz
-                if t3D >= 0.25 and t3D <= MAX_REACH then
-                    if not hitDist or t3D <= (hitDist + 0.30) then
+                if t3D >= 0.15 and t3D <= MAX_REACH then
+                    if not hitDist or t3D <= (hitDist + 0.55) then
                         local rx = ex + dx * t3D
                         local ry = ey + dy * t3D
                         local rz = ez + (dz / Z_SCALE) * t3D
@@ -273,8 +279,8 @@ local function findLookedAtNpc(player)
                         local clampedZ = math.max(zMin, math.min(zMax, rz))
                         local vertMiss = math.abs(rz - clampedZ) * Z_SCALE
 
-                        if horizMiss <= 0.44 and vertMiss <= 0.34 then
-                            local canSee = (t3D <= 1.4) or (LivingWorldNPC.hasLineOfSight and LivingWorldNPC.hasLineOfSight(player, ch))
+                        if horizMiss <= 0.48 and vertMiss <= 0.40 then
+                            local canSee = (t3D <= 1.8) or (LivingWorldNPC.hasLineOfSight and LivingWorldNPC.hasLineOfSight(player, ch))
                             if canSee then
                                 local score = horizMiss + vertMiss + (t3D * 0.04)
                                 if score < bestScore then
@@ -283,6 +289,7 @@ local function findLookedAtNpc(player)
                                         npc = npc,
                                         char = ch,
                                         dist = t3D,
+                                        horizMiss = horizMiss,
                                     }
                                 end
                             end
@@ -293,7 +300,7 @@ local function findLookedAtNpc(player)
         end
     end
 
-    if best and shouldYieldToForegroundLootPanel(player, best.dist) then
+    if best and shouldYieldToForegroundLootPanel(player, best) then
         return nil
     end
     return best
@@ -358,20 +365,51 @@ function ViewpointNpcCard:new()
     return o
 end
 
+local _tickTex = nil
+local function getTickTex()
+    if _tickTex == nil and type(getTexture) == "function" then
+        local ok, tex = pcall(getTexture, "media/ui/inventoryPanes/Tickbox_Tick.png")
+        _tickTex = (ok and tex) or false
+    end
+    return _tickTex or nil
+end
+
 local function drawKeyCap(self, tm, fontH, x, y, w, h, keyText)
     self:drawRect(x, y, w, h, 0.92, 0.16, 0.17, 0.21)
     self:drawRectBorder(x, y, w, h, 0.78, 0.58, 0.62, 0.68)
     local kw = (tm and tm.MeasureStringX and tm:MeasureStringX(UIFont.Small, keyText)) or 8
     local tx = x + math.floor((w - kw) / 2)
-    local ty = y + math.floor((h - fontH) / 2) - 1
+    local ty = y + math.floor((h - fontH) / 2)
     self:drawText(keyText, tx, ty, 0.97, 0.98, 1.0, 1.0, UIFont.Small)
 end
 
 local function measureKeyCap(tm, fontH, keyText)
     local kw = (tm and tm.MeasureStringX and tm:MeasureStringX(UIFont.Small, keyText)) or 8
-    local capH = math.max(22, fontH + 6)
-    local capW = math.max(capH, kw + 10)
+    local capH = math.max(24, fontH + 6)
+    local capW = math.max(capH, kw + 12)
     return capW, capH
+end
+
+local function drawSwitchBox(self, x, y, size, checked)
+    self:drawRect(x, y, size, size, 0.88, 0.08, 0.09, 0.12)
+    if checked then
+        local tr, tg, tb = 0.38, 0.92, 0.52
+        if type(getCore) == "function" and getCore() and type(getCore().getGoodHighlitedColor) == "function" then
+            local ok, col = pcall(getCore().getGoodHighlitedColor, getCore())
+            if ok and col then
+                tr, tg, tb = col:getR(), col:getG(), col:getB()
+            end
+        end
+        self:drawRectBorder(x, y, size, size, 0.85, tr, tg, tb)
+        local tex = getTickTex()
+        if tex then
+            self:drawTextureScaledAspect(tex, x + 2, y + 2, size - 4, size - 4, 1.0, tr, tg, tb)
+        else
+            self:drawRect(x + 3, y + 3, size - 6, size - 6, 0.95, tr, tg, tb)
+        end
+    else
+        self:drawRectBorder(x, y, size, size, 0.55, 0.52, 0.56, 0.62)
+    end
 end
 
 function ViewpointNpcCard:prerender()
@@ -402,10 +440,9 @@ function ViewpointNpcCard:prerender()
         .. (isResting and "  |  Descansando" or "")
         .. string.format("  |  HP %d%%", hpVal)
 
-    local followLabel = isFollow and "Aguardar" or "Seguir"
-    local combatLabel = combatOn and "Combate: ON" or "Combate: OFF"
+    local followLabel = "Seguir"
+    local combatLabel = "Combate"
     local lootLabel = "Inventario / Loot"
-    local talkLabel = "Falar (PTT)"
 
     local tm = getTextManager and getTextManager() or nil
     local fontH = (tm and tm.getFontHeight and tm:getFontHeight(UIFont.Small)) or 18
@@ -415,16 +452,18 @@ function ViewpointNpcCard:prerender()
 
     local padX = 12
     local capEW, capEH = measureKeyCap(tm, fontH, interactLabel)
-    local capGW, capH = measureKeyCap(tm, fontH, "G")
+    local capF7W, capH = measureKeyCap(tm, fontH, "F7")
     local capTW = measureKeyCap(tm, fontH, "T")
     local capIW = measureKeyCap(tm, fontH, "I")
-    local capVW = measureKeyCap(tm, fontH, "V")
-    local footCapW = math.max(capGW, capTW, capIW, capVW)
+    local leftCapW = math.max(capF7W, capIW)
+    local rightCapW = capTW
+    local boxSize = math.max(15, fontH - 2)
+    local switchGap = 6
 
-    local col1TextW = math.max(textW(followLabel), textW(lootLabel))
-    local col2TextW = math.max(textW("Combate: OFF"), textW(talkLabel))
-    local col1W = footCapW + 8 + col1TextW
-    local col2W = footCapW + 8 + col2TextW
+    local followSwitchW = leftCapW + 8 + boxSize + switchGap + textW(followLabel)
+    local lootRowW = leftCapW + 8 + textW(lootLabel)
+    local col1W = math.max(followSwitchW, lootRowW)
+    local col2W = rightCapW + 8 + boxSize + switchGap + textW(combatLabel)
     local colGap = 24
     local footerMinW = padX + col1W + colGap + col2W + padX
 
@@ -439,7 +478,7 @@ function ViewpointNpcCard:prerender()
         if nw > maxItemNameW then maxItemNameW = nw end
     end
     local itemsMinW = padX + 22 + math.min(220, maxItemNameW) + 18 + maxWeightW + padX
-    local w = math.max(300, math.min(430, math.max(headerW, actionMinW, statusW, footerMinW, itemsMinW)))
+    local w = math.max(300, math.min(440, math.max(headerW, actionMinW, statusW, footerMinW, itemsMinW)))
 
     local headerH = math.max(28, fontH + 10)
     local actionPadTop = 6
@@ -476,7 +515,7 @@ function ViewpointNpcCard:prerender()
     -- Cabecalho com icone de genero + nome + peso
     local iconTex = ContainerButtonIcons and ContainerButtonIcons[isFem and "inventoryfemale" or "inventorymale"] or nil
     local titleX = padX
-    local headTextY = math.floor((headerH - fontH) / 2) - 1
+    local headTextY = math.floor((headerH - fontH) / 2)
     if iconTex then
         local iconY = math.floor((headerH - 16) / 2)
         self:drawTextureScaledAspect(iconTex, padX, iconY, 16, 16, 0.95, 1, 1, 1)
@@ -486,17 +525,17 @@ function ViewpointNpcCard:prerender()
     self:drawTextRight(weightStr, w - padX, headTextY, 0.72, 0.75, 0.80, 0.95, UIFont.Small)
     self:drawRect(8, headerH, w - 16, 1, 0.28, 0.70, 0.74, 0.80)
 
-    -- Acao principal destacada com tecla [E]
+    -- Acao principal destacada com tecla [E] (sempre visivel)
     local rowY = headerH + actionPadTop
     self:drawRect(6, rowY, w - 12, actionH, 0.38, 0.24, 0.42, 0.62)
     local capEY = rowY + math.floor((actionH - capEH) / 2)
-    local actionTextY = capEY + math.floor((capEH - fontH) / 2) - 1
+    local actionTextY = capEY + math.floor((capEH - fontH) / 2)
     drawKeyCap(self, tm, fontH, padX, capEY, capEW, capEH, interactLabel)
     self:drawText("Inspecionar NPC", padX + capEW + 10, actionTextY, 0.96, 0.98, 1.0, 1.0, UIFont.Small)
 
     -- Status compacto (ordem, combate, descanso, vida)
     local stY = rowY + actionH + actionPadBot
-    local stTextY = stY + math.floor((statusH - fontH) / 2) - 1
+    local stTextY = stY + math.floor((statusH - fontH) / 2)
     local sr, sg, sb = isFollow and 0.45 or 0.88, isFollow and 0.92 or 0.78, isFollow and 0.65 or 0.45
     self:drawText(statusLine, padX, stTextY, sr, sg, sb, 0.96, UIFont.Small)
     self:drawRect(8, stY + statusH - 1, w - 16, 1, 0.22, 0.70, 0.74, 0.80)
@@ -505,7 +544,7 @@ function ViewpointNpcCard:prerender()
     local itemY = stY + statusH + itemsPadTop
     local maxItemLabelW = w - (padX + 22 + maxWeightW + 18 + padX)
     if #previewItems == 0 then
-        local emptyY = itemY + math.floor((itemRowH - fontH) / 2) - 1
+        local emptyY = itemY + math.floor((itemRowH - fontH) / 2)
         self:drawText("Inventario vazio", padX, emptyY, 0.62, 0.65, 0.70, 0.85, UIFont.Small)
     else
         for idx, it in ipairs(previewItems) do
@@ -520,7 +559,7 @@ function ViewpointNpcCard:prerender()
             while string.len(itemLabel) > 4 and textW(itemLabel) > maxItemLabelW do
                 itemLabel = string.sub(itemLabel, 1, string.len(itemLabel) - 3) .. ".."
             end
-            local itemTextY = iy + math.floor((itemRowH - fontH) / 2) - 1
+            local itemTextY = iy + math.floor((itemRowH - fontH) / 2)
             self:drawText(itemLabel, textX, itemTextY, 0.88, 0.90, 0.93, 0.96, UIFont.Small)
             self:drawTextRight(string.format("%.2f", it.weight or 0), w - padX, itemTextY, 0.68, 0.71, 0.76, 0.92, UIFont.Small)
         end
@@ -530,25 +569,27 @@ function ViewpointNpcCard:prerender()
         end
     end
 
-    -- Rodape escuro com atalhos rapidos alinhados e espacados
+    -- Rodape escuro com switches (Seguir [F7], Combate [T]) e Inventario [I] (sem [G] nem [V])
     local footTop = h - footerH
     self:drawRect(0, footTop, w, 1, 0.25, 0.60, 0.64, 0.70)
     local footY = footTop + footPadY
-    local footTextOff = math.floor((capH - fontH) / 2) - 1
+    local footTextOff = math.floor((capH - fontH) / 2)
+    local boxOff = math.floor((capH - boxSize) / 2)
     local midX = math.max(padX + col1W + colGap, math.floor(w * 0.52))
 
-    drawKeyCap(self, tm, fontH, padX, footY, footCapW, capH, "G")
-    self:drawText(followLabel, padX + footCapW + 8, footY + footTextOff, 0.86, 0.89, 0.94, 0.95, UIFont.Small)
+    drawKeyCap(self, tm, fontH, padX, footY, leftCapW, capH, "F7")
+    local followBoxX = padX + leftCapW + 8
+    drawSwitchBox(self, followBoxX, footY + boxOff, boxSize, isFollow)
+    self:drawText(followLabel, followBoxX + boxSize + switchGap, footY + footTextOff, isFollow and 0.48 or 0.78, isFollow and 0.94 or 0.74, isFollow and 0.62 or 0.58, 0.96, UIFont.Small)
 
-    drawKeyCap(self, tm, fontH, midX, footY, footCapW, capH, "T")
-    self:drawText(combatLabel, midX + footCapW + 8, footY + footTextOff, combatOn and 0.52 or 0.92, combatOn and 0.92 or 0.56, 0.56, 0.95, UIFont.Small)
+    drawKeyCap(self, tm, fontH, midX, footY, rightCapW, capH, "T")
+    local combatBoxX = midX + rightCapW + 8
+    drawSwitchBox(self, combatBoxX, footY + boxOff, boxSize, combatOn)
+    self:drawText(combatLabel, combatBoxX + boxSize + switchGap, footY + footTextOff, combatOn and 0.48 or 0.92, combatOn and 0.94 or 0.56, combatOn and 0.62 or 0.56, 0.96, UIFont.Small)
 
     local footY2 = footY + capH + footRowGap
-    drawKeyCap(self, tm, fontH, padX, footY2, footCapW, capH, "I")
-    self:drawText(lootLabel, padX + footCapW + 8, footY2 + footTextOff, 0.82, 0.85, 0.90, 0.92, UIFont.Small)
-
-    drawKeyCap(self, tm, fontH, midX, footY2, footCapW, capH, "V")
-    self:drawText(talkLabel, midX + footCapW + 8, footY2 + footTextOff, 0.82, 0.85, 0.90, 0.92, UIFont.Small)
+    drawKeyCap(self, tm, fontH, padX, footY2, leftCapW, capH, "I")
+    self:drawText(lootLabel, padX + leftCapW + 8, footY2 + footTextOff, 0.84, 0.87, 0.92, 0.94, UIFont.Small)
 end
 
 local function ensurePanel()
@@ -606,7 +647,7 @@ local function onTick()
         panel:setVisible(true)
         panel:bringToTop()
     elseif _target and (now - _lastHitMs) <= HIDE_GRACE_MS and _target.char and not _target.char:isDead() then
-        if shouldYieldToForegroundLootPanel(player, _target.dist or 1.0) then
+        if shouldYieldToForegroundLootPanel(player, _target) then
             _target = nil
             hidePanel()
         end
@@ -625,7 +666,6 @@ local function onKeyPressed(key)
 
     local npcId = _target.npc.id
     local keyE = getInteractKeyCode()
-    local keyG = (Keyboard and Keyboard.KEY_G) or 34
     local keyT = (Keyboard and Keyboard.KEY_T) or 20
     local keyI = (Keyboard and Keyboard.KEY_I) or 23
     local invKey = keyI
@@ -640,10 +680,6 @@ local function onKeyPressed(key)
         _target = nil
         hidePanel()
         LivingNpcDetailsUI.open(npcId)
-    elseif key == keyG then
-        local s = LivingSurvivorData.getOrCreateSurvivor(npcId)
-        local shouldFollow = not (s and s.order == "Seguindo")
-        LivingWorldNPC.setFollowOrder(npcId, shouldFollow)
     elseif key == keyT then
         if type(LivingWorldNPC.isNpcCombatEnabled) == "function" and type(LivingWorldNPC.setNpcCombatEnabled) == "function" then
             local nextState = not LivingWorldNPC.isNpcCombatEnabled(npcId)

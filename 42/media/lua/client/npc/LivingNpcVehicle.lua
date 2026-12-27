@@ -207,14 +207,15 @@ function Vehicle.findEntryDoorForSeat(veh, targetSeatIdx, char, npcIndex)
         local fwd = Vector3f and veh.getForwardVector and veh:getForwardVector(Vector3f.new()) or nil
         if fwd then
             local dirSign = (npcIndex % 2 == 0) and -1 or 1
-            local fx, fy = fwd:x(), fwd:y()
-            local len = math.sqrt(fx * fx + fy * fy)
+            -- Bullet transform column 2: (X, Y_up, Z_worldGroundY)
+            local fx, fz = fwd:x(), fwd:z()
+            local len = math.sqrt(fx * fx + fz * fz)
             if len > 0.001 then
                 local step = 0.55 * dirSign
                 local cell = getCell and getCell() or nil
                 if cell then
                     local ox = best.walkX + (fx / len) * step
-                    local oy = best.walkY + (fy / len) * step
+                    local oy = best.walkY + (fz / len) * step
                     local oSq = cell:getGridSquare(math.floor(ox), math.floor(oy), math.floor(best.walkZ))
                     if ActorLib.isSquareWalkable(oSq) then
                         best.walkX = ox
@@ -420,16 +421,17 @@ function Vehicle.exitVehicle(shell, st, reason)
     end
 end
 
-function Vehicle.stepVehicleFollow(shell, player, npcIndex, dtMs, reservedSeats, st)
-    if not shell or not player then return false end
-    Vehicle.tickPendingDoorClose(shell)
+function Vehicle.stepVehicleFollow(char, survivorId, player, order, offsetIdx)
+    if not char or not player then return false end
+    Vehicle.tickPendingDoorClose(char)
 
-    if not st then
+    local st = nil
+    if not survivorId then
         local md = char.getModData and char:getModData() or nil
-        local sid = md and md.livingSurvivorId or nil
-        if sid and LivingWorldNPC.getAiState then
-            st = LivingWorldNPC.getAiState(sid)
-        end
+        survivorId = md and md.livingSurvivorId or nil
+    end
+    if survivorId and LivingWorldNPC.getAiState then
+        st = LivingWorldNPC.getAiState(survivorId)
     end
 
     local pVeh = (player and player.getVehicle) and player:getVehicle() or nil

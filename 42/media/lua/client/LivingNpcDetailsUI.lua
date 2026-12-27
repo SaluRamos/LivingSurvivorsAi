@@ -19,6 +19,7 @@ require "LivingRoster"
 require "LivingRelationshipEnums"
 require "LivingSurvivorData"
 require "LivingWorldNPC"
+require "LivingNpcMapPrint"
 require "LivingBridgeClient"
 
 LivingNpcDetailsUI = LivingNpcDetailsUI or {}
@@ -174,6 +175,9 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels)
     if self.infectBox then
         self.infectBox:setSelected(1, LivingWorldNPC.isNpcCanBeInfected(self.npcId))
     end
+    if self.eatToCureBox then
+        self.eatToCureBox:setSelected(1, LivingWorldNPC.isNpcEatToCureEnabled(self.npcId))
+    end
     if self.chaseRadiusEntry then
         self.chaseRadiusEntry:setText(tostring(LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)))
     end
@@ -244,8 +248,8 @@ end
 function DetailsWindow:applyWindowSizeForTab(tabName)
     local sw = (type(getCore) == "function" and getCore() and getCore():getScreenWidth()) or 1280
     local sh = (type(getCore) == "function" and getCore() and getCore():getScreenHeight()) or 720
-    local targetW = (tabName == "skills") and 460 or 520
-    local targetH = (tabName == "skills") and math.min(680, math.max(460, sh - 80)) or 572
+    local targetW = (tabName == "skills") and 460 or 560
+    local targetH = (tabName == "skills") and math.min(680, math.max(460, sh - 80)) or 612
     self:setWidth(targetW)
     self:setHeight(targetH)
     if self:getX() + targetW > sw then
@@ -281,11 +285,17 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
         self.skList:setHeight(targetH - contentTop - 44)
     end
     if self.closeBtn then
-        self.closeBtn:setX(targetW - pad - 96)
+        self.closeBtn:setX(targetW - pad - 78)
         self.closeBtn:setY(targetH - 36)
     end
     if self.saveRadiusBtn then
         self.saveRadiusBtn:setY(targetH - 36)
+    end
+    if self.resetBtn then
+        self.resetBtn:setY(targetH - 36)
+    end
+    if self.mapPrintBtn then
+        self.mapPrintBtn:setY(targetH - 36)
     end
     if self.healBtn then
         self.healBtn:setY(targetH - 36)
@@ -654,6 +664,13 @@ function DetailsWindow:createChildren()
     self.infectBox:instantiate()
     self.infectBox:addOption("Pode ser infectado (canBeInfected)")
     addInfo(self.infectBox)
+    iy = iy + 22
+
+    self.eatToCureBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onEatToCureToggle)
+    self.eatToCureBox:initialise()
+    self.eatToCureBox:instantiate()
+    self.eatToCureBox:addOption("eatToCure (250 kcal = 10% vida)")
+    addInfo(self.eatToCureBox)
     iy = iy + 26
 
     local inputW = 72
@@ -712,7 +729,7 @@ function DetailsWindow:createChildren()
     micHint:initialise()
     addInfo(micHint)
 
-    self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 92, 24, "Salvar", self, function()
+    self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 72, 24, "Salvar", self, function()
         self:onSaveAll()
     end)
     self.saveRadiusBtn:initialise()
@@ -721,7 +738,35 @@ function DetailsWindow:createChildren()
     self.saveRadiusBtn.borderColor = { r = 0.38, g = 0.74, b = 0.98, a = 1.0 }
     addInfo(self.saveRadiusBtn)
 
-    self.killBtn = ISButton:new(pad + 100, self.height - 36, 100, 24, "Matar NPC", self, function()
+    self.resetBtn = ISButton:new(pad + 78, self.height - 36, 76, 24, "Resetar", self, function()
+        LivingWorldNPC.resetNpcState(self.npcId)
+        self:refreshStatusLabels()
+    end)
+    self.resetBtn:initialise()
+    self.resetBtn:instantiate()
+    self.resetBtn.backgroundColor = { r = 0.52, g = 0.34, b = 0.10, a = 0.96 }
+    self.resetBtn.borderColor = { r = 0.94, g = 0.70, b = 0.28, a = 1.0 }
+    addInfo(self.resetBtn)
+
+    self.mapPrintBtn = ISButton:new(pad + 160, self.height - 36, 88, 24, "Print Mapa", self, function()
+        local res = LivingWorldNPC.printNpcTopDownMap(self.npcId, { showPreview = true })
+        local p = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+            or (type(getPlayer) == "function" and getPlayer() or nil)
+        if p and type(p.Say) == "function" then
+            if res and res.ok then
+                pcall(p.Say, p, "Mapa salvo: " .. tostring(res.file))
+            else
+                pcall(p.Say, p, "Falha ao salvar mapa: " .. tostring((res and res.error) or "erro"))
+            end
+        end
+    end)
+    self.mapPrintBtn:initialise()
+    self.mapPrintBtn:instantiate()
+    self.mapPrintBtn.backgroundColor = { r = 0.18, g = 0.32, b = 0.42, a = 0.96 }
+    self.mapPrintBtn.borderColor = { r = 0.42, g = 0.80, b = 0.94, a = 1.0 }
+    addInfo(self.mapPrintBtn)
+
+    self.killBtn = ISButton:new(pad + 254, self.height - 36, 88, 24, "Matar NPC", self, function()
         LivingWorldNPC.killNpc(self.npcId)
     end)
     self.killBtn:initialise()
@@ -730,7 +775,7 @@ function DetailsWindow:createChildren()
     self.killBtn.borderColor = { r = 0.85, g = 0.30, b = 0.30, a = 1.0 }
     addInfo(self.killBtn)
 
-    self.zombifyBtn = ISButton:new(pad + 208, self.height - 36, 104, 24, "Zumbificar", self, function()
+    self.zombifyBtn = ISButton:new(pad + 348, self.height - 36, 90, 24, "Zumbificar", self, function()
         LivingWorldNPC.zombifyNpc(self.npcId)
     end)
     self.zombifyBtn:initialise()
@@ -914,7 +959,7 @@ function DetailsWindow:createChildren()
     addTemp(tNote)
 
     -- Botao fechar comum
-    self.closeBtn = ISButton:new(self.width - pad - 96, self.height - 36, 96, 24, "Fechar", self, function()
+    self.closeBtn = ISButton:new(self.width - pad - 78, self.height - 36, 78, 24, "Fechar", self, function()
         self:close()
     end)
     self.closeBtn:initialise()
@@ -949,6 +994,10 @@ function DetailsWindow:onInfectToggle(index, selected)
     LivingWorldNPC.setNpcCanBeInfected(self.npcId, selected == true)
 end
 
+function DetailsWindow:onEatToCureToggle(index, selected)
+    LivingWorldNPC.setNpcEatToCureEnabled(self.npcId, selected == true)
+end
+
 function DetailsWindow:onSaveAll()
     local chase = self.chaseRadiusEntry and LivingWorldNPC.setNpcChaseSafeRadius(self.npcId, self.chaseRadiusEntry:getText()) or LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)
     local idle = self.idleRadiusEntry and LivingWorldNPC.setNpcIdleSafeRadius(self.npcId, self.idleRadiusEntry:getText()) or LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)
@@ -978,6 +1027,7 @@ function DetailsWindow:onSaveAll()
         if self.hostileBox then s.forceHostile = (self.hostileBox:isSelected(1) == true) end
         if self.restBox then s.resting = (self.restBox:isSelected(1) == true) end
         if self.infectBox then s.canBeInfected = (self.infectBox:isSelected(1) == true) end
+        if self.eatToCureBox then s.eatToCure = (self.eatToCureBox:isSelected(1) == true) end
 
         local ch = LivingWorldNPC.findExistingCompanion(self.npcId)
         if ch and not ch:isDead() then
@@ -1165,8 +1215,8 @@ function LivingNpcDetailsUI.open(npcId)
 
     local sw = getCore():getScreenWidth()
     local sh = getCore():getScreenHeight()
-    local w = 520
-    local h = 572
+    local w = 560
+    local h = 612
     local offset = (openCount % 6) * 28
     local x = math.max(10, math.min(sw - w - 10, math.floor((sw - w) / 2) + offset))
     local y = math.max(10, math.min(sh - h - 10, math.floor((sh - h) / 2) + offset))

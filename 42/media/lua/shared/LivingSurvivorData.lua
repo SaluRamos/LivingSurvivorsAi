@@ -160,6 +160,7 @@ function LivingSurvivorData.syncToSave(survivor)
     rec.order = (survivor.order == "Seguindo") and "Seguindo" or "Aguardando"
     rec.immortal = (survivor.immortal ~= false)
     rec.combatEnabled = (survivor.combatEnabled ~= false)
+    rec.eatToCure = (survivor.eatToCure ~= false)
     rec.forceHostile = (survivor.forceHostile == true)
     rec.resting = (survivor.resting == true)
     rec.canBeInfected = (survivor.canBeInfected == true)
@@ -269,6 +270,7 @@ local function buildFromRoster(npc, fallbackId)
         order = (saved and saved.order == "Seguindo") and "Seguindo" or "Aguardando",
         immortal = (saved == nil or saved.immortal ~= false),
         combatEnabled = (saved == nil or saved.combatEnabled ~= false),
+        eatToCure = (saved == nil or saved.eatToCure ~= false),
         forceHostile = (saved and saved.forceHostile == true) or false,
         resting = (saved and saved.resting == true) or false,
         canBeInfected = (saved and saved.canBeInfected == true) or false,

@@ -55,6 +55,317 @@ function LivingWorldNPC.setNpcCanBeInfected(survivorId, enabled)
     return flag
 end
 
+LivingWorldNPC.KCAL_PER_10_PERCENT_HP = 250.0
+
+function LivingWorldNPC.isNpcEatToCureEnabled(survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    if not s then return true end
+    return s.eatToCure ~= false
+end
+
+function LivingWorldNPC.setNpcEatToCureEnabled(survivorId, enabled)
+    if not survivorId then return true end
+    local flag = (enabled == true)
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if s then
+        s.eatToCure = flag
+        LivingSurvivorData.syncToSave(s)
+    end
+    if not flag then
+        local ch = LivingWorldNPC.findExistingCompanion(survivorId)
+        if ch then LivingWorldNPC.abortNpcEatToCure(ch, survivorId) end
+    end
+    LivingWorldNPC.sayNpcOverhead(survivorId, flag and "eatToCure: ATIVADO" or "eatToCure: DESATIVADO")
+    return flag
+end
+
+local function isSafeHealingFood(item)
+    if not item then return false, 0 end
+    local ok, isFood = pcall(function()
+        return type(item.IsFood) == "function" and item:IsFood() == true
+    end)
+    if not ok or not isFood then return false, 0 end
+
+    local fullType = ""
+    local rotten, poison, dangUncooked, burnt, cal, hung = false, false, false, false, 0, 0
+    pcall(function()
+        if type(item.getFullType) == "function" then fullType = tostring(item:getFullType() or "") end
+        if type(item.isRotten) == "function" then rotten = (item:isRotten() == true) end
+        if type(item.isPoison) == "function" then poison = (item:isPoison() == true) end
+        if type(item.isbDangerousUncooked) == "function" then dangUncooked = (item:isbDangerousUncooked() == true) end
+        if type(item.isBurnt) == "function" then burnt = (item:isBurnt() == true) end
+        if type(item.getCalories) == "function" then cal = tonumber(item:getCalories()) or 0 end
+        if type(item.getHungChange) == "function" then hung = math.abs(tonumber(item:getHungChange()) or 0) end
+    end)
+    if fullType == "Base.Cigarettes" or rotten or poison or dangUncooked or burnt then
+        return false, 0
+    end
+    if cal <= 0 then
+        return false, 0
+    end
+    return true, cal, hung
+end
+
+local function findBestHealingFood(char, neededHealHp)
+    if not char or char:isDead() then return nil, 0 end
+    local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+    local items = inv and type(inv.getItems) == "function" and inv:getItems() or nil
+    if not items or type(items.size) ~= "function" then return nil, 0 end
+
+    local neededKcal = math.max(1, (tonumber(neededHealHp) or 10) * 25.0)
+    local bestItem, bestCal, bestScore = nil, 0, 999999
+    for i = 0, items:size() - 1 do
+        local it = items:get(i)
+        local okFood, cal = isSafeHealingFood(it)
+        if okFood and cal > 0 then
+            local diff = math.abs(cal - neededKcal)
+            local score = (cal <= neededKcal + 40) and diff or (diff + 200)
+            if score < bestScore then
+                bestScore = score
+                bestItem = it
+                bestCal = cal
+            end
+        end
+    end
+    return bestItem, bestCal
+end
+
+local function consumeHealingFood(char, survivorId, item, neededHealHp)
+    if not char or not item then return 0, 0 end
+    local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+    if not inv then return 0, 0 end
+    local stillInInv = false
+    pcall(function()
+        if type(inv.contains) == "function" then
+            stillInInv = (inv:contains(item) == true)
+        end
+    end)
+    if not stillInInv then return 0, 0 end
+
+    local itemKcal = 0
+    pcall(function() itemKcal = math.max(0, tonumber(item:getCalories()) or 0) end)
+    if itemKcal <= 0 then return 0, 0 end
+
+    local neededKcal = math.max(1.0, (tonumber(neededHealHp) or 0) * 25.0)
+    local consumedKcal = math.min(itemKcal, neededKcal)
+    local remainRatio = math.max(0.0, (itemKcal - consumedKcal) / itemKcal)
+
+    if remainRatio <= 0.04 then
+        consumedKcal = itemKcal
+        pcall(function()
+            if type(inv.Remove) == "function" then
+                inv:Remove(item)
+            elseif type(inv.removeItem) == "function" then
+                inv:removeItem(item)
+            end
+        end)
+    else
+        pcall(function()
+            if type(item.setCalories) == "function" then item:setCalories(itemKcal - consumedKcal) end
+            if type(item.getHungChange) == "function" and type(item.setHungChange) == "function" then
+                item:setHungChange((tonumber(item:getHungChange()) or 0) * remainRatio)
+            end
+            if type(item.getThirstChange) == "function" and type(item.setThirstChange) == "function" then
+                item:setThirstChange((tonumber(item:getThirstChange()) or 0) * remainRatio)
+            end
+            if type(item.getCarbohydrates) == "function" and type(item.setCarbohydrates) == "function" then
+                item:setCarbohydrates((tonumber(item:getCarbohydrates()) or 0) * remainRatio)
+            end
+            if type(item.getProteins) == "function" and type(item.setProteins) == "function" then
+                item:setProteins((tonumber(item:getProteins()) or 0) * remainRatio)
+            end
+            if type(item.getLipids) == "function" and type(item.setLipids) == "function" then
+                item:setLipids((tonumber(item:getLipids()) or 0) * remainRatio)
+            end
+            local curW = (type(item.getActualWeight) == "function" and tonumber(item:getActualWeight()))
+                or (type(item.getWeight) == "function" and tonumber(item:getWeight()))
+                or nil
+            if curW and curW > 0 then
+                if type(item.setActualWeight) == "function" then item:setActualWeight(math.max(0.01, curW * remainRatio)) end
+                if type(item.setWeight) == "function" then item:setWeight(math.max(0.01, curW * remainRatio)) end
+                if type(item.setCustomWeight) == "function" then item:setCustomWeight(true) end
+            end
+        end)
+    end
+
+    if survivorId and type(LivingWorldNPC.saveNpcInventory) == "function" then
+        LivingWorldNPC.saveNpcInventory(char, survivorId)
+    end
+
+    local healPct = (consumedKcal / LivingWorldNPC.KCAL_PER_10_PERCENT_HP) * 10.0
+    return consumedKcal, healPct
+end
+
+function LivingWorldNPC.abortNpcEatToCure(char, survivorId)
+    if not char then return end
+    local md = type(char.getModData) == "function" and char:getModData() or nil
+    if not md or type(md.livingEatAction) ~= "table" then return end
+    md.livingEatAction = nil
+    pcall(function()
+        if type(char.clearVariable) == "function" then
+            char:clearVariable("BumpType")
+        end
+        if type(char.setVariable) == "function" then
+            char:setVariable("BumpDone", true)
+            char:setVariable("BumpAnimFinished", true)
+            char:setVariable("BumpFall", false)
+        end
+        if BumpedState ~= nil and type(char.getCurrentState) == "function"
+            and char:getCurrentState() == BumpedState.instance() and ZombieIdleState ~= nil then
+            char:changeState(ZombieIdleState.instance())
+        end
+    end)
+    if survivorId and type(LivingWorldNPC.equipBestWeaponFromInventory) == "function" then
+        LivingWorldNPC.equipBestWeaponFromInventory(char, survivorId, 0, false)
+    end
+end
+
+function LivingWorldNPC.stepNpcEatToCure(char, survivorId, st, isBusy)
+    if not char or char:isDead() or not st then return false end
+    local md = type(char.getModData) == "function" and char:getModData() or nil
+    if not md then return false end
+
+    local eatEnabled = LivingWorldNPC.isNpcEatToCureEnabled(survivorId)
+    local now = getNowMs()
+
+    if type(md.livingEatAction) == "table" then
+        if isBusy or (not eatEnabled) then
+            LivingWorldNPC.abortNpcEatToCure(char, survivorId)
+            return false
+        end
+
+        local act = md.livingEatAction
+        if now < (act.finishMs or 0) then
+            if type(LivingWorldNPC.stopMove) == "function" then
+                LivingWorldNPC.stopMove(char)
+            end
+            pcall(function()
+                if act.foodItem then
+                    if type(char.setSecondaryHandItem) == "function" then char:setSecondaryHandItem(nil) end
+                    if type(char.setPrimaryHandItem) == "function" then char:setPrimaryHandItem(act.foodItem) end
+                end
+                if type(char.setVariable) == "function" then
+                    char:setVariable("ALifeActor", true)
+                    char:setVariable("BumpFall", false)
+                    char:setVariable("BumpDone", false)
+                    char:setVariable("BumpAnimFinished", false)
+                    char:setVariable("BumpType", act.bumpType or "ALifeSnackBite")
+                end
+                if BumpedState ~= nil and type(char.changeState) == "function"
+                    and type(char.getCurrentState) == "function" and char:getCurrentState() ~= BumpedState.instance() then
+                    char:changeState(BumpedState.instance())
+                end
+            end)
+            return true
+        end
+
+        -- Concluiu animacao de comer: aplica cura (250 kcal = 10% vida)
+        local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+        local hr = ensureHealthRecord(s)
+        local missingHp = hr and math.max(0, 100 - (tonumber(hr.hp) or 100)) or 0
+        local consumedKcal, healPct = consumeHealingFood(char, survivorId, act.foodItem, missingHp)
+        md.livingEatAction = nil
+        st.eatCooldownUntilMs = now + 1500
+
+        pcall(function()
+            if type(char.clearVariable) == "function" then char:clearVariable("BumpType") end
+            if type(char.setVariable) == "function" then
+                char:setVariable("BumpDone", true)
+                char:setVariable("BumpAnimFinished", true)
+            end
+            if BumpedState ~= nil and type(char.changeState) == "function"
+                and type(char.getCurrentState) == "function" and char:getCurrentState() == BumpedState.instance()
+                and ZombieIdleState ~= nil then
+                char:changeState(ZombieIdleState.instance())
+            end
+        end)
+        if type(LivingWorldNPC.equipBestWeaponFromInventory) == "function" then
+            LivingWorldNPC.equipBestWeaponFromInventory(char, survivorId, 0, false)
+        end
+
+        if hr and healPct > 0 then
+            hr.hp = math.min(100, math.floor((hr.hp + healPct) * 10 + 0.5) / 10)
+            LivingSurvivorData.syncToSave(s)
+            if type(char.setHealth) == "function" then
+                pcall(char.setHealth, char, math.max(0.5, hr.hp / 10.0))
+            end
+            LivingWorldNPC.sayNpcOverhead(survivorId, string.format("Comendo %s (+%.1f%% vida | %.0f kcal)", tostring(act.foodName or "comida"), healPct, consumedKcal))
+            if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+                LivingNpcDetailsUI.refreshIfOpen(survivorId)
+            end
+        end
+        return false
+    end
+
+    if isBusy or (not eatEnabled) or now < (st.eatCooldownUntilMs or 0) then
+        return false
+    end
+
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    local hr = ensureHealthRecord(s)
+    if not hr or hr.hp >= 99.5 then
+        return false
+    end
+
+    local missingHp = 100 - hr.hp
+    local foodItem = findBestHealingFood(char, missingHp)
+    if not foodItem then
+        return false
+    end
+
+    local foodName = "comida"
+    local bumpType = "ALifeSnackBite"
+    local eatSound = "Eating"
+    pcall(function()
+        foodName = (type(foodItem.getDisplayName) == "function" and foodItem:getDisplayName())
+            or (type(foodItem.getName) == "function" and foodItem:getName())
+            or "comida"
+        local customEat = type(foodItem.getCustomEatSound) == "function" and foodItem:getCustomEatSound() or nil
+        if customEat and customEat ~= "" then eatSound = customEat end
+        local eatType = type(foodItem.getEatType) == "function" and string.lower(tostring(foodItem:getEatType() or "")) or ""
+        local customOpt = type(foodItem.getCustomMenuOption) == "function" and string.lower(tostring(foodItem:getCustomMenuOption() or "")) or ""
+        if string.find(eatType, "drink", 1, true) or string.find(customOpt, "drink", 1, true) or string.find(customOpt, "beber", 1, true) then
+            bumpType = "ALifeBottleSip"
+            if eatSound == "Eating" then eatSound = "DrinkingFromBottle" end
+        end
+    end)
+
+    if type(LivingWorldNPC.stopMove) == "function" then
+        LivingWorldNPC.stopMove(char)
+    end
+    md.livingEatAction = {
+        foodItem = foodItem,
+        foodName = foodName,
+        bumpType = bumpType,
+        startMs = now,
+        finishMs = now + 2200
+    }
+
+    pcall(function()
+        if type(char.setSecondaryHandItem) == "function" then char:setSecondaryHandItem(nil) end
+        if type(char.setPrimaryHandItem) == "function" then char:setPrimaryHandItem(foodItem) end
+        if type(char.resetModelNextFrame) == "function" then char:resetModelNextFrame() end
+        if type(char.playSound) == "function" and eatSound ~= "" then
+            pcall(char.playSound, char, eatSound)
+        end
+        if type(char.setBumpFall) == "function" then char:setBumpFall(false) end
+        if type(char.setBumpDone) == "function" then char:setBumpDone(false) end
+        if type(char.setVariable) == "function" then
+            char:setVariable("ALifeActor", true)
+            char:setVariable("BumpFall", false)
+            char:setVariable("BumpDone", false)
+            char:setVariable("BumpAnimFinished", false)
+            char:setVariable("BumpType", bumpType)
+        end
+        if type(char.setBumpType) == "function" then char:setBumpType(bumpType) end
+        if BumpedState ~= nil and type(char.changeState) == "function" then
+            char:changeState(BumpedState.instance())
+        end
+    end)
+
+    return true
+end
+
 function LivingWorldNPC.getNpcLegInjuryState(survivorId)
     local h = LivingWorldNPC.getNpcHealth(survivorId)
     local left, right, severeLeft, severeRight = false, false, false, false

@@ -177,6 +177,27 @@ end
 -- 3. Animation Profile & Mutually Exclusive State Variables
 -- ============================================================================
 
+local function clearWindowClimbVars(char)
+    if not char then return end
+    pcall(function()
+        if char.clearVariable then
+            char:clearVariable("ClimbWindowStarted")
+            char:clearVariable("ClimbWindowEnd")
+            char:clearVariable("ClimbWindowFinished")
+            char:clearVariable("ClimbWindowOutcome")
+            char:clearVariable("BlockWindow")
+        elseif char.setVariable then
+            char:setVariable("ClimbWindowStarted", false)
+            char:setVariable("ClimbWindowEnd", false)
+            char:setVariable("ClimbWindowFinished", false)
+            char:setVariable("BlockWindow", false)
+        end
+        if char.setIgnoreMovement then char:setIgnoreMovement(false) end
+        if char.setHideWeaponModel then char:setHideWeaponModel(false) end
+        if char.setbClimbing then char:setbClimbing(false) end
+    end)
+end
+
 function ActorLib.clearActionAnimVars(char)
     if not char then return end
     pcall(function()
@@ -192,6 +213,10 @@ function ActorLib.clearActionAnimVars(char)
             char:clearVariable("ALifeDrivingSeated")
             char:clearVariable("ALifeClimbWallStart")
             char:clearVariable("ALifeClimbWallVault")
+            char:clearVariable("ClimbFenceStarted")
+            char:clearVariable("ClimbFenceFinished")
+            char:clearVariable("ClimbFenceOutcome")
+            char:clearVariable("BumpType")
         else
             char:setVariable("ALifeSitFurniture", false)
             char:setVariable("ALifeSitGround", false)
@@ -201,6 +226,7 @@ function ActorLib.clearActionAnimVars(char)
             char:setVariable("ALifeClimbWallVault", false)
             char:setVariable("SitOnFurnitureStarted", false)
         end
+        clearWindowClimbVars(char)
         if char.setHideWeaponModel then char:setHideWeaponModel(false) end
     end)
 end
@@ -508,34 +534,57 @@ function ActorLib.onZombieUpdate(char)
     end)
     if inClimbWindow then
         local now = ActorLib.nowMs()
-        local allowed = md and tonumber(md.livingAllowWindowClimbUntilMs) and (now <= md.livingAllowWindowClimbUntilMs)
-        if not allowed then
+        local abortCooling = md and tonumber(md.livingWindowAbortCooldownUntilMs) and (now < md.livingWindowAbortCooldownUntilMs)
+        local allowed = (not abortCooling) and md and tonumber(md.livingAllowWindowClimbUntilMs) and (now <= md.livingAllowWindowClimbUntilMs)
+        local winFinished = false
+        pcall(function()
+            if char.getVariableBoolean and char:getVariableBoolean("ClimbWindowFinished") == true then
+                winFinished = true
+            end
+        end)
+        if not allowed or winFinished then
             pcall(function()
                 if md then
-                    md.livingUnauthorizedWindowMs = now
-                    md.livingWindowSteerUntilMs = now + 5000
+                    if not winFinished then
+                        md.livingUnauthorizedWindowMs = now
+                        md.livingWindowSteerUntilMs = now + 6000
+                        md.livingWindowAbortCooldownUntilMs = now + 6000
+                    end
+                    md.livingAllowWindowClimbUntilMs = nil
+                    md.livingActiveWindowClimb = nil
                 end
                 if ZombieIdleState ~= nil and char.changeState then
                     char:changeState(ZombieIdleState.instance())
                 end
-                if char.setIgnoreMovement then char:setIgnoreMovement(false) end
-                if char.setHideWeaponModel then char:setHideWeaponModel(false) end
-                if char.clearVariable then
-                    char:clearVariable("ClimbWindowStarted")
-                    char:clearVariable("ClimbWindowEnd")
-                    char:clearVariable("ClimbWindowFinished")
-                    char:clearVariable("ClimbWindowOutcome")
-                end
+                clearWindowClimbVars(char)
                 ActorLib.cancelMove(char)
             end)
         else
             pcall(function()
                 local outcome = char.getVariableString and char:getVariableString("ClimbWindowOutcome")
-                if outcome == "lunge" then
+                if outcome == "lunge" or outcome == "obstacle" then
                     char:setVariable("ClimbWindowOutcome", "success")
                 end
                 char:setVariable("FenceLungeX", 0.0)
                 char:setVariable("FenceLungeY", 0.0)
+            end)
+        end
+    end
+
+    -- Keep active eating animation looping smoothly without bumping/falling until finished
+    if md and type(md.livingEatAction) == "table" then
+        local now = ActorLib.nowMs()
+        if now < (md.livingEatAction.finishMs or 0) then
+            pcall(function()
+                if char.setBumpFall then char:setBumpFall(false) end
+                if char.setBumpDone then char:setBumpDone(false) end
+                char:setVariable("BumpFall", false)
+                char:setVariable("BumpDone", false)
+                char:setVariable("BumpAnimFinished", false)
+                char:setVariable("BumpType", md.livingEatAction.bumpType or "ALifeSnackBite")
+                char:setVariable("ALifeActor", true)
+                char:setVariable("bMoving", false)
+                char:setVariable("bPathfind", false)
             end)
         end
     end

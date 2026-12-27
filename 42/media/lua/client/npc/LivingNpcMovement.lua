@@ -601,15 +601,19 @@ function LivingWorldNPC.maintainHumanPosture(shell, isMoving, isRunning)
 
         local curState = type(shell.getCurrentState) == "function" and shell:getCurrentState() or nil
         local inAttackAnim = false
+        local inEatAnim = false
         if md and md.livingAttackAnimUntilMs and getNowMs() < md.livingAttackAnimUntilMs then
             inAttackAnim = true
+        elseif md and type(md.livingEatAction) == "table" and getNowMs() < (md.livingEatAction.finishMs or 0) then
+            inEatAnim = true
         elseif BumpedState ~= nil and curState == BumpedState.instance() then
             inAttackAnim = true
         end
+        local inActionAnim = inAttackAnim or inEatAnim
 
-        safeSetVar(shell, "bPathfind", (not inAttackAnim) and (isMoving == true))
-        safeSetVar(shell, "bMoving", (not inAttackAnim) and (isMoving == true))
-        if not inAttackAnim then
+        safeSetVar(shell, "bPathfind", (not inActionAnim) and (isMoving == true))
+        safeSetVar(shell, "bMoving", (not inActionAnim) and (isMoving == true))
+        if not inActionAnim then
             safeSetVar(shell, "BumpDone", true)
             safeSetVar(shell, "BumpAnimFinished", true)
         end
@@ -890,7 +894,8 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
     local routeX, routeY, routeZ = targetX, targetY, floorZ
 
     -- Preferencia por portas sobre janelas (e proibicao de pular janelas sem o jogador ter pulado)
-    local allowingWindowNow = md and tonumber(md.livingAllowWindowClimbUntilMs) and (now <= md.livingAllowWindowClimbUntilMs)
+    local abortCoolingNow = md and tonumber(md.livingWindowAbortCooldownUntilMs) and (now < md.livingWindowAbortCooldownUntilMs)
+    local allowingWindowNow = (not abortCoolingNow) and md and tonumber(md.livingAllowWindowClimbUntilMs) and (now <= md.livingAllowWindowClimbUntilMs)
     if md and not allowingWindowNow and cFloorZ == floorZ then
         local detour = md.livingDoorDetour
         if detour then
@@ -931,7 +936,7 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
             if ActorLib.dist2D(cX, cY, detour.midX or routeX, detour.midY or routeY) <= 2.3 then
                 tryOpenSingleDoor(shell, detour.door, detour.entrySq, detour.exitSq, true)
             end
-        elseif headingWindow or (md.livingUnauthorizedWindowMs and (now - md.livingUnauthorizedWindowMs) < 900) then
+        elseif headingWindow or abortCoolingNow or (md.livingUnauthorizedWindowMs and (now - md.livingUnauthorizedWindowMs) < 900) then
             LivingWorldNPC.stopMove(shell)
             return false
         end
@@ -997,8 +1002,10 @@ function LivingWorldNPC.stopMove(shell)
         end
         if not (ActorLib and ActorLib.isPoseLocked(shell)) then
             LivingWorldNPC.maintainHumanPosture(shell, false, false)
-            local inAttackAnim = md and md.livingAttackAnimUntilMs and getNowMs() < md.livingAttackAnimUntilMs
-            if (not inAttackAnim) and ZombieIdleState ~= nil then
+            local nowStop = getNowMs()
+            local inActionAnim = (md and md.livingAttackAnimUntilMs and nowStop < md.livingAttackAnimUntilMs)
+                or (md and type(md.livingEatAction) == "table" and nowStop < (md.livingEatAction.finishMs or 0))
+            if (not inActionAnim) and ZombieIdleState ~= nil then
                 safeCall(shell, "changeState", ZombieIdleState.instance())
             end
         end
@@ -1215,24 +1222,46 @@ local function syncLowClimbCompletion(shell)
     if not shell or not shell.getModData then return end
     local md = shell:getModData()
     if not md then return end
+    local now = getNowMs()
 
     if md.livingActiveWindowClimb then
         local activeWin = md.livingActiveWindowClimb
         local traversing = LivingWorldNPC.isTraversingFenceOrWindow(shell)
-        local timedOut = (getNowMs() - (activeWin.startedMs or 0)) > 3600
-        if not traversing or timedOut then
+        local winFinished = false
+        pcall(function()
+            if shell.getVariableBoolean and shell:getVariableBoolean("ClimbWindowFinished") == true then
+                winFinished = true
+            end
+        end)
+        local timedOut = (now - (activeWin.startedMs or 0)) > 4800
+        if (not traversing) or winFinished or timedOut then
             md.livingActiveWindowClimb = nil
             md.livingAllowWindowClimbUntilMs = nil
-            md.livingWindowSteerUntilMs = nil
+            md.livingWindowSteerUntilMs = timedOut and (now + 6000) or nil
             md.livingDoorDetour = nil
             markClimbCompleted(shell, activeWin.climbId, nil)
+            if timedOut then
+                md.livingWindowAbortCooldownUntilMs = now + 6000
+                ActorLib.cancelMove(shell)
+                local cX, cY, cZ = shell:getX(), shell:getY(), shell:getZ()
+                local fz = math.floor((cZ or 0) + 0.5)
+                if activeWin.fromX and activeWin.fromY then
+                    ActorLib.setPositionImmediate(shell, activeWin.fromX, activeWin.fromY, fz)
+                end
+            end
             pcall(function()
+                if ZombieIdleState ~= nil and type(shell.changeState) == "function" then
+                    shell:changeState(ZombieIdleState.instance())
+                end
                 if shell.clearVariable then
                     shell:clearVariable("ClimbWindowOutcome")
                     shell:clearVariable("ClimbWindowStarted")
                     shell:clearVariable("ClimbWindowEnd")
                     shell:clearVariable("ClimbWindowFinished")
+                    shell:clearVariable("BlockWindow")
                 end
+                if shell.setIgnoreMovement then shell:setIgnoreMovement(false) end
+                if shell.setbClimbing then shell:setbClimbing(false) end
             end)
         end
     end
@@ -1423,6 +1452,7 @@ local function startNpcWindowClimb(shell, climb, fromSq, toSq)
     if not md then return false end
     local now = getNowMs()
     if now < (md.livingFenceCooldownUntilMs or 0) then return false end
+    if now < (md.livingWindowAbortCooldownUntilMs or 0) then return false end
     if type(shell.climbThroughWindow) ~= "function" then return false end
 
     local win = ActorLib.getWindowBetween(fromSq, toSq)
@@ -1462,13 +1492,23 @@ local function startNpcWindowClimb(shell, climb, fromSq, toSq)
     ActorLib.cancelMove(shell)
     ActorLib.clearPoseLock(shell)
     ActorLib.faceDirectionImmediate(shell, climb.dir)
+    pcall(function()
+        if shell.clearVariable then
+            shell:clearVariable("ClimbWindowStarted")
+            shell:clearVariable("ClimbWindowEnd")
+            shell:clearVariable("ClimbWindowFinished")
+            shell:clearVariable("BlockWindow")
+        end
+    end)
     safeSetVar(shell, "ClimbWindowOutcome", "success")
     safeSetVar(shell, "FenceLungeX", 0.0)
     safeSetVar(shell, "FenceLungeY", 0.0)
 
-    md.livingAllowWindowClimbUntilMs = now + 2800
+    md.livingAllowWindowClimbUntilMs = now + 4500
     md.livingActiveWindowClimb = {
         climbId = climb.id,
+        fromX = fromSq:getX() + 0.5,
+        fromY = fromSq:getY() + 0.5,
         endX = climb.destX,
         endY = climb.destY,
         dir = climb.dir,

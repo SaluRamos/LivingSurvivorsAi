@@ -75,6 +75,152 @@ function LivingWorldNPC.setZombieChangeTargetChance(survivorId, value)
     end
     return num
 end
+
+function LivingWorldNPC.resetNpcState(survivorId)
+    if not survivorId then return false end
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    local st = LivingWorldNPC.getAiState(survivorId)
+    local ch = LivingWorldNPC.findExistingCompanion(survivorId)
+
+    if s then
+        s.resting = false
+    end
+    if st then
+        st.mode = "normal"
+        st.fleeTargetX = nil
+        st.fleeTargetY = nil
+        st.fleeTargetZ = nil
+        st.wanderTargetX = nil
+        st.wanderTargetY = nil
+        st.wanderTargetZ = nil
+        st.migrationTargetX = nil
+        st.migrationTargetY = nil
+        st.migrationTargetZ = nil
+        st.restTargetX = nil
+        st.restTargetY = nil
+        st.restTargetZ = nil
+        st.restTriggeredByPlayer = false
+        st.stuckTicks = 0
+        st.nextCombatSwingMs = 0
+        st.attackCooldown = 0
+        st.eatCooldownUntilMs = 0
+    end
+
+    if ch and not ch:isDead() then
+        local ActorLib = LivingWorldNPC.ActorLib
+        local md = type(ch.getModData) == "function" and ch:getModData() or nil
+        if md then
+            md.livingPoseLock = nil
+            md.livingWallClimb = nil
+            md.livingActiveLowClimb = nil
+            md.livingActiveWindowClimb = nil
+            md.livingAllowWindowClimbUntilMs = nil
+            md.livingWindowAbortCooldownUntilMs = nil
+            md.livingWindowSteerUntilMs = nil
+            md.livingUnauthorizedWindowMs = nil
+            md.livingDoorDetour = nil
+            md.livingAttackAnimUntilMs = nil
+            md.livingEatAction = nil
+            md.livingVehicleState = nil
+            md.livingVisuallyResting = nil
+            md.isCrouching = false
+            md.isMoving = false
+            md.lastTargetX = nil
+            md.lastTargetY = nil
+            md.lastTargetZ = nil
+            md.lastFollowX = nil
+            md.lastFollowY = nil
+            md.lastFollowZ = nil
+            md.stuckTicks = 0
+            md.livingCompletedClimbIds = {}
+            md.livingLastDirectEdgeKey = nil
+        end
+
+        if ActorLib then
+            if type(ActorLib.clearPoseLock) == "function" then ActorLib.clearPoseLock(ch) end
+            if type(ActorLib.clearActionAnimVars) == "function" then ActorLib.clearActionAnimVars(ch) end
+            if type(ActorLib.cancelMove) == "function" then ActorLib.cancelMove(ch) end
+        end
+        clearNpcRestState(st, ch)
+
+        pcall(function()
+            local veh = type(ch.getVehicle) == "function" and ch:getVehicle() or nil
+            if veh and type(veh.exit) == "function" then
+                pcall(veh.exit, veh, ch)
+            end
+            if type(ch.setVehicle) == "function" then ch:setVehicle(nil) end
+            if type(ch.setSolid) == "function" then ch:setSolid(true) end
+            if type(ch.setCollidable) == "function" then ch:setCollidable(true) end
+            if type(ch.setIgnoreMovement) == "function" then ch:setIgnoreMovement(false) end
+            if type(ch.setRunning) == "function" then ch:setRunning(false) end
+            if type(ch.setMoving) == "function" then ch:setMoving(false) end
+            if type(ch.setSprinting) == "function" then ch:setSprinting(false) end
+            if type(ch.setSneaking) == "function" then ch:setSneaking(false) end
+            if type(ch.setTarget) == "function" then ch:setTarget(nil) end
+            if type(ch.clearAggroList) == "function" then ch:clearAggroList() end
+            if type(ch.setNoTeeth) == "function" then ch:setNoTeeth(true) end
+            if ZombieIdleState ~= nil then
+                if type(ch.setDefaultState) == "function" then ch:setDefaultState(ZombieIdleState.instance()) end
+                if type(ch.changeState) == "function" then ch:changeState(ZombieIdleState.instance()) end
+            end
+        end)
+
+        -- Garante que o NPC nao fique preso dentro de uma parede/janela/objeto apos o reset
+        local sq = (type(ch.getCurrentSquare) == "function" and ch:getCurrentSquare())
+            or (type(ch.getSquare) == "function" and ch:getSquare())
+        local needRelocate = true
+        if sq and ActorLib and type(ActorLib.isSquareWalkable) == "function" and ActorLib.isSquareWalkable(sq) then
+            needRelocate = false
+        end
+        if needRelocate then
+            local cX, cY = ch:getX(), ch:getY()
+            local safeSq = (sq and ActorLib and type(ActorLib.findBestAdjacentStandSquare) == "function")
+                and ActorLib.findBestAdjacentStandSquare(sq, cX, cY)
+                or nil
+            if not safeSq then
+                local p = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+                    or (type(getPlayer) == "function" and getPlayer() or nil)
+                if p and type(LivingWorldNPC.findStandableNearCharacter) == "function" then
+                    safeSq = LivingWorldNPC.findStandableNearCharacter(p, 1)
+                end
+            end
+            if safeSq and type(LivingWorldNPC.moveCharacterInstant) == "function" then
+                LivingWorldNPC.moveCharacterInstant(ch, safeSq:getX() + 0.5, safeSq:getY() + 0.5, safeSq:getZ())
+            end
+        end
+
+        if type(LivingWorldNPC.maintainHumanPosture) == "function" then
+            LivingWorldNPC.maintainHumanPosture(ch, false, false)
+        end
+        if type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
+            LivingWorldNPC.syncWornClothesFromInventory(ch, false)
+        end
+        if type(LivingWorldNPC.equipBestWeaponFromInventory) == "function" then
+            LivingWorldNPC.equipBestWeaponFromInventory(ch, survivorId, 0, false)
+        end
+        if type(ch.resetModelNextFrame) == "function" then
+            pcall(ch.resetModelNextFrame, ch)
+        end
+        if md then
+            md.anchorX = ch:getX()
+            md.anchorY = ch:getY()
+            md.anchorZ = math.floor((ch:getZ() or 0) + 0.5)
+        end
+        if s then
+            s.worldPos = { x = ch:getX(), y = ch:getY(), z = math.floor((ch:getZ() or 0) + 0.5), active = true }
+        end
+    end
+
+    if s then
+        LivingSurvivorData.syncToSave(s)
+    end
+    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        LivingNpcDetailsUI.refreshIfOpen(survivorId)
+    end
+    LivingWorldNPC.sayNpcOverhead(survivorId, "Estado resetado!")
+    return true
+end
+
 LivingWorldNPC.BODY_PARTS = {
     "Cabeca", "Pescoco", "Torso",
     "Braco Esq.", "Antebraco Esq.", "Mao Esq.",
@@ -481,7 +627,10 @@ function LivingWorldNPC.onTick()
             if immortal then
                 LivingWorldNPC.attractNearbyZombiesToNpc(char, 18.0)
             end
-            LivingWorldNPC.equipBestWeaponFromInventory(char, npc.id, 0, false)
+            local inEatRightNow = md and type(md.livingEatAction) == "table" and getNowMs() < (md.livingEatAction.finishMs or 0)
+            if not inEatRightNow then
+                LivingWorldNPC.equipBestWeaponFromInventory(char, npc.id, 0, false)
+            end
             LivingWorldNPC.updateZombieTargetSwitching(char, p, npc.id)
 
             local hasLos = LivingWorldNPC.hasLineOfSight(p, char)
@@ -579,7 +728,25 @@ function LivingWorldNPC.onTick()
             local inActiveCombat = false
             if (not isMigrating) and (not isHostileToPlayer) and wantsCombat and type(LivingWorldNPC.stepZombieCombat) == "function" then
                 clearNpcRestState(st, char)
+                if type(LivingWorldNPC.abortNpcEatToCure) == "function" then
+                    LivingWorldNPC.abortNpcEatToCure(char, npc.id)
+                end
                 inActiveCombat = LivingWorldNPC.stepZombieCombat(char, npc.id, p, st, threat, order, followDist, dist)
+            end
+
+            local isBusyForEating = isMigrating
+                or isHostileToPlayer
+                or inActiveCombat
+                or (shouldFlee and not combatEnabled)
+                or (order == "Seguindo" and dist > 10.0)
+                or (type(LivingWorldNPC.isTraversingFenceOrWindow) == "function" and LivingWorldNPC.isTraversingFenceOrWindow(char))
+
+            local isEatingToCure = false
+            if type(LivingWorldNPC.stepNpcEatToCure) == "function" then
+                isEatingToCure = LivingWorldNPC.stepNpcEatToCure(char, npc.id, st, isBusyForEating)
+                if isEatingToCure then
+                    clearNpcRestState(st, char)
+                end
             end
 
             if isMigrating then
@@ -619,6 +786,12 @@ function LivingWorldNPC.onTick()
                 st.fleeTargetZ = nil
                 if md then md.isCrouching = false end
                 isRunningNow = true
+            elseif isEatingToCure then
+                st.mode = "eating"
+                st.fleeTargetX = nil
+                st.fleeTargetY = nil
+                st.fleeTargetZ = nil
+                if md then md.isCrouching = false end
             elseif shouldFlee and (not combatEnabled) then
                 st.mode = "fleeing"
                 local distToFleeTarget = (st.fleeTargetX and st.fleeTargetY)
@@ -832,7 +1005,9 @@ function LivingWorldNPC.onTick()
                 end
             end)
 
-            local isMovingNow = (md and md.isMoving == true) or st.mode == "hostile" or st.mode == "combat" or st.mode == "fleeing" or st.mode == "returning" or st.mode == "wandering" or (order == "Seguindo" and dist > followDist)
+            local isMovingNow = (st.mode ~= "eating") and (
+                (md and md.isMoving == true) or st.mode == "hostile" or st.mode == "combat" or st.mode == "fleeing" or st.mode == "returning" or st.mode == "wandering" or (order == "Seguindo" and dist > followDist)
+            )
             local canRun = (not legState.limping) and (not tempInfo.speedPenalty)
             local runNow = canRun and (
                 (st.mode == "hostile")

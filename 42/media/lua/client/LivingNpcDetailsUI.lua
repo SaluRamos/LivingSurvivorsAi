@@ -248,7 +248,7 @@ end
 function DetailsWindow:applyWindowSizeForTab(tabName)
     local sw = (type(getCore) == "function" and getCore() and getCore():getScreenWidth()) or 1280
     local sh = (type(getCore) == "function" and getCore() and getCore():getScreenHeight()) or 720
-    local targetW = (tabName == "skills") and 460 or 560
+    local targetW = 560
     local targetH = (tabName == "skills") and math.min(680, math.max(460, sh - 80)) or 612
     self:setWidth(targetW)
     self:setHeight(targetH)
@@ -259,7 +259,7 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
         self:setY(math.max(10, sh - targetH - 10))
     end
 
-    local tabW = math.floor((targetW - 4) / 4)
+    local tabW = math.floor((targetW - 4) / 5)
     if self.tabInfoBtn then
         self.tabInfoBtn:setX(2)
         self.tabInfoBtn:setWidth(tabW)
@@ -274,7 +274,11 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
     end
     if self.tabTempBtn then
         self.tabTempBtn:setX(2 + tabW * 3)
-        self.tabTempBtn:setWidth(targetW - 4 - tabW * 3)
+        self.tabTempBtn:setWidth(tabW)
+    end
+    if self.tabMapBtn then
+        self.tabMapBtn:setX(2 + tabW * 4)
+        self.tabMapBtn:setWidth(targetW - 4 - tabW * 4)
     end
 
     local pad = 16
@@ -294,8 +298,8 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
     if self.resetBtn then
         self.resetBtn:setY(targetH - 36)
     end
-    if self.mapPrintBtn then
-        self.mapPrintBtn:setY(targetH - 36)
+    if self.mapCaptureBtn then
+        self.mapCaptureBtn:setY(targetH - 36)
     end
     if self.healBtn then
         self.healBtn:setY(targetH - 36)
@@ -331,7 +335,8 @@ function DetailsWindow:switchTab(tabName)
         info = self.infoControls,
         skills = self.skillControls,
         health = self.healthControls,
-        temp = self.tempControls
+        temp = self.tempControls,
+        map = self.mapControls
     }
     for name, list in pairs(map) do
         local vis = (name == tabName)
@@ -344,7 +349,8 @@ function DetailsWindow:switchTab(tabName)
         info = self.tabInfoBtn,
         skills = self.tabSkillsBtn,
         health = self.tabHealthBtn,
-        temp = self.tabTempBtn
+        temp = self.tabTempBtn,
+        map = self.tabMapBtn
     }
     for name, btn in pairs(tabBtns) do
         if btn then
@@ -364,6 +370,50 @@ function DetailsWindow:switchTab(tabName)
         self:rebuildSkillList()
     elseif tabName == "temp" then
         self:refreshTempTab()
+    elseif tabName == "map" then
+        self:refreshMapTab(false)
+    end
+end
+
+function DetailsWindow:refreshMapTab(captureNew)
+    local cap = self.mapCapture
+    if captureNew then
+        cap = LivingWorldNPC.printNpcTopDownMap(self.npcId, { showPreview = false })
+        self.mapCapture = cap
+    elseif not cap and LivingNpcMapPrint and type(LivingNpcMapPrint.getLastCapture) == "function" then
+        cap = LivingNpcMapPrint.getLastCapture(self.npcId)
+        self.mapCapture = cap
+    end
+
+    if self.mapMetaLbl then
+        if cap and cap.scene then
+            local sc = cap.scene
+            local c = sc.counts or {}
+            self.mapMetaLbl:setName(string.format(
+                "Pos (%d, %d, Z=%d) | Zumbis=%d | NPCs=%d | Portas=%d | Janelas=%d",
+                math.floor(sc.npcX), math.floor(sc.npcY), sc.floorZ,
+                c.zombies or 0, c.npcs or 0, c.doors or 0, c.windows or 0
+            ))
+            self.mapMetaLbl:setColor(0.88, 0.92, 0.98, 1.0)
+        elseif cap and cap.error then
+            self.mapMetaLbl:setName("Falha na captura: " .. tostring(cap.error))
+            self.mapMetaLbl:setColor(0.98, 0.50, 0.45, 1.0)
+        else
+            self.mapMetaLbl:setName("Clique em 'Tirar Print' para capturar o mapa ortografico (sem teto).")
+            self.mapMetaLbl:setColor(0.76, 0.80, 0.88, 1.0)
+        end
+    end
+    if self.mapFileLbl then
+        if cap and cap.ok and cap.file then
+            self.mapFileLbl:setName("BMP salvo em mod_storage: " .. tostring(cap.file))
+            self.mapFileLbl:setColor(0.56, 0.88, 0.98, 1.0)
+        elseif cap and cap.scene and cap.error then
+            self.mapFileLbl:setName("Aviso ao gravar BMP: " .. tostring(cap.error))
+            self.mapFileLbl:setColor(0.95, 0.72, 0.36, 1.0)
+        else
+            self.mapFileLbl:setName("Visao estrita do andar do NPC (telhados/tetos ignorados).")
+            self.mapFileLbl:setColor(0.62, 0.68, 0.76, 1.0)
+        end
     end
 end
 
@@ -486,6 +536,19 @@ function DetailsWindow:prerender()
                 self:drawTextureScaledAspect(bodyTex, 14, topY - 4, 134, 290, 0.92, info.tint[1], info.tint[2], info.tint[3])
             end
         end
+    elseif self.activeTab == "map" then
+        local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
+        local mapTilePx = 12
+        local mapSide = ((self.mapCapture and self.mapCapture.scene and self.mapCapture.scene.sizeTiles) or 37) * mapTilePx
+        local ox = math.floor((self.width - mapSide) / 2)
+        local oy = tbh + 38
+        if self.mapCapture and self.mapCapture.scene and LivingNpcMapPrint and type(LivingNpcMapPrint.renderSceneInPanel) == "function" then
+            LivingNpcMapPrint.renderSceneInPanel(self, self.mapCapture.scene, ox, oy, mapTilePx)
+        else
+            self:drawRect(ox, oy, mapSide, mapSide, 0.92, 0.05, 0.06, 0.08)
+            self:drawRectBorder(ox, oy, mapSide, mapSide, 0.65, 0.38, 0.44, 0.54)
+            self:drawTextCentre("Sem print capturada. Clique em 'Tirar Print' abaixo.", ox + math.floor(mapSide / 2), oy + math.floor(mapSide / 2) - 8, 0.72, 0.78, 0.86, 0.95, UIFont.Small)
+        end
     end
 end
 
@@ -511,10 +574,11 @@ function DetailsWindow:createChildren()
     self.skillControls = {}
     self.healthControls = {}
     self.tempControls = {}
+    self.mapControls = {}
     self.bodyPartLabels = {}
 
     -- Barra de abas posicionada abaixo da barra de titulo (sem invadir o titulo)
-    local tabW = math.floor((self.width - 4) / 4)
+    local tabW = math.floor((self.width - 4) / 5)
     local function makeTab(idx, label, tabKey)
         local btn = ISButton:new(2 + (idx - 1) * tabW, tabY, tabW, tabH, label, self, function()
             self:switchTab(tabKey)
@@ -529,6 +593,7 @@ function DetailsWindow:createChildren()
     self.tabSkillsBtn = makeTab(2, "Habilidades", "skills")
     self.tabHealthBtn = makeTab(3, "Saude", "health")
     self.tabTempBtn = makeTab(4, "Temperatura", "temp")
+    self.tabMapBtn = makeTab(5, "Mapa", "map")
 
     -- ===== ABA INFORMACOES =====
     local iy = contentTop
@@ -729,7 +794,7 @@ function DetailsWindow:createChildren()
     micHint:initialise()
     addInfo(micHint)
 
-    self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 72, 24, "Salvar", self, function()
+    self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 92, 24, "Salvar", self, function()
         self:onSaveAll()
     end)
     self.saveRadiusBtn:initialise()
@@ -738,7 +803,7 @@ function DetailsWindow:createChildren()
     self.saveRadiusBtn.borderColor = { r = 0.38, g = 0.74, b = 0.98, a = 1.0 }
     addInfo(self.saveRadiusBtn)
 
-    self.resetBtn = ISButton:new(pad + 78, self.height - 36, 76, 24, "Resetar", self, function()
+    self.resetBtn = ISButton:new(pad + 100, self.height - 36, 92, 24, "Resetar", self, function()
         LivingWorldNPC.resetNpcState(self.npcId)
         self:refreshStatusLabels()
     end)
@@ -748,25 +813,7 @@ function DetailsWindow:createChildren()
     self.resetBtn.borderColor = { r = 0.94, g = 0.70, b = 0.28, a = 1.0 }
     addInfo(self.resetBtn)
 
-    self.mapPrintBtn = ISButton:new(pad + 160, self.height - 36, 88, 24, "Print Mapa", self, function()
-        local res = LivingWorldNPC.printNpcTopDownMap(self.npcId, { showPreview = true })
-        local p = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
-            or (type(getPlayer) == "function" and getPlayer() or nil)
-        if p and type(p.Say) == "function" then
-            if res and res.ok then
-                pcall(p.Say, p, "Mapa salvo: " .. tostring(res.file))
-            else
-                pcall(p.Say, p, "Falha ao salvar mapa: " .. tostring((res and res.error) or "erro"))
-            end
-        end
-    end)
-    self.mapPrintBtn:initialise()
-    self.mapPrintBtn:instantiate()
-    self.mapPrintBtn.backgroundColor = { r = 0.18, g = 0.32, b = 0.42, a = 0.96 }
-    self.mapPrintBtn.borderColor = { r = 0.42, g = 0.80, b = 0.94, a = 1.0 }
-    addInfo(self.mapPrintBtn)
-
-    self.killBtn = ISButton:new(pad + 254, self.height - 36, 88, 24, "Matar NPC", self, function()
+    self.killBtn = ISButton:new(pad + 200, self.height - 36, 100, 24, "Matar NPC", self, function()
         LivingWorldNPC.killNpc(self.npcId)
     end)
     self.killBtn:initialise()
@@ -775,7 +822,7 @@ function DetailsWindow:createChildren()
     self.killBtn.borderColor = { r = 0.85, g = 0.30, b = 0.30, a = 1.0 }
     addInfo(self.killBtn)
 
-    self.zombifyBtn = ISButton:new(pad + 348, self.height - 36, 90, 24, "Zumbificar", self, function()
+    self.zombifyBtn = ISButton:new(pad + 308, self.height - 36, 104, 24, "Zumbificar", self, function()
         LivingWorldNPC.zombifyNpc(self.npcId)
     end)
     self.zombifyBtn:initialise()
@@ -957,6 +1004,33 @@ function DetailsWindow:createChildren()
     local tNote = ISLabel:new(tx, ty, 16, "Sem roupas = sem isolamento termico.", 0.65, 0.70, 0.78, 1.0, UIFont.Small, true)
     tNote:initialise()
     addTemp(tNote)
+
+    -- ===== ABA MAPA (visao ortografica top-down sem teto) =====
+    local function addMapCtrl(widget)
+        self:addChild(widget)
+        table.insert(self.mapControls, widget)
+    end
+    local mapBottomY = tbh + 38 + 37 * 12 + 8
+    self.mapMetaLbl = ISLabel:new(pad, mapBottomY, 16, "", 0.88, 0.92, 0.98, 1.0, UIFont.Small, true)
+    self.mapMetaLbl:initialise()
+    addMapCtrl(self.mapMetaLbl)
+
+    self.mapFileLbl = ISLabel:new(pad, mapBottomY + 18, 16, "", 0.62, 0.86, 0.98, 1.0, UIFont.Small, true)
+    self.mapFileLbl:initialise()
+    addMapCtrl(self.mapFileLbl)
+
+    local mapLegend = ISLabel:new(pad, mapBottomY + 36, 14, "Ciano=NPC | Amarelo=Player | Verde=Aliado/Porta | Vermelho=Zumbi | Azul=Janela", 0.62, 0.66, 0.74, 1.0, UIFont.Small, true)
+    mapLegend:initialise()
+    addMapCtrl(mapLegend)
+
+    self.mapCaptureBtn = ISButton:new(pad, self.height - 36, 136, 24, "Tirar Print", self, function()
+        self:refreshMapTab(true)
+    end)
+    self.mapCaptureBtn:initialise()
+    self.mapCaptureBtn:instantiate()
+    self.mapCaptureBtn.backgroundColor = { r = 0.12, g = 0.36, b = 0.58, a = 0.96 }
+    self.mapCaptureBtn.borderColor = { r = 0.42, g = 0.78, b = 0.98, a = 1.0 }
+    addMapCtrl(self.mapCaptureBtn)
 
     -- Botao fechar comum
     self.closeBtn = ISButton:new(self.width - pad - 78, self.height - 36, 78, 24, "Fechar", self, function()

@@ -17,6 +17,7 @@ require "LivingSurvivorData"
 
 LivingNpcMapPrint = LivingNpcMapPrint or {}
 LivingWorldNPC = LivingWorldNPC or {}
+LivingNpcMapPrint._lastScenes = LivingNpcMapPrint._lastScenes or {}
 
 local DEFAULT_RADIUS = 18       -- 37 x 37 tiles
 local DEFAULT_TILE_PX = 12      -- 444 x 444 px (multiplo exato de 4)
@@ -774,18 +775,17 @@ function MapPreviewWindow:updateMetaLabels()
     end
 end
 
-function MapPreviewWindow:prerender()
-    ISCollapsableWindow.prerender(self)
-    local sc = self.scene
-    if not sc then return end
+function LivingNpcMapPrint.getLastCapture(survivorId)
+    if not survivorId then return nil end
+    return LivingNpcMapPrint._lastScenes[survivorId]
+end
 
-    local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
-    local ox = 12
-    local oy = tbh + 8
-    local tp = PREVIEW_TILE_PX
+function LivingNpcMapPrint.renderSceneInPanel(panel, sc, ox, oy, tilePx)
+    if not panel or not sc then return end
+    local tp = tonumber(tilePx) or PREVIEW_TILE_PX
     local side = sc.sizeTiles * tp
 
-    self:drawRect(ox - 1, oy - 1, side + 2, side + 2, 0.95, 0.02, 0.02, 0.03)
+    panel:drawRect(ox - 1, oy - 1, side + 2, side + 2, 0.95, 0.02, 0.02, 0.03)
 
     for ty = 1, sc.sizeTiles do
         local rowTiles = sc.tiles[ty]
@@ -794,35 +794,35 @@ function MapPreviewWindow:prerender()
             local t = rowTiles[tx]
             local rx = ox + (tx - 1) * tp
             local c = t.color or COLORS.voidBg
-            self:drawRect(rx, ry, tp, tp, 1.0, c[1] / 255, c[2] / 255, c[3] / 255)
+            panel:drawRect(rx, ry, tp, tp, 1.0, c[1] / 255, c[2] / 255, c[3] / 255)
             if t.sqExists then
-                self:drawRectBorder(rx, ry, tp, tp, 0.14, 0, 0, 0)
+                panel:drawRectBorder(rx, ry, tp, tp, 0.14, 0, 0, 0)
             end
             if t.prop == "tree" then
-                self:drawRect(rx + 2, ry + 2, tp - 4, tp - 4, 0.92, COLORS.tree[1] / 255, COLORS.tree[2] / 255, COLORS.tree[3] / 255)
+                panel:drawRect(rx + 2, ry + 2, tp - 4, tp - 4, 0.92, COLORS.tree[1] / 255, COLORS.tree[2] / 255, COLORS.tree[3] / 255)
             elseif t.prop == "stairs" then
-                self:drawRect(rx + 2, ry + 2, tp - 4, tp - 4, 0.90, COLORS.stairs[1] / 255, COLORS.stairs[2] / 255, COLORS.stairs[3] / 255)
+                panel:drawRect(rx + 2, ry + 2, tp - 4, tp - 4, 0.90, COLORS.stairs[1] / 255, COLORS.stairs[2] / 255, COLORS.stairs[3] / 255)
             elseif t.prop == "vehicle" then
-                self:drawRect(rx + 1, ry + 1, tp - 2, tp - 2, 0.95, COLORS.vehicle[1] / 255, COLORS.vehicle[2] / 255, COLORS.vehicle[3] / 255)
+                panel:drawRect(rx + 1, ry + 1, tp - 2, tp - 2, 0.95, COLORS.vehicle[1] / 255, COLORS.vehicle[2] / 255, COLORS.vehicle[3] / 255)
             elseif t.prop == "bed" then
-                self:drawRect(rx + 2, ry + 2, tp - 4, tp - 4, 0.92, COLORS.bed[1] / 255, COLORS.bed[2] / 255, COLORS.bed[3] / 255)
+                panel:drawRect(rx + 2, ry + 2, tp - 4, tp - 4, 0.92, COLORS.bed[1] / 255, COLORS.bed[2] / 255, COLORS.bed[3] / 255)
             elseif t.prop == "chair" then
-                self:drawRect(rx + 3, ry + 3, tp - 6, tp - 6, 0.92, COLORS.chair[1] / 255, COLORS.chair[2] / 255, COLORS.chair[3] / 255)
+                panel:drawRect(rx + 3, ry + 3, tp - 6, tp - 6, 0.92, COLORS.chair[1] / 255, COLORS.chair[2] / 255, COLORS.chair[3] / 255)
             elseif t.prop == "container" then
-                self:drawRect(rx + 2, ry + 2, tp - 4, tp - 4, 0.92, COLORS.container[1] / 255, COLORS.container[2] / 255, COLORS.container[3] / 255)
+                panel:drawRect(rx + 2, ry + 2, tp - 4, tp - 4, 0.92, COLORS.container[1] / 255, COLORS.container[2] / 255, COLORS.container[3] / 255)
             elseif t.prop == "obstacle" then
-                self:drawRect(rx + 3, ry + 3, tp - 6, tp - 6, 0.90, COLORS.obstacle[1] / 255, COLORS.obstacle[2] / 255, COLORS.obstacle[3] / 255)
+                panel:drawRect(rx + 3, ry + 3, tp - 6, tp - 6, 0.90, COLORS.obstacle[1] / 255, COLORS.obstacle[2] / 255, COLORS.obstacle[3] / 255)
             end
             if t.hasCorpse then
-                self:drawRect(rx + 3, ry + 3, 4, 4, 0.90, COLORS.corpse[1] / 255, COLORS.corpse[2] / 255, COLORS.corpse[3] / 255)
+                panel:drawRect(rx + 3, ry + 3, 4, 4, 0.90, COLORS.corpse[1] / 255, COLORS.corpse[2] / 255, COLORS.corpse[3] / 255)
             end
             local colN, thickN = edgeColorFor(t.edgeN)
             if colN and thickN > 0 then
-                self:drawRect(rx, ry, tp, thickN, 1.0, colN[1] / 255, colN[2] / 255, colN[3] / 255)
+                panel:drawRect(rx, ry, tp, thickN, 1.0, colN[1] / 255, colN[2] / 255, colN[3] / 255)
             end
             local colW, thickW = edgeColorFor(t.edgeW)
             if colW and thickW > 0 then
-                self:drawRect(rx, ry, thickW, tp, 1.0, colW[1] / 255, colW[2] / 255, colW[3] / 255)
+                panel:drawRect(rx, ry, thickW, tp, 1.0, colW[1] / 255, colW[2] / 255, colW[3] / 255)
             end
         end
     end
@@ -845,12 +845,25 @@ function MapPreviewWindow:prerender()
             col = COLORS.zombieAggro
         end
         local half = math.floor(sz / 2)
-        self:drawRect(ex - half - 1, ey - half - 1, sz + 2, sz + 2, 0.9, 0.05, 0.05, 0.08)
-        self:drawRect(ex - half, ey - half, sz, sz, 1.0, col[1] / 255, col[2] / 255, col[3] / 255)
+        panel:drawRect(ex - half - 1, ey - half - 1, sz + 2, sz + 2, 0.9, 0.05, 0.05, 0.08)
+        panel:drawRect(ex - half, ey - half, sz, sz, 1.0, col[1] / 255, col[2] / 255, col[3] / 255)
+        if ent.angle and (ent.kind == "npc_target" or ent.kind == "npc_ally" or ent.kind == "player") then
+            local fx = math.floor(ex + math.cos(ent.angle) * (half + 4) + 0.5)
+            local fy = math.floor(ey + math.sin(ent.angle) * (half + 4) + 0.5)
+            panel:drawRect(fx - 1, fy - 1, 3, 3, 0.98, 0.96, 0.98, 1.0)
+        end
     end
 
-    self:drawRectBorder(ox - 1, oy - 1, side + 2, side + 2, 0.65, 0.45, 0.55, 0.68)
-    self:drawText("N ^", ox + 6, oy + 4, 0.96, 0.98, 1.0, 0.92, UIFont.Small)
+    panel:drawRectBorder(ox - 1, oy - 1, side + 2, side + 2, 0.65, 0.45, 0.55, 0.68)
+    panel:drawText("N ^", ox + 6, oy + 4, 0.96, 0.98, 1.0, 0.92, UIFont.Small)
+end
+
+function MapPreviewWindow:prerender()
+    ISCollapsableWindow.prerender(self)
+    local sc = self.scene
+    if not sc then return end
+    local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
+    LivingNpcMapPrint.renderSceneInPanel(self, sc, 12, tbh + 8, PREVIEW_TILE_PX)
 end
 
 function MapPreviewWindow:close()
@@ -902,7 +915,7 @@ function LivingWorldNPC.printNpcTopDownMap(survivorId, opts)
         LivingNpcMapPrint.openPreviewWindow(scene, fileName)
     end
 
-    return {
+    local result = {
         ok = okBmp,
         error = bmpErr,
         file = fileName,
@@ -912,6 +925,10 @@ function LivingWorldNPC.printNpcTopDownMap(survivorId, opts)
         counts = scene.counts,
         scene = scene
     }
+    if survivorId then
+        LivingNpcMapPrint._lastScenes[survivorId] = result
+    end
+    return result
 end
 
 return LivingNpcMapPrint

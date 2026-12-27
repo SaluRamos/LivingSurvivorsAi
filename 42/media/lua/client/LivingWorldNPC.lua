@@ -159,8 +159,12 @@ function LivingWorldNPC.resetNpcState(survivorId)
             if type(ch.setTarget) == "function" then ch:setTarget(nil) end
             if type(ch.clearAggroList) == "function" then ch:clearAggroList() end
             if type(ch.setNoTeeth) == "function" then ch:setNoTeeth(true) end
-            if ZombieIdleState ~= nil then
+            if ActorLib and type(ActorLib.exitActionStateToIdle) == "function" then
+                ActorLib.exitActionStateToIdle(ch)
+            elseif ZombieIdleState ~= nil then
                 if type(ch.setDefaultState) == "function" then ch:setDefaultState(ZombieIdleState.instance()) end
+                local ac = type(ch.getActionContext) == "function" and ch:getActionContext() or nil
+                if ac and type(ac.setDefaultState) == "function" then ac:setDefaultState() end
                 if type(ch.changeState) == "function" then ch:changeState(ZombieIdleState.instance()) end
             end
         end)

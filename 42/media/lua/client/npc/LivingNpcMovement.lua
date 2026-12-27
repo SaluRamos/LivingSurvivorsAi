@@ -893,10 +893,8 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
     local floorZ = math.floor((tonumber(targetZ) or 0) + 0.5)
     local routeX, routeY, routeZ = targetX, targetY, floorZ
 
-    -- Preferencia por portas sobre janelas (e proibicao de pular janelas sem o jogador ter pulado)
-    local abortCoolingNow = md and tonumber(md.livingWindowAbortCooldownUntilMs) and (now < md.livingWindowAbortCooldownUntilMs)
-    local allowingWindowNow = (not abortCoolingNow) and md and tonumber(md.livingAllowWindowClimbUntilMs) and (now <= md.livingAllowWindowClimbUntilMs)
-    if md and not allowingWindowNow and cFloorZ == floorZ then
+    -- Preferencia por portas sobre janelas (e proibicao de pular janelas via PathFindBehavior2 sem acao autorizada)
+    if md and cFloorZ == floorZ then
         local detour = md.livingDoorDetour
         if detour then
             local pShifted = ActorLib.dist2D(targetX, targetY, detour.pX or targetX, detour.pY or targetY) > 12.0
@@ -936,7 +934,7 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
             if ActorLib.dist2D(cX, cY, detour.midX or routeX, detour.midY or routeY) <= 2.3 then
                 tryOpenSingleDoor(shell, detour.door, detour.entrySq, detour.exitSq, true)
             end
-        elseif headingWindow or abortCoolingNow or (md.livingUnauthorizedWindowMs and (now - md.livingUnauthorizedWindowMs) < 900) then
+        elseif headingWindow or (md.livingUnauthorizedWindowMs and (now - md.livingUnauthorizedWindowMs) < 600) then
             LivingWorldNPC.stopMove(shell)
             return false
         end
@@ -1237,32 +1235,18 @@ local function syncLowClimbCompletion(shell)
         if (not traversing) or winFinished or timedOut then
             md.livingActiveWindowClimb = nil
             md.livingAllowWindowClimbUntilMs = nil
-            md.livingWindowSteerUntilMs = timedOut and (now + 6000) or nil
+            md.livingWindowSteerUntilMs = timedOut and (now + 4500) or nil
             md.livingDoorDetour = nil
             markClimbCompleted(shell, activeWin.climbId, nil)
             if timedOut then
-                md.livingWindowAbortCooldownUntilMs = now + 6000
                 ActorLib.cancelMove(shell)
-                local cX, cY, cZ = shell:getX(), shell:getY(), shell:getZ()
+                local cZ = shell:getZ()
                 local fz = math.floor((cZ or 0) + 0.5)
                 if activeWin.fromX and activeWin.fromY then
                     ActorLib.setPositionImmediate(shell, activeWin.fromX, activeWin.fromY, fz)
                 end
             end
-            pcall(function()
-                if ZombieIdleState ~= nil and type(shell.changeState) == "function" then
-                    shell:changeState(ZombieIdleState.instance())
-                end
-                if shell.clearVariable then
-                    shell:clearVariable("ClimbWindowOutcome")
-                    shell:clearVariable("ClimbWindowStarted")
-                    shell:clearVariable("ClimbWindowEnd")
-                    shell:clearVariable("ClimbWindowFinished")
-                    shell:clearVariable("BlockWindow")
-                end
-                if shell.setIgnoreMovement then shell:setIgnoreMovement(false) end
-                if shell.setbClimbing then shell:setbClimbing(false) end
-            end)
+            ActorLib.exitActionStateToIdle(shell)
         end
     end
 
@@ -1283,8 +1267,10 @@ local function syncLowClimbCompletion(shell)
     end)
 end
 
-function LivingWorldNPC.startNpcTallWallClimb(shell, dir, fromSq, toSq, climbId, edgeKey)
-    if not shell or shell:isDead() or not dir or not fromSq or not toSq then return false end
+local function startScriptedTraversal(shell, dir, fromSq, toSq, opts)
+    if not shell or shell:isDead() or not dir or not fromSq or not toSq or type(opts) ~= "table" then
+        return false
+    end
     local md = type(shell.getModData) == "function" and shell:getModData() or nil
     if not md then return false end
     if type(md.livingWallClimb) == "table" then return true end
@@ -1296,15 +1282,13 @@ function LivingWorldNPC.startNpcTallWallClimb(shell, dir, fromSq, toSq, climbId,
 
     ActorLib.cancelMove(shell)
     ActorLib.clearPoseLock(shell)
+    ActorLib.exitActionStateToIdle(shell)
 
     pcall(function()
         if type(shell.setMoving) == "function" then shell:setMoving(false) end
         if type(shell.setRunning) == "function" then shell:setRunning(false) end
-        if ZombieIdleState ~= nil and type(shell.changeState) == "function" then
-            shell:changeState(ZombieIdleState.instance())
-        end
-        if type(shell.playSound) == "function" then
-            shell:playSound("ClimbOverFenceHighStart")
+        if opts.startSound and type(shell.playSound) == "function" then
+            shell:playSound(opts.startSound)
         end
     end)
 
@@ -1313,11 +1297,11 @@ function LivingWorldNPC.startNpcTallWallClimb(shell, dir, fromSq, toSq, climbId,
     safeSetVar(shell, "ALifeActor", true)
     safeSetVar(shell, "bMoving", false)
     safeSetVar(shell, "bPathfind", false)
-    safeSetVar(shell, "ALifeClimbWallStart", true)
-    safeSetVar(shell, "ALifeClimbWallVault", false)
+    safeSetVar(shell, opts.startVar, true)
+    safeSetVar(shell, opts.vaultVar, false)
 
     ActorLib.setPoseLock(shell, {
-        mode = "climb_wall",
+        mode = opts.poseMode,
         dir = dir,
         lockPosition = false,
         lockFacing = true,
@@ -1329,19 +1313,43 @@ function LivingWorldNPC.startNpcTallWallClimb(shell, dir, fromSq, toSq, climbId,
     })
 
     md.livingWallClimb = {
+        kind = opts.kind,
+        startVar = opts.startVar,
+        vaultVar = opts.vaultVar,
+        vaultSound = opts.vaultSound,
+        finishSound = opts.finishSound,
+        splitT = opts.splitT or 0.44,
+        midFrac = opts.midFrac or 0.38,
         startX = sx,
         startY = sy,
         endX = ex,
         endY = ey,
         z = ez,
         dir = dir,
-        climbId = climbId,
-        edgeKey = edgeKey,
+        climbId = opts.climbId,
+        edgeKey = opts.edgeKey,
         startMs = now,
-        durationMs = 900,
+        durationMs = opts.durationMs or 900,
         playedVaultSound = false,
     }
     return true
+end
+
+function LivingWorldNPC.startNpcTallWallClimb(shell, dir, fromSq, toSq, climbId, edgeKey)
+    return startScriptedTraversal(shell, dir, fromSq, toSq, {
+        kind = "wall",
+        poseMode = "climb_wall",
+        startVar = "ALifeClimbWallStart",
+        vaultVar = "ALifeClimbWallVault",
+        startSound = "ClimbOverFenceHighStart",
+        vaultSound = "ClimbOverFenceHighSuccess",
+        finishSound = "LandHeavy",
+        durationMs = 900,
+        splitT = 0.44,
+        midFrac = 0.38,
+        climbId = climbId,
+        edgeKey = edgeKey,
+    })
 end
 
 function LivingWorldNPC.updateNpcTallWallClimb(shell)
@@ -1353,8 +1361,13 @@ function LivingWorldNPC.updateNpcTallWallClimb(shell)
         return false
     end
 
+    local startVar = wc.startVar or "ALifeClimbWallStart"
+    local vaultVar = wc.vaultVar or "ALifeClimbWallVault"
+
     if shell:isDead() then
         md.livingWallClimb = nil
+        safeSetVar(shell, startVar, false)
+        safeSetVar(shell, vaultVar, false)
         ActorLib.clearPoseLock(shell)
         return false
     end
@@ -1362,43 +1375,47 @@ function LivingWorldNPC.updateNpcTallWallClimb(shell)
     local elapsed = math.max(0, getNowMs() - (wc.startMs or 0))
     local dur = math.max(350, tonumber(wc.durationMs) or 900)
     local t = math.min(1.0, elapsed / dur)
+    local splitT = tonumber(wc.splitT) or 0.44
+    local midFrac = tonumber(wc.midFrac) or 0.38
 
-    if t < 0.44 then
-        local subT = t / 0.44
-        local edgeX = wc.startX + (wc.endX - wc.startX) * (0.38 * subT)
-        local edgeY = wc.startY + (wc.endY - wc.startY) * (0.38 * subT)
+    if t < splitT then
+        local subT = t / splitT
+        local edgeX = wc.startX + (wc.endX - wc.startX) * (midFrac * subT)
+        local edgeY = wc.startY + (wc.endY - wc.startY) * (midFrac * subT)
         ActorLib.setPositionImmediate(shell, edgeX, edgeY, wc.z)
-        safeSetVar(shell, "ALifeClimbWallStart", true)
-        safeSetVar(shell, "ALifeClimbWallVault", false)
+        safeSetVar(shell, startVar, true)
+        safeSetVar(shell, vaultVar, false)
     elseif t < 1.0 then
         if not wc.playedVaultSound then
             wc.playedVaultSound = true
-            pcall(function()
-                if type(shell.playSound) == "function" then
-                    shell:playSound("ClimbOverFenceHighSuccess")
-                end
-            end)
+            if wc.vaultSound and type(shell.playSound) == "function" then
+                pcall(shell.playSound, shell, wc.vaultSound)
+            end
         end
-        local subT = (t - 0.44) / 0.56
-        local curX = wc.startX + (wc.endX - wc.startX) * (0.38 + 0.62 * subT)
-        local curY = wc.startY + (wc.endY - wc.startY) * (0.38 + 0.62 * subT)
+        local subT = (t - splitT) / math.max(0.05, 1.0 - splitT)
+        local curX = wc.startX + (wc.endX - wc.startX) * (midFrac + (1.0 - midFrac) * subT)
+        local curY = wc.startY + (wc.endY - wc.startY) * (midFrac + (1.0 - midFrac) * subT)
         ActorLib.setPositionImmediate(shell, curX, curY, wc.z)
-        safeSetVar(shell, "ALifeClimbWallStart", false)
-        safeSetVar(shell, "ALifeClimbWallVault", true)
+        safeSetVar(shell, startVar, false)
+        safeSetVar(shell, vaultVar, true)
     else
         md.livingWallClimb = nil
         md.lastTargetX = nil
         md.lastTargetY = nil
         md.lastTargetZ = nil
         md.stuckTicks = 0
+        md.livingDoorDetour = nil
+        md.livingWindowSteerUntilMs = nil
+        safeSetVar(shell, startVar, false)
+        safeSetVar(shell, vaultVar, false)
         ActorLib.clearPoseLock(shell, wc.endX, wc.endY, wc.z)
         markClimbCompleted(shell, wc.climbId, wc.edgeKey)
         pcall(function()
-            if type(shell.playSound) == "function" then shell:playSound("LandHeavy") end
-            if ZombieIdleState ~= nil and type(shell.changeState) == "function" then
-                shell:changeState(ZombieIdleState.instance())
+            if wc.finishSound and type(shell.playSound) == "function" then
+                shell:playSound(wc.finishSound)
             end
         end)
+        ActorLib.exitActionStateToIdle(shell)
         return false
     end
 
@@ -1450,14 +1467,14 @@ local function startNpcWindowClimb(shell, climb, fromSq, toSq)
     if not shell or shell:isDead() or not climb or not climb.isWindow or not fromSq or not toSq then return false end
     local md = shell.getModData and shell:getModData() or nil
     if not md then return false end
+    if type(md.livingWallClimb) == "table" then return true end
     local now = getNowMs()
     if now < (md.livingFenceCooldownUntilMs or 0) then return false end
-    if now < (md.livingWindowAbortCooldownUntilMs or 0) then return false end
-    if type(shell.climbThroughWindow) ~= "function" then return false end
 
     local win = ActorLib.getWindowBetween(fromSq, toSq)
     if not win then return false end
 
+    -- Se o jogador estiver no meio da travessia dessa janela, aguarda sem entrar em ClimbThroughWindowState
     local busy = false
     pcall(function()
         if type(win.getFirstCharacterClimbingThrough) == "function" then
@@ -1467,7 +1484,10 @@ local function startNpcWindowClimb(shell, climb, fromSq, toSq)
             end
         end
     end)
-    if busy then return true end
+    if busy then
+        ActorLib.cancelMove(shell)
+        return true
+    end
 
     local canClimb = false
     pcall(function()
@@ -1489,41 +1509,20 @@ local function startNpcWindowClimb(shell, climb, fromSq, toSq)
     end)
     if not canClimb then return false end
 
-    ActorLib.cancelMove(shell)
-    ActorLib.clearPoseLock(shell)
-    ActorLib.faceDirectionImmediate(shell, climb.dir)
-    pcall(function()
-        if shell.clearVariable then
-            shell:clearVariable("ClimbWindowStarted")
-            shell:clearVariable("ClimbWindowEnd")
-            shell:clearVariable("ClimbWindowFinished")
-            shell:clearVariable("BlockWindow")
-        end
-    end)
-    safeSetVar(shell, "ClimbWindowOutcome", "success")
-    safeSetVar(shell, "FenceLungeX", 0.0)
-    safeSetVar(shell, "FenceLungeY", 0.0)
-
-    md.livingAllowWindowClimbUntilMs = now + 4500
-    md.livingActiveWindowClimb = {
+    -- Usa travessia idle pose-locked (ALifeClimbWindowStart/End): nunca entra em ClimbThroughWindowState nem marca BlockWindow=true
+    return startScriptedTraversal(shell, climb.dir, fromSq, toSq, {
+        kind = "window",
+        poseMode = "climb_window",
+        startVar = "ALifeClimbWindowStart",
+        vaultVar = "ALifeClimbWindowEnd",
+        startSound = "ClimbThroughWindow",
+        vaultSound = nil,
+        finishSound = "LandLight",
+        durationMs = 1150,
+        splitT = 0.48,
+        midFrac = 0.42,
         climbId = climb.id,
-        fromX = fromSq:getX() + 0.5,
-        fromY = fromSq:getY() + 0.5,
-        endX = climb.destX,
-        endY = climb.destY,
-        dir = climb.dir,
-        startedMs = now,
-    }
-
-    pcall(function()
-        shell:climbThroughWindow(win)
-    end)
-    if LivingWorldNPC.isTraversingFenceOrWindow(shell) then
-        return true
-    end
-    md.livingActiveWindowClimb = nil
-    md.livingAllowWindowClimbUntilMs = nil
-    return false
+    })
 end
 
 local function canCrossBarrierAtSquare(shell, sq, dir, allowPlayerWallFlag)
@@ -1656,9 +1655,10 @@ local function tryHopFenceTowardPlayer(shell, pX, pY, pZ)
                     return false
                 end
             end
-            if npcSigned < 0.02 and npcSigned >= -0.98 and lateral <= 1.25 then
+            if npcSigned < 0.05 and npcSigned >= -1.20 and lateral <= 1.25 then
                 local dEntry = ActorLib.dist2D(cX, cY, climb.x, climb.y)
-                if dEntry <= 0.95 then
+                local onEntryTile = (sq:getX() == math.floor(climb.x) and sq:getY() == math.floor(climb.y))
+                if onEntryTile or dEntry <= 1.15 then
                     local cell = (type(getCell) == "function") and getCell() or nil
                     local entrySq = cell and cell:getGridSquare(math.floor(climb.x), math.floor(climb.y), cZ) or sq
                     local destSq = entrySq and entrySq.getAdjacentSquare and entrySq:getAdjacentSquare(climb.dir) or nil
@@ -1759,7 +1759,7 @@ function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, 
             local dNpcToClimb = ActorLib.dist2D(cX, cY, pendingClimb.x, pendingClimb.y)
             local dPlayerFromClimb = ActorLib.dist2D(pX, pY, pendingClimb.x, pendingClimb.y)
             local npcSigned = getClimbSignedProgress(cX, cY, pendingClimb)
-            if npcSigned < -0.05 and dNpcToClimb > 0.65 and dPlayerFromClimb <= 25.0 then
+            if npcSigned < 0.05 and dPlayerFromClimb <= 25.0 and (pendingClimb.isWindow == true or dNpcToClimb > 0.65) then
                 -- Janela ocupa 1 tile exato (nao aplica deslocamento lateral); cercas espalham por offsetIdx
                 local latStep = ((not pendingClimb.isWindow) and (offsetIdx or 1) > 1) and (((offsetIdx % 2 == 0) and 0.65 or -0.65)) or 0
                 local tx = pendingClimb.x + (-(pendingClimb.vy or 0) * latStep)

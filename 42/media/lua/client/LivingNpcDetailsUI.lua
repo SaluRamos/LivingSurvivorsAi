@@ -245,6 +245,50 @@ function DetailsWindow:refreshHealthTab()
     end
 end
 
+function DetailsWindow:layoutBottomButtons(targetW, targetH)
+    local pad = 16
+    local w = tonumber(targetW) or self:getWidth() or 560
+    local h = tonumber(targetH) or self:getHeight() or 612
+    local btnY = h - 36
+    local btnH = 24
+    local gap = 12
+    local btnW = math.floor((w - pad * 2 - gap * 4) / 5)
+
+    local infoButtons = {
+        self.saveRadiusBtn,
+        self.resetBtn,
+        self.killBtn,
+        self.zombifyBtn,
+    }
+    for idx, btn in ipairs(infoButtons) do
+        if btn then
+            btn:setX(pad + (idx - 1) * (btnW + gap))
+            btn:setY(btnY)
+            btn:setWidth(btnW)
+            btn:setHeight(btnH)
+        end
+    end
+
+    if self.closeBtn then
+        self.closeBtn:setX(w - pad - btnW)
+        self.closeBtn:setY(btnY)
+        self.closeBtn:setWidth(btnW)
+        self.closeBtn:setHeight(btnH)
+    end
+    if self.healBtn then
+        self.healBtn:setX(pad)
+        self.healBtn:setY(btnY)
+        self.healBtn:setWidth(120)
+        self.healBtn:setHeight(btnH)
+    end
+    if self.mapCaptureBtn then
+        self.mapCaptureBtn:setX(pad)
+        self.mapCaptureBtn:setY(btnY)
+        self.mapCaptureBtn:setWidth(120)
+        self.mapCaptureBtn:setHeight(btnH)
+    end
+end
+
 function DetailsWindow:applyWindowSizeForTab(tabName)
     local sw = (type(getCore) == "function" and getCore() and getCore():getScreenWidth()) or 1280
     local sh = (type(getCore) == "function" and getCore() and getCore():getScreenHeight()) or 720
@@ -288,28 +332,7 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
         self.skList:setWidth(targetW - pad * 2)
         self.skList:setHeight(targetH - contentTop - 44)
     end
-    if self.closeBtn then
-        self.closeBtn:setX(targetW - pad - 78)
-        self.closeBtn:setY(targetH - 36)
-    end
-    if self.saveRadiusBtn then
-        self.saveRadiusBtn:setY(targetH - 36)
-    end
-    if self.resetBtn then
-        self.resetBtn:setY(targetH - 36)
-    end
-    if self.mapCaptureBtn then
-        self.mapCaptureBtn:setY(targetH - 36)
-    end
-    if self.healBtn then
-        self.healBtn:setY(targetH - 36)
-    end
-    if self.killBtn then
-        self.killBtn:setY(targetH - 36)
-    end
-    if self.zombifyBtn then
-        self.zombifyBtn:setY(targetH - 36)
-    end
+    self:layoutBottomButtons(targetW, targetH)
 end
 
 function DetailsWindow:rebuildSkillList()
@@ -794,7 +817,7 @@ function DetailsWindow:createChildren()
     micHint:initialise()
     addInfo(micHint)
 
-    self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 92, 24, "Salvar", self, function()
+    self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 96, 24, "Salvar", self, function()
         self:onSaveAll()
     end)
     self.saveRadiusBtn:initialise()
@@ -803,7 +826,7 @@ function DetailsWindow:createChildren()
     self.saveRadiusBtn.borderColor = { r = 0.38, g = 0.74, b = 0.98, a = 1.0 }
     addInfo(self.saveRadiusBtn)
 
-    self.resetBtn = ISButton:new(pad + 100, self.height - 36, 92, 24, "Resetar", self, function()
+    self.resetBtn = ISButton:new(pad + 108, self.height - 36, 96, 24, "Resetar", self, function()
         LivingWorldNPC.resetNpcState(self.npcId)
         self:refreshStatusLabels()
     end)
@@ -813,7 +836,7 @@ function DetailsWindow:createChildren()
     self.resetBtn.borderColor = { r = 0.94, g = 0.70, b = 0.28, a = 1.0 }
     addInfo(self.resetBtn)
 
-    self.killBtn = ISButton:new(pad + 200, self.height - 36, 100, 24, "Matar NPC", self, function()
+    self.killBtn = ISButton:new(pad + 216, self.height - 36, 96, 24, "Matar NPC", self, function()
         LivingWorldNPC.killNpc(self.npcId)
     end)
     self.killBtn:initialise()
@@ -822,7 +845,7 @@ function DetailsWindow:createChildren()
     self.killBtn.borderColor = { r = 0.85, g = 0.30, b = 0.30, a = 1.0 }
     addInfo(self.killBtn)
 
-    self.zombifyBtn = ISButton:new(pad + 308, self.height - 36, 104, 24, "Zumbificar", self, function()
+    self.zombifyBtn = ISButton:new(pad + 324, self.height - 36, 96, 24, "Zumbificar", self, function()
         LivingWorldNPC.zombifyNpc(self.npcId)
     end)
     self.zombifyBtn:initialise()
@@ -956,12 +979,14 @@ function DetailsWindow:createChildren()
     self.woundListBox = woundBox
     addHealth(woundBox)
 
-    self.healBtn = ISButton:new(pad, self.height - 36, 110, 24, "Curar Tudo", self, function()
+    self.healBtn = ISButton:new(pad, self.height - 36, 120, 24, "Curar Tudo", self, function()
         LivingWorldNPC.healNpc(self.npcId)
         self:refreshStatusLabels()
     end)
     self.healBtn:initialise()
     self.healBtn:instantiate()
+    self.healBtn.backgroundColor = { r = 0.14, g = 0.44, b = 0.24, a = 0.96 }
+    self.healBtn.borderColor = { r = 0.42, g = 0.88, b = 0.54, a = 1.0 }
     addHealth(self.healBtn)
 
     -- ===== ABA TEMPERATURA =====
@@ -1023,7 +1048,7 @@ function DetailsWindow:createChildren()
     mapLegend:initialise()
     addMapCtrl(mapLegend)
 
-    self.mapCaptureBtn = ISButton:new(pad, self.height - 36, 136, 24, "Tirar Print", self, function()
+    self.mapCaptureBtn = ISButton:new(pad, self.height - 36, 120, 24, "Tirar Print", self, function()
         self:refreshMapTab(true)
     end)
     self.mapCaptureBtn:initialise()
@@ -1033,13 +1058,16 @@ function DetailsWindow:createChildren()
     addMapCtrl(self.mapCaptureBtn)
 
     -- Botao fechar comum
-    self.closeBtn = ISButton:new(self.width - pad - 78, self.height - 36, 78, 24, "Fechar", self, function()
+    self.closeBtn = ISButton:new(self.width - pad - 96, self.height - 36, 96, 24, "Fechar", self, function()
         self:close()
     end)
     self.closeBtn:initialise()
     self.closeBtn:instantiate()
+    self.closeBtn.backgroundColor = { r = 0.18, g = 0.20, b = 0.25, a = 0.96 }
+    self.closeBtn.borderColor = { r = 0.52, g = 0.56, b = 0.64, a = 1.0 }
     self:addChild(self.closeBtn)
 
+    self:layoutBottomButtons(self.width, self.height)
     self:refreshStatusLabels()
     self:switchTab("info")
 end

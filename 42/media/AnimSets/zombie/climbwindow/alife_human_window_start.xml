@@ -24,5 +24,4 @@
 		<m_Time>End</m_Time>
 		<m_ParameterValue>ClimbWindowStarted=true</m_ParameterValue>
 	</m_Events>
-	<m_Events><m_EventName>SetVariable</m_EventName><m_TimePc>0.5</m_TimePc><m_ParameterValue>BlockWindow=true</m_ParameterValue></m_Events>
 </animNode>

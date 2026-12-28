@@ -169,8 +169,6 @@ function LivingWorldNPC.resetNpcState(survivorId)
                 ActorLib.exitActionStateToIdle(ch)
             elseif ZombieIdleState ~= nil then
                 if type(ch.setDefaultState) == "function" then ch:setDefaultState(ZombieIdleState.instance()) end
-                local ac = type(ch.getActionContext) == "function" and ch:getActionContext() or nil
-                if ac and type(ac.setDefaultState) == "function" then ac:setDefaultState() end
                 if type(ch.changeState) == "function" then ch:changeState(ZombieIdleState.instance()) end
             end
         end)

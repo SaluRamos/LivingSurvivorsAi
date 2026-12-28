@@ -215,10 +215,6 @@ function ActorLib.exitActionStateToIdle(char)
         if ZombieIdleState ~= nil and char.setDefaultState then
             char:setDefaultState(ZombieIdleState.instance())
         end
-        local ac = char.getActionContext and char:getActionContext() or nil
-        if ac and type(ac.setDefaultState) == "function" then
-            ac:setDefaultState()
-        end
         if ZombieIdleState ~= nil and char.changeState then
             char:changeState(ZombieIdleState.instance())
         end
@@ -1059,6 +1055,52 @@ function ActorLib.getWindowBetween(sq1, sq2)
             local w = sq2:getWindowThumpableTo(sq1)
             if w then winObj = w; hasWin = true; return end
         end
+        if sq1.getWindowFrameTo then
+            local wf = sq1:getWindowFrameTo(sq2)
+            if wf then winObj = wf; hasWin = true; return end
+        end
+        if sq2.getWindowFrameTo then
+            local wf = sq2:getWindowFrameTo(sq1)
+            if wf then winObj = wf; hasWin = true; return end
+        end
+
+        -- Paredes queimadas ou molduras vazias sem objeto IsoWindow: IsoWindowFrame / IsoObject com WindowN/WindowW
+        local dx = (sq2:getX() or 0) - (sq1:getX() or 0)
+        local dy = (sq2:getY() or 0) - (sq1:getY() or 0)
+        if (math.abs(dx) + math.abs(dy)) == 1 then
+            local isNS = (dx == 0)
+            local edgeSq = isNS and ((dy > 0) and sq2 or sq1) or ((dx > 0) and sq2 or sq1)
+            local objs = edgeSq and edgeSq.getObjects and edgeSq:getObjects() or nil
+            if objs and objs.size then
+                for i = 0, objs:size() - 1 do
+                    local obj = objs:get(i)
+                    if obj and not (type(instanceof) == "function" and instanceof(obj, "IsoDoor"))
+                        and not (obj.isDoor and obj:isDoor()) then
+                        local matched = false
+                        if edgeSq.isWindowOrWindowFrame then
+                            local okW, resW = pcall(edgeSq.isWindowOrWindowFrame, edgeSq, obj, isNS)
+                            if okW and resW == true then matched = true end
+                        end
+                        if not matched and IsoFlagType then
+                            local props = obj.getProperties and obj:getProperties() or nil
+                            if props and props.has then
+                                if isNS then
+                                    matched = props:has(IsoFlagType.WindowN) or props:has(IsoFlagType.windowN)
+                                else
+                                    matched = props:has(IsoFlagType.WindowW) or props:has(IsoFlagType.windowW)
+                                end
+                            end
+                        end
+                        if matched then
+                            winObj = obj
+                            hasWin = true
+                            return
+                        end
+                    end
+                end
+            end
+        end
+
         if (sq1.isWindowTo and sq1:isWindowTo(sq2)) or (sq2.isWindowTo and sq2:isWindowTo(sq1)) then
             hasWin = true
         end

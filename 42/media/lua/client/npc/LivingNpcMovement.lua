@@ -934,7 +934,8 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
             if ActorLib.dist2D(cX, cY, detour.midX or routeX, detour.midY or routeY) <= 2.3 then
                 tryOpenSingleDoor(shell, detour.door, detour.entrySq, detour.exitSq, true)
             end
-        elseif headingWindow or (md.livingUnauthorizedWindowMs and (now - md.livingUnauthorizedWindowMs) < 600) then
+        elseif not (md.livingAllowWindowClimbUntilMs and now < md.livingAllowWindowClimbUntilMs)
+            and (headingWindow or (md.livingUnauthorizedWindowMs and (now - md.livingUnauthorizedWindowMs) < 600)) then
             LivingWorldNPC.stopMove(shell)
             return false
         end
@@ -1160,6 +1161,18 @@ function LivingWorldNPC.recordPlayerClimbOnUpdate(player)
 
     if isAnyClimb and not LivingWorldNPC._playerWasClimbing then
         local pDir = (type(player.getDir) == "function") and player:getDir() or nil
+        -- Garante direcao cardeal caso o player tenha começado o pulo em diagonal
+        if pDir and IsoDirections then
+            local dName = ActorLib.dirToName(pDir)
+            if dName == "NE" or dName == "SE" or dName == "NW" or dName == "SW" then
+                local fv = player.getForwardDirection and player:getForwardDirection() or nil
+                if fv and fv.getX and fv.getY then
+                    pDir = ActorLib.deltaToCardinalDir(fv:getX(), fv:getY())
+                else
+                    pDir = (dName == "NE" or dName == "NW") and IsoDirections.N or IsoDirections.S
+                end
+            end
+        end
         local sq = (type(player.getCurrentSquare) == "function" and player:getCurrentSquare())
             or (type(player.getSquare) == "function" and player:getSquare())
         if pDir and sq then
@@ -1168,8 +1181,9 @@ function LivingWorldNPC.recordPlayerClimbOnUpdate(player)
             -- Caso o frame tenha capturado apos cruzar a borda, corrige entrySq usando o quadrado anterior
             local validHere = false
             if destSq then
-                if isWindow then
+                if isWindow or ActorLib.hasWindowBetween(entrySq, destSq) then
                     validHere = ActorLib.hasWindowBetween(entrySq, destSq)
+                    if validHere then isWindow = true; isWall = false end
                 elseif isWall then
                     validHere = isTallWallHoppableTo(entrySq, pDir, destSq, true)
                 else
@@ -1181,8 +1195,9 @@ function LivingWorldNPC.recordPlayerClimbOnUpdate(player)
                 local prevSq = (backDir and type(sq.getAdjacentSquare) == "function") and sq:getAdjacentSquare(backDir) or nil
                 if prevSq then
                     local validPrev = false
-                    if isWindow then
+                    if isWindow or ActorLib.hasWindowBetween(prevSq, sq) then
                         validPrev = ActorLib.hasWindowBetween(prevSq, sq)
+                        if validPrev then isWindow = true; isWall = false end
                     elseif isWall then
                         validPrev = isTallWallHoppableTo(prevSq, pDir, sq, true)
                     else
@@ -1191,6 +1206,18 @@ function LivingWorldNPC.recordPlayerClimbOnUpdate(player)
                     if validPrev then
                         entrySq = prevSq
                         destSq = sq
+                    end
+                end
+            end
+            -- Ultima tentativa em paredes/molduras de janela queimadas caso direcao estivesse levemente rotacionada
+            if isWindow and (not destSq or not ActorLib.hasWindowBetween(entrySq, destSq)) and IsoDirections then
+                for _, candDir in ipairs({ IsoDirections.N, IsoDirections.S, IsoDirections.W, IsoDirections.E }) do
+                    local adj = sq.getAdjacentSquare and sq:getAdjacentSquare(candDir) or nil
+                    if adj and ActorLib.hasWindowBetween(sq, adj) then
+                        pDir = candDir
+                        entrySq = sq
+                        destSq = adj
+                        break
                     end
                 end
             end
@@ -1471,27 +1498,30 @@ local function startNpcWindowClimb(shell, climb, fromSq, toSq)
     local now = getNowMs()
     if now < (md.livingFenceCooldownUntilMs or 0) then return false end
 
-    local win = ActorLib.getWindowBetween(fromSq, toSq)
-    if not win then return false end
+    local win, hasWin = ActorLib.getWindowBetween(fromSq, toSq)
+    if not hasWin then return false end
 
     -- Se o jogador estiver no meio da travessia dessa janela, aguarda sem entrar em ClimbThroughWindowState
-    local busy = false
-    pcall(function()
-        if type(win.getFirstCharacterClimbingThrough) == "function" then
-            local other = win:getFirstCharacterClimbingThrough()
-            if other and other ~= shell then
-                busy = true
+    if win then
+        local busy = false
+        pcall(function()
+            if type(win.getFirstCharacterClimbingThrough) == "function" then
+                local other = win:getFirstCharacterClimbingThrough()
+                if other and other ~= shell then
+                    busy = true
+                end
             end
+        end)
+        if busy then
+            ActorLib.cancelMove(shell)
+            return true
         end
-    end)
-    if busy then
-        ActorLib.cancelMove(shell)
-        return true
     end
 
+    local isNS = ((fromSq:getX() or 0) == (toSq:getX() or 0))
     local canClimb = false
     pcall(function()
-        if type(instanceof) == "function" and instanceof(win, "IsoWindow") then
+        if win and type(instanceof) == "function" and instanceof(win, "IsoWindow") then
             if type(win.isBarricaded) == "function" and win:isBarricaded() == true then return end
             if type(win.isPermaLocked) == "function" and win:isPermaLocked() == true then return end
             if type(win.IsOpen) == "function" and not win:IsOpen() then
@@ -1503,8 +1533,29 @@ local function startNpcWindowClimb(shell, climb, fromSq, toSq)
             if type(win.canClimbThrough) == "function" and win:canClimbThrough(shell) == true then
                 canClimb = true
             end
-        elseif type(win.canClimbThrough) == "function" and win:canClimbThrough(shell) == true then
-            canClimb = true
+        elseif win and type(win.canClimbThrough) == "function" then
+            if type(win.isBarricaded) == "function" and win:isBarricaded() == true then return end
+            if win:canClimbThrough(shell) == true then
+                canClimb = true
+            end
+        else
+            -- Parede queimada com formato de janela ou moldura IsoObject (sem classe IsoWindow)
+            local blocked = (type(fromSq.isWindowBlockedTo) == "function" and fromSq:isWindowBlockedTo(toSq) == true)
+                or (type(toSq.isWindowBlockedTo) == "function" and toSq:isWindowBlockedTo(fromSq) == true)
+            if blocked then return end
+            if win and IsoWindowFrame and type(IsoWindowFrame.canClimbThrough) == "function" then
+                if IsoWindowFrame.canClimbThrough(win, shell) == true then
+                    canClimb = true
+                    return
+                end
+            end
+            if IsoWindow and type(IsoWindow.canClimbThroughHelper) == "function" then
+                if IsoWindow.canClimbThroughHelper(shell, fromSq, toSq, isNS) == true then
+                    canClimb = true
+                end
+            elseif not (toSq.isSolid and toSq:isSolid()) then
+                canClimb = true
+            end
         end
     end)
     if not canClimb then return false end
@@ -1760,6 +1811,9 @@ function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, 
             local dPlayerFromClimb = ActorLib.dist2D(pX, pY, pendingClimb.x, pendingClimb.y)
             local npcSigned = getClimbSignedProgress(cX, cY, pendingClimb)
             if npcSigned < 0.05 and dPlayerFromClimb <= 25.0 and (pendingClimb.isWindow == true or dNpcToClimb > 0.65) then
+                if pendingClimb.isWindow == true and md then
+                    md.livingAllowWindowClimbUntilMs = getNowMs() + 900
+                end
                 -- Janela ocupa 1 tile exato (nao aplica deslocamento lateral); cercas espalham por offsetIdx
                 local latStep = ((not pendingClimb.isWindow) and (offsetIdx or 1) > 1) and (((offsetIdx % 2 == 0) and 0.65 or -0.65)) or 0
                 local tx = pendingClimb.x + (-(pendingClimb.vy or 0) * latStep)

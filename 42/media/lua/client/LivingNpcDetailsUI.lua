@@ -35,6 +35,104 @@ local SKILL_GROUPS = {
     { header = "Sobrevivencia", skills = { "Armadilhas", "Coleta", "Pesca", "Primeiros Socorros", "Rastreamento" } }
 }
 
+local function trimTextToWidth(text, font, maxW)
+    local s = tostring(text or "")
+    local tm = getTextManager and getTextManager() or nil
+    if not tm or type(tm.MeasureStringX) ~= "function" or not maxW or maxW <= 20 then
+        return s
+    end
+    if tm:MeasureStringX(font or UIFont.Small, s) <= maxW then
+        return s
+    end
+    while string.len(s) > 4 and tm:MeasureStringX(font or UIFont.Small, s .. "...") > maxW do
+        s = string.sub(s, 1, string.len(s) - 1)
+    end
+    return s .. "..."
+end
+
+local MapCanvasPanel = ISPanel:derive("LivingNpcMapCanvas")
+
+function MapCanvasPanel:new(x, y, width, height)
+    local o = ISPanel.new(self, x, y, width, height)
+    o.scene = nil
+    o.mapMode = "combined"
+    o.panX = 0
+    o.panY = 0
+    o.dragging = false
+    o.dragLastX = 0
+    o.dragLastY = 0
+    o.backgroundColor = { r = 0.04, g = 0.05, b = 0.07, a = 0.98 }
+    o.borderColor = { r = 0.38, g = 0.44, b = 0.54, a = 0.80 }
+    return o
+end
+
+function MapCanvasPanel:clampPan()
+    if not self.scene then
+        self.panX, self.panY = 0, 0
+        return
+    end
+    local resPx = self.scene.resPx or self.width
+    local maxPanX = math.max(0, resPx - self.width)
+    local maxPanY = math.max(0, resPx - self.height)
+    self.panX = math.max(0, math.min(maxPanX, self.panX or 0))
+    self.panY = math.max(0, math.min(maxPanY, self.panY or 0))
+end
+
+function MapCanvasPanel:resetPan()
+    if not self.scene then
+        self.panX, self.panY = 0, 0
+        return
+    end
+    local resPx = self.scene.resPx or self.width
+    self.panX = math.max(0, math.floor((resPx - self.width) * 0.5))
+    self.panY = math.max(0, math.floor((resPx - self.height) * 0.5))
+    self:clampPan()
+end
+
+function MapCanvasPanel:onMouseDown(x, y)
+    self.dragging = true
+    self.dragLastX = x
+    self.dragLastY = y
+    return true
+end
+
+function MapCanvasPanel:onMouseMove(dx, dy)
+    if not self.dragging or not self.scene then return end
+    local resPx = self.scene.resPx or self.width
+    if resPx <= self.width and resPx <= self.height then return end
+    local mx, my = self:getMouseX(), self:getMouseY()
+    self.panX = (self.panX or 0) - (mx - (self.dragLastX or mx))
+    self.panY = (self.panY or 0) - (my - (self.dragLastY or my))
+    self.dragLastX = mx
+    self.dragLastY = my
+    self:clampPan()
+end
+
+function MapCanvasPanel:onMouseUp(x, y)
+    self.dragging = false
+    return true
+end
+
+function MapCanvasPanel:onMouseUpOutside(x, y)
+    self.dragging = false
+end
+
+function MapCanvasPanel:render()
+    ISPanel.render(self)
+    self:setStencilRect(0, 0, self.width, self.height)
+    if self.scene and LivingNpcMapPrint and type(LivingNpcMapPrint.renderSceneInPanel) == "function" then
+        self:clampPan()
+        local resPx = self.scene.resPx or self.width
+        local ox = (resPx <= self.width) and math.floor((self.width - resPx) * 0.5) or (-self.panX)
+        local oy = (resPx <= self.height) and math.floor((self.height - resPx) * 0.5) or (-self.panY)
+        LivingNpcMapPrint.renderSceneInPanel(self, self.scene, ox, oy, self.mapMode)
+    else
+        self:drawTextCentre("Sem print capturada. Clique em 'Tirar Print' abaixo.", math.floor(self.width / 2), math.floor(self.height / 2) - 8, 0.72, 0.78, 0.86, 0.95, UIFont.Small)
+    end
+    self:clearStencilRect()
+    self:drawRectBorder(0, 0, self.width, self.height, 0.75, 0.38, 0.44, 0.54)
+end
+
 local DetailsWindow = ISCollapsableWindow:derive("LivingNpcDetailsWindow")
 
 -- Slider horizontal simples (0.00 .. 1.00) compativel com qualquer versao do PZ B42
@@ -300,7 +398,7 @@ end
 
 function DetailsWindow:layoutBottomButtons(targetW, targetH)
     local pad = 16
-    local w = tonumber(targetW) or self:getWidth() or 560
+    local w = tonumber(targetW) or self:getWidth() or 580
     local h = tonumber(targetH) or self:getHeight() or 612
     local btnY = h - 36
     local btnH = 24
@@ -342,11 +440,119 @@ function DetailsWindow:layoutBottomButtons(targetW, targetH)
     end
 end
 
+function DetailsWindow:getConfiguredMapOptions()
+    local defRes = (LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RESOLUTION) or 560
+    local minRes = (LivingNpcMapPrint and LivingNpcMapPrint.MIN_RESOLUTION) or 256
+    local maxRes = (LivingNpcMapPrint and LivingNpcMapPrint.MAX_RESOLUTION) or 1920
+    local defRad = (LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RADIUS) or 14
+    local minRad = (LivingNpcMapPrint and LivingNpcMapPrint.MIN_RADIUS) or 4
+    local maxRad = (LivingNpcMapPrint and LivingNpcMapPrint.MAX_RADIUS) or 40
+
+    local resVal = self.mapResEntry and tonumber(self.mapResEntry:getText()) or defRes
+    if not resVal then resVal = defRes end
+    resVal = math.max(minRes, math.min(maxRes, math.floor(resVal + 0.5)))
+
+    local radVal = self.mapRadiusEntry and tonumber(self.mapRadiusEntry:getText()) or defRad
+    if not radVal then radVal = defRad end
+    radVal = math.max(minRad, math.min(maxRad, math.floor(radVal + 0.5)))
+
+    return resVal, radVal
+end
+
+function DetailsWindow:layoutMapControls(targetW, targetH, viewSide)
+    local pad = 16
+    local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
+    local contentTop = tbh + 2 + 24 + 8
+    local innerW = targetW - pad * 2
+
+    local modes = (LivingNpcMapPrint and LivingNpcMapPrint.MAP_MODES) or {}
+    if self.mapModeButtons and #modes > 0 then
+        local mGap = 6
+        local mBtnW = math.floor((innerW - mGap * (#modes - 1)) / #modes)
+        for idx, m in ipairs(modes) do
+            local btn = self.mapModeButtons[m.id]
+            if btn then
+                btn:setX(pad + (idx - 1) * (mBtnW + mGap))
+                btn:setY(contentTop)
+                btn:setWidth((idx == #modes) and (innerW - (mBtnW + mGap) * (#modes - 1)) or mBtnW)
+                btn:setHeight(22)
+                if self.mapMode == m.id then
+                    btn.backgroundColor = { r = 0.14, g = 0.38, b = 0.62, a = 0.98 }
+                    btn.borderColor = { r = 0.48, g = 0.82, b = 1.0, a = 1.0 }
+                else
+                    btn.backgroundColor = { r = 0.08, g = 0.09, b = 0.12, a = 0.96 }
+                    btn.borderColor = { r = 0.30, g = 0.34, b = 0.42, a = 0.95 }
+                end
+            end
+        end
+    end
+
+    local cfgY = contentTop + 28
+    if self.mapResLbl then
+        self.mapResLbl:setX(pad)
+        self.mapResLbl:setY(cfgY + 3)
+    end
+    if self.mapResEntry then
+        self.mapResEntry:setX(pad + 96)
+        self.mapResEntry:setY(cfgY)
+    end
+    if self.mapRadiusLbl then
+        self.mapRadiusLbl:setX(pad + 168)
+        self.mapRadiusLbl:setY(cfgY + 3)
+    end
+    if self.mapRadiusEntry then
+        self.mapRadiusEntry:setX(pad + 260)
+        self.mapRadiusEntry:setY(cfgY)
+    end
+    if self.mapResetPanBtn then
+        self.mapResetPanBtn:setX(targetW - pad - 96)
+        self.mapResetPanBtn:setY(cfgY)
+    end
+
+    local canvasY = cfgY + 28
+    local side = tonumber(viewSide) or 460
+    local canvasX = math.floor((targetW - side) * 0.5)
+    if self.mapCanvas then
+        self.mapCanvas:setX(canvasX)
+        self.mapCanvas:setY(canvasY)
+        self.mapCanvas:setWidth(side)
+        self.mapCanvas:setHeight(side)
+        self.mapCanvas:clampPan()
+    end
+
+    local infoY = canvasY + side + 6
+    if self.mapMetaLbl then
+        self.mapMetaLbl:setX(pad)
+        self.mapMetaLbl:setY(infoY)
+    end
+    if self.mapFileLbl then
+        self.mapFileLbl:setX(pad)
+        self.mapFileLbl:setY(infoY + 17)
+    end
+    if self.mapLegendLbl then
+        self.mapLegendLbl:setX(pad)
+        self.mapLegendLbl:setY(infoY + 34)
+    end
+end
+
 function DetailsWindow:applyWindowSizeForTab(tabName)
     local sw = (type(getCore) == "function" and getCore() and getCore():getScreenWidth()) or 1280
     local sh = (type(getCore) == "function" and getCore() and getCore():getScreenHeight()) or 720
-    local targetW = 560
-    local targetH = (tabName == "skills") and math.min(680, math.max(460, sh - 80)) or 612
+    local targetW = 580
+    local targetH = 612
+    local viewSide = 460
+
+    if tabName == "skills" then
+        targetH = math.min(680, math.max(460, sh - 80))
+    elseif tabName == "map" then
+        local resPx = self:getConfiguredMapOptions()
+        local maxViewW = math.max(380, sw - 72)
+        local maxViewH = math.max(320, sh - 246)
+        viewSide = math.max(360, math.min(resPx, maxViewW, maxViewH))
+        targetW = math.max(580, viewSide + 32)
+        targetH = math.min(sh - 28, viewSide + 206)
+    end
+
     self:setWidth(targetW)
     self:setHeight(targetH)
     if self:getX() + targetW > sw then
@@ -384,6 +590,9 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
     if self.skList then
         self.skList:setWidth(targetW - pad * 2)
         self.skList:setHeight(targetH - contentTop - 44)
+    end
+    if tabName == "map" then
+        self:layoutMapControls(targetW, targetH, viewSide)
     end
     self:layoutBottomButtons(targetW, targetH)
 end
@@ -451,45 +660,104 @@ function DetailsWindow:switchTab(tabName)
     end
 end
 
+function DetailsWindow:setMapMode(modeId)
+    self.mapMode = modeId or "combined"
+    if self.mapCanvas then
+        self.mapCanvas.mapMode = self.mapMode
+    end
+    if self.activeTab == "map" then
+        self:applyWindowSizeForTab("map")
+    end
+    self:refreshMapTab(false)
+end
+
 function DetailsWindow:refreshMapTab(captureNew)
+    local resPx, radius = self:getConfiguredMapOptions()
+    if self.mapResEntry then self.mapResEntry:setText(tostring(resPx)) end
+    if self.mapRadiusEntry then self.mapRadiusEntry:setText(tostring(radius)) end
+
+    if self.activeTab == "map" then
+        self:applyWindowSizeForTab("map")
+    end
+
     local cap = self.mapCapture
     if captureNew then
-        cap = LivingWorldNPC.printNpcTopDownMap(self.npcId, { showPreview = false })
+        cap = LivingWorldNPC.printNpcTopDownMap(self.npcId, {
+            showPreview = false,
+            resolution = resPx,
+            radius = radius,
+        })
         self.mapCapture = cap
+        if self.mapCanvas then
+            self.mapCanvas.scene = cap and cap.scene or nil
+            self.mapCanvas.mapMode = self.mapMode or "combined"
+            self.mapCanvas:resetPan()
+        end
     elseif not cap and LivingNpcMapPrint and type(LivingNpcMapPrint.getLastCapture) == "function" then
         cap = LivingNpcMapPrint.getLastCapture(self.npcId)
         self.mapCapture = cap
+        if self.mapCanvas then
+            self.mapCanvas.scene = cap and cap.scene or nil
+            self.mapCanvas.mapMode = self.mapMode or "combined"
+            self.mapCanvas:resetPan()
+        end
+    elseif self.mapCanvas then
+        self.mapCanvas.scene = cap and cap.scene or nil
+        self.mapCanvas.mapMode = self.mapMode or "combined"
     end
+
+    local maxTextW = math.max(300, (self.width or 580) - 32)
+    local mode = self.mapMode or "combined"
+    local modeLabels = {
+        combined = "Combinado (Mundo + Zumbis + Itens)",
+        render   = "Renderizacao (Graficos reais do mundo, sem teto)",
+        zombies  = "Mapa de Zumbis (Ameacas, perseguicao e anel 3m)",
+        items    = "Mapa de Itens (Icones no chao e em containers)",
+    }
 
     if self.mapMetaLbl then
         if cap and cap.scene then
             local sc = cap.scene
             local c = sc.counts or {}
-            self.mapMetaLbl:setName(string.format(
-                "Pos (%d, %d, Z=%d) | Zumbis=%d | NPCs=%d | Portas=%d | Janelas=%d",
+            local metaStr = string.format(
+                "Pos (%d,%d,Z=%d) | Zumbis=%d (%d perseg.) | Itens=%d chao / %d cont. | Carros=%d",
                 math.floor(sc.npcX), math.floor(sc.npcY), sc.floorZ,
-                c.zombies or 0, c.npcs or 0, c.doors or 0, c.windows or 0
-            ))
+                c.zombies or 0, c.chasingZombies or 0,
+                c.worldItems or 0, c.containerItems or 0,
+                c.vehicles or 0
+            )
+            self.mapMetaLbl:setName(trimTextToWidth(metaStr, UIFont.Small, maxTextW))
             self.mapMetaLbl:setColor(0.88, 0.92, 0.98, 1.0)
         elseif cap and cap.error then
-            self.mapMetaLbl:setName("Falha na captura: " .. tostring(cap.error))
+            self.mapMetaLbl:setName(trimTextToWidth("Falha na captura: " .. tostring(cap.error), UIFont.Small, maxTextW))
             self.mapMetaLbl:setColor(0.98, 0.50, 0.45, 1.0)
         else
-            self.mapMetaLbl:setName("Clique em 'Tirar Print' para capturar o mapa ortografico (sem teto).")
+            self.mapMetaLbl:setName(trimTextToWidth("Clique em 'Tirar Print' para renderizar em memoria.", UIFont.Small, maxTextW))
             self.mapMetaLbl:setColor(0.76, 0.80, 0.88, 1.0)
         end
     end
+
     if self.mapFileLbl then
-        if cap and cap.ok and cap.file then
-            self.mapFileLbl:setName("BMP salvo em mod_storage: " .. tostring(cap.file))
-            self.mapFileLbl:setColor(0.56, 0.88, 0.98, 1.0)
-        elseif cap and cap.scene and cap.error then
-            self.mapFileLbl:setName("Aviso ao gravar BMP: " .. tostring(cap.error))
-            self.mapFileLbl:setColor(0.95, 0.72, 0.36, 1.0)
-        else
-            self.mapFileLbl:setName("Visao estrita do andar do NPC (telhados/tetos ignorados).")
-            self.mapFileLbl:setColor(0.62, 0.68, 0.76, 1.0)
-        end
+        local sc = cap and cap.scene or nil
+        local shownRes = (sc and sc.resPx) or resPx
+        local shownRad = (sc and sc.radius) or radius
+        local detailStr = string.format(
+            "%s | %dx%dpx | Raio: %d blocos (em memoria)",
+            modeLabels[mode] or mode, shownRes, shownRes, shownRad
+        )
+        self.mapFileLbl:setName(trimTextToWidth(detailStr, UIFont.Small, maxTextW))
+        self.mapFileLbl:setColor(0.56, 0.88, 0.98, 1.0)
+    end
+
+    if self.mapLegendLbl then
+        local legendByMode = {
+            combined = "Alvo=Ciano | Player=Amarelo | Aliado=Verde | Zumbi=Caveira | Itens no chao e carros em 3D",
+            render   = "Renderizacao limpa dos sprites isometricos do andar atual (telhados ignorados, + = centro NPC)",
+            zombies  = "Caveira Vermelha=Zumbi | Laranja+Linha=Perseguindo | Anel=3m combate | NPCs/Player destacados",
+            items    = "Borda Azul=Item no chao | Borda Dourada=Container/Corpo/Carro (+N = itens extras)",
+        }
+        self.mapLegendLbl:setName(trimTextToWidth(legendByMode[mode] or "", UIFont.Small, maxTextW))
+        self.mapLegendLbl:setColor(0.66, 0.70, 0.78, 1.0)
     end
 end
 
@@ -611,19 +879,6 @@ function DetailsWindow:prerender()
             if bodyTex and type(self.drawTextureScaledAspect) == "function" then
                 self:drawTextureScaledAspect(bodyTex, 14, topY - 4, 134, 290, 0.92, info.tint[1], info.tint[2], info.tint[3])
             end
-        end
-    elseif self.activeTab == "map" then
-        local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
-        local mapTilePx = 12
-        local mapSide = ((self.mapCapture and self.mapCapture.scene and self.mapCapture.scene.sizeTiles) or 37) * mapTilePx
-        local ox = math.floor((self.width - mapSide) / 2)
-        local oy = tbh + 38
-        if self.mapCapture and self.mapCapture.scene and LivingNpcMapPrint and type(LivingNpcMapPrint.renderSceneInPanel) == "function" then
-            LivingNpcMapPrint.renderSceneInPanel(self, self.mapCapture.scene, ox, oy, mapTilePx)
-        else
-            self:drawRect(ox, oy, mapSide, mapSide, 0.92, 0.05, 0.06, 0.08)
-            self:drawRectBorder(ox, oy, mapSide, mapSide, 0.65, 0.38, 0.44, 0.54)
-            self:drawTextCentre("Sem print capturada. Clique em 'Tirar Print' abaixo.", ox + math.floor(mapSide / 2), oy + math.floor(mapSide / 2) - 8, 0.72, 0.78, 0.86, 0.95, UIFont.Small)
         end
     end
 end
@@ -1104,23 +1359,86 @@ function DetailsWindow:createChildren()
     tNote:initialise()
     addTemp(tNote)
 
-    -- ===== ABA MAPA (visao ortografica top-down sem teto) =====
+    -- ===== ABA MAPA (multiplos mapas estilizados em memoria com graficos do jogo) =====
     local function addMapCtrl(widget)
         self:addChild(widget)
         table.insert(self.mapControls, widget)
     end
-    local mapBottomY = tbh + 38 + 37 * 12 + 8
-    self.mapMetaLbl = ISLabel:new(pad, mapBottomY, 16, "", 0.88, 0.92, 0.98, 1.0, UIFont.Small, true)
+    self.mapMode = self.mapMode or "combined"
+    self.mapModeButtons = {}
+    local modes = (LivingNpcMapPrint and LivingNpcMapPrint.MAP_MODES) or {
+        { id = "combined", label = "Combinado" },
+        { id = "render",   label = "Renderizacao" },
+        { id = "zombies",  label = "Zumbis" },
+        { id = "items",    label = "Itens" },
+    }
+    for _, m in ipairs(modes) do
+        local mId = m.id
+        local mBtn = ISButton:new(pad, contentTop, 100, 22, m.label, self, function()
+            self:setMapMode(mId)
+        end)
+        mBtn:initialise()
+        mBtn:instantiate()
+        addMapCtrl(mBtn)
+        self.mapModeButtons[mId] = mBtn
+    end
+
+    local defRes = (LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RESOLUTION) or 560
+    local defRad = (LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RADIUS) or 14
+
+    self.mapResLbl = ISLabel:new(pad, contentTop + 31, 18, "Resolucao (px):", 0.86, 0.90, 0.96, 1.0, UIFont.Small, true)
+    self.mapResLbl:initialise()
+    addMapCtrl(self.mapResLbl)
+
+    self.mapResEntry = ISTextEntryBox:new(tostring(defRes), pad + 96, contentTop + 28, 60, 22)
+    self.mapResEntry:initialise()
+    self.mapResEntry:instantiate()
+    self.mapResEntry:setOnlyNumbers(true)
+    self.mapResEntry.onCommandEntered = function()
+        self:refreshMapTab(true)
+    end
+    addMapCtrl(self.mapResEntry)
+
+    self.mapRadiusLbl = ISLabel:new(pad + 168, contentTop + 31, 18, "Raio (blocos):", 0.86, 0.90, 0.96, 1.0, UIFont.Small, true)
+    self.mapRadiusLbl:initialise()
+    addMapCtrl(self.mapRadiusLbl)
+
+    self.mapRadiusEntry = ISTextEntryBox:new(tostring(defRad), pad + 260, contentTop + 28, 48, 22)
+    self.mapRadiusEntry:initialise()
+    self.mapRadiusEntry:instantiate()
+    self.mapRadiusEntry:setOnlyNumbers(true)
+    self.mapRadiusEntry.onCommandEntered = function()
+        self:refreshMapTab(true)
+    end
+    addMapCtrl(self.mapRadiusEntry)
+
+    self.mapResetPanBtn = ISButton:new(self.width - pad - 96, contentTop + 28, 96, 22, "Centralizar", self, function()
+        if self.mapCanvas then
+            self.mapCanvas:resetPan()
+        end
+    end)
+    self.mapResetPanBtn:initialise()
+    self.mapResetPanBtn:instantiate()
+    self.mapResetPanBtn.backgroundColor = { r = 0.14, g = 0.18, b = 0.24, a = 0.96 }
+    self.mapResetPanBtn.borderColor = { r = 0.40, g = 0.48, b = 0.58, a = 0.95 }
+    addMapCtrl(self.mapResetPanBtn)
+
+    self.mapCanvas = MapCanvasPanel:new(pad, contentTop + 56, 460, 460)
+    self.mapCanvas:initialise()
+    self.mapCanvas:instantiate()
+    addMapCtrl(self.mapCanvas)
+
+    self.mapMetaLbl = ISLabel:new(pad, self.height - 88, 16, "", 0.88, 0.92, 0.98, 1.0, UIFont.Small, true)
     self.mapMetaLbl:initialise()
     addMapCtrl(self.mapMetaLbl)
 
-    self.mapFileLbl = ISLabel:new(pad, mapBottomY + 18, 16, "", 0.62, 0.86, 0.98, 1.0, UIFont.Small, true)
+    self.mapFileLbl = ISLabel:new(pad, self.height - 71, 16, "", 0.56, 0.88, 0.98, 1.0, UIFont.Small, true)
     self.mapFileLbl:initialise()
     addMapCtrl(self.mapFileLbl)
 
-    local mapLegend = ISLabel:new(pad, mapBottomY + 36, 14, "Ciano=NPC | Amarelo=Player | Verde=Aliado/Porta | Vermelho=Zumbi | Azul=Janela", 0.62, 0.66, 0.74, 1.0, UIFont.Small, true)
-    mapLegend:initialise()
-    addMapCtrl(mapLegend)
+    self.mapLegendLbl = ISLabel:new(pad, self.height - 54, 14, "", 0.66, 0.70, 0.78, 1.0, UIFont.Small, true)
+    self.mapLegendLbl:initialise()
+    addMapCtrl(self.mapLegendLbl)
 
     self.mapCaptureBtn = ISButton:new(pad, self.height - 36, 120, 24, "Tirar Print", self, function()
         self:refreshMapTab(true)
@@ -1407,7 +1725,7 @@ function LivingNpcDetailsUI.open(npcId)
 
     local sw = getCore():getScreenWidth()
     local sh = getCore():getScreenHeight()
-    local w = 560
+    local w = 580
     local h = 612
     local offset = (openCount % 6) * 28
     local x = math.max(10, math.min(sw - w - 10, math.floor((sw - w) / 2) + offset))

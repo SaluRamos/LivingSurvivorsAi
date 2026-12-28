@@ -309,7 +309,8 @@ function SpawnWindow:createChildren()
         listSelf:drawRectBorder(0, y, listSelf:getWidth(), listSelf.itemheight, 0.2, 1, 1, 1)
 
         local age = tonumber(npc.age) or 30
-        local title = tostring(npc.fullname or "Sobrevivente") .. "  (" .. tostring(age) .. " anos - " .. tostring(npc.profession or "Sobrevivente") .. ")"
+        local nickPart = (type(npc.nickname) == "string" and npc.nickname ~= "") and (' "' .. npc.nickname .. '"') or ""
+        local title = tostring(npc.fullname or "Sobrevivente") .. nickPart .. "  (" .. tostring(age) .. " anos - " .. tostring(npc.profession or "Sobrevivente") .. ")"
         local stats = (age < 18)
             and string.format("Confianca: %.2f   |   Amizade: %.2f", tonumber(npc.trust) or 0.5, tonumber(npc.friendship) or 0.5)
             or string.format("Confianca: %.2f   |   Amizade: %.2f   |   Romance: %.2f", tonumber(npc.trust) or 0.5, tonumber(npc.friendship) or 0.5, tonumber(npc.romance) or 0)

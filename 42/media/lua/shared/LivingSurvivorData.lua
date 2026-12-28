@@ -188,6 +188,7 @@ function LivingSurvivorData.syncToSave(survivor)
     rec.trustLabel = tostring(survivor.trustLabel or rec.trustLabel or "")
     rec.friendshipLabel = tostring(survivor.friendshipLabel or rec.friendshipLabel or "")
     rec.romanceLabel = (age < 18) and "" or tostring(survivor.romanceLabel or rec.romanceLabel or "")
+    rec.nickname = tostring(survivor.nickname or rec.nickname or "")
     rec.order = (survivor.order == "Seguindo") and "Seguindo" or "Aguardando"
     rec.immortal = (survivor.immortal ~= false)
     rec.combatEnabled = (survivor.combatEnabled ~= false)
@@ -286,6 +287,7 @@ local function buildFromRoster(npc, fallbackId)
     return {
         id = id,
         fullname = (npc and npc.fullname) or "Sobrevivente",
+        nickname = tostring((npc and npc.nickname and npc.nickname ~= "" and npc.nickname) or (saved and saved.nickname) or ""),
         forename = (npc and npc.forename) or "Sobrevivente",
         surname = (npc and npc.surname) or "",
         gender = (npc and npc.gender) or "male",
@@ -367,6 +369,9 @@ function LivingSurvivorData.getOrCreateSurvivor(survivorId)
         LivingSurvivorData.Survivors[sId] = cur
     elseif npc then
         cur.fullname = npc.fullname or cur.fullname
+        if npc.nickname and npc.nickname ~= "" then
+            cur.nickname = npc.nickname
+        end
         cur.forename = npc.forename or cur.forename
         cur.surname = npc.surname or cur.surname
         cur.age = npc.age or cur.age
@@ -432,6 +437,9 @@ function LivingSurvivorData.applyBridgeUpdate(npcId, resp)
     end
     if type(resp.friendshipLabel) == "string" and resp.friendshipLabel ~= "" then
         s.friendshipLabel = resp.friendshipLabel
+    end
+    if type(resp.nickname) == "string" and resp.nickname ~= "" then
+        s.nickname = resp.nickname
     end
 
     LivingSurvivorData.refreshEnumLabels(s, false)

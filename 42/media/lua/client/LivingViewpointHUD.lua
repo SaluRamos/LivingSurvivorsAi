@@ -432,8 +432,14 @@ function ViewpointNpcCard:prerender()
 
     local previewItems, totalItems = buildPreviewItems(char)
     local interactLabel = getKeyDisplayLabel(getInteractKeyCode(), "E")
+    local pttMod = rawget(_G, "LivingVoicePTT")
+    local pttKeyCode = (type(pttMod) == "table" and tonumber(pttMod.KEY)) or ((Keyboard and Keyboard.KEY_V) or 47)
+    local pttKeyLabel = getKeyDisplayLabel(pttKeyCode, "V")
+    local isPttRecording = (type(pttMod) == "table" and pttMod.isRecording == true)
 
-    local titleStr = tostring((s and s.fullname) or npc.fullname or "Sobrevivente")
+    local nick = (s and type(s.nickname) == "string" and s.nickname ~= "") and s.nickname or ((type(npc.nickname) == "string" and npc.nickname ~= "") and npc.nickname or "")
+    local baseTitle = tostring((s and s.fullname) or npc.fullname or "Sobrevivente")
+    local titleStr = (nick ~= "") and (baseTitle .. " (" .. nick .. ")") or baseTitle
     local weightStr = string.format("%.1f / %.0f", carryW, maxW)
     local statusLine = (isFollow and "Seguindo" or "Aguardando")
         .. "  |  " .. (combatOn and "Combate: ON" or "Combate: OFF")
@@ -443,6 +449,7 @@ function ViewpointNpcCard:prerender()
     local followLabel = "Seguir"
     local combatLabel = "Combate"
     local lootLabel = "Inventario / Loot"
+    local talkLabel = isPttRecording and "Gravando..." or "Falar (PTT)"
 
     local tm = getTextManager and getTextManager() or nil
     local fontH = (tm and tm.getFontHeight and tm:getFontHeight(UIFont.Small)) or 18
@@ -455,15 +462,18 @@ function ViewpointNpcCard:prerender()
     local capF7W, capH = measureKeyCap(tm, fontH, "F7")
     local capTW = measureKeyCap(tm, fontH, "T")
     local capIW = measureKeyCap(tm, fontH, "I")
+    local capVW = measureKeyCap(tm, fontH, pttKeyLabel)
     local leftCapW = math.max(capF7W, capIW)
-    local rightCapW = capTW
+    local rightCapW = math.max(capTW, capVW)
     local boxSize = math.max(15, fontH - 2)
     local switchGap = 6
 
     local followSwitchW = leftCapW + 8 + boxSize + switchGap + textW(followLabel)
     local lootRowW = leftCapW + 8 + textW(lootLabel)
     local col1W = math.max(followSwitchW, lootRowW)
-    local col2W = rightCapW + 8 + boxSize + switchGap + textW(combatLabel)
+    local combatSwitchW = rightCapW + 8 + boxSize + switchGap + textW(combatLabel)
+    local talkRowW = rightCapW + 8 + math.max(textW("Falar (PTT)"), textW("Gravando..."))
+    local col2W = math.max(combatSwitchW, talkRowW)
     local colGap = 24
     local footerMinW = padX + col1W + colGap + col2W + padX
 
@@ -521,7 +531,12 @@ function ViewpointNpcCard:prerender()
         self:drawTextureScaledAspect(iconTex, padX, iconY, 16, 16, 0.95, 1, 1, 1)
         titleX = padX + 22
     end
-    self:drawText(titleStr, titleX, headTextY, 0.96, 0.97, 0.99, 1.0, UIFont.Small)
+    local maxTitleW = w - titleX - padX - textW(weightStr) - 12
+    local clippedTitle = titleStr
+    while string.len(clippedTitle) > 6 and textW(clippedTitle) > maxTitleW do
+        clippedTitle = string.sub(clippedTitle, 1, string.len(clippedTitle) - 3) .. ".."
+    end
+    self:drawText(clippedTitle, titleX, headTextY, 0.96, 0.97, 0.99, 1.0, UIFont.Small)
     self:drawTextRight(weightStr, w - padX, headTextY, 0.72, 0.75, 0.80, 0.95, UIFont.Small)
     self:drawRect(8, headerH, w - 16, 1, 0.28, 0.70, 0.74, 0.80)
 
@@ -569,7 +584,7 @@ function ViewpointNpcCard:prerender()
         end
     end
 
-    -- Rodape escuro com switches (Seguir [F7], Combate [T]) e Inventario [I] (sem [G] nem [V])
+    -- Rodape escuro com switches (Seguir [F7], Combate [T]), Inventario [I] e PTT [V]
     local footTop = h - footerH
     self:drawRect(0, footTop, w, 1, 0.25, 0.60, 0.64, 0.70)
     local footY = footTop + footPadY
@@ -590,6 +605,10 @@ function ViewpointNpcCard:prerender()
     local footY2 = footY + capH + footRowGap
     drawKeyCap(self, tm, fontH, padX, footY2, leftCapW, capH, "I")
     self:drawText(lootLabel, padX + leftCapW + 8, footY2 + footTextOff, 0.84, 0.87, 0.92, 0.94, UIFont.Small)
+
+    drawKeyCap(self, tm, fontH, midX, footY2, rightCapW, capH, pttKeyLabel)
+    local tr, tg, tb = isPttRecording and 0.98 or 0.58, isPttRecording and 0.36 or 0.86, isPttRecording and 0.36 or 0.98
+    self:drawText(talkLabel, midX + rightCapW + 8, footY2 + footTextOff, tr, tg, tb, 0.96, UIFont.Small)
 end
 
 local function ensurePanel()

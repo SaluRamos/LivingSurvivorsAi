@@ -73,6 +73,7 @@ local function normalizeNpcEntry(raw, idx)
     if id == "" then id = "custom_npc_" .. tostring(idx) end
     local fullname = tostring(raw.fullname or "Sobrevivente")
     if fullname == "" then fullname = "Sobrevivente" end
+    local nickname = tostring(raw.nickname or "")
     local forename = string.match(fullname, "^(%S+)") or fullname
     local surname = string.match(fullname, "^%S+%s+(.+)$") or ""
     local gender = tostring(raw.gender or "male")
@@ -83,6 +84,7 @@ local function normalizeNpcEntry(raw, idx)
     return {
         id = id,
         fullname = fullname,
+        nickname = nickname,
         forename = forename,
         surname = surname,
         gender = gender,

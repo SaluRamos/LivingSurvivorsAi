@@ -412,6 +412,7 @@ function LivingWorldNPC.getNearestSpawnedNpc(player, maxRange, preferredNpcId)
                 return {
                     id = preferredNpcId,
                     fullname = (s and s.fullname) or "Sobrevivente",
+                    nickname = (s and s.nickname) or "",
                     distance = d,
                     x = prefChar:getX(),
                     y = prefChar:getY(),
@@ -430,9 +431,11 @@ function LivingWorldNPC.getNearestSpawnedNpc(player, maxRange, preferredNpcId)
             if dz <= 1.5 then
                 local d = math.sqrt((pX - ch:getX())^2 + (pY - ch:getY())^2)
                 if d <= limit and (not best or d < best.distance) then
+                    local s = LivingSurvivorData.getOrCreateSurvivor(npc.id)
                     best = {
                         id = npc.id,
                         fullname = npc.fullname,
+                        nickname = (s and s.nickname) or npc.nickname or "",
                         distance = d,
                         x = ch:getX(),
                         y = ch:getY(),
@@ -444,6 +447,28 @@ function LivingWorldNPC.getNearestSpawnedNpc(player, maxRange, preferredNpcId)
         end
     end
     return best
+end
+
+function LivingWorldNPC.getNearbyNpcIds(player, maxRange)
+    local ids = {}
+    local p = player or (type(getPlayer) == "function" and getPlayer() or nil)
+    if not p or p:isDead() then return ids end
+    local limit = tonumber(maxRange) or 25.0
+    local pX, pY, pZ = p:getX(), p:getY(), tonumber(p:getZ()) or 0
+
+    for _, npc in ipairs(LivingRoster.getNpcs(false)) do
+        local ch = LivingWorldNPC.findExistingCompanion(npc.id)
+        if ch and not ch:isDead() then
+            local dz = math.abs(pZ - (tonumber(ch:getZ()) or 0))
+            if dz <= 1.5 then
+                local d = math.sqrt((pX - ch:getX())^2 + (pY - ch:getY())^2)
+                if d <= limit then
+                    table.insert(ids, npc.id)
+                end
+            end
+        end
+    end
+    return ids
 end
 
 LivingWorldNPC._overheadBubbles = LivingWorldNPC._overheadBubbles or {}

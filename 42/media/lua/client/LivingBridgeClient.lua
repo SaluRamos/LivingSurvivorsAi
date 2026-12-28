@@ -159,7 +159,8 @@ local function pollIncomingAiResponse()
 
     if npcId and type(resp.reply) == "string" and resp.reply ~= "" then
         local s = LivingSurvivorData.getOrCreateSurvivor(npcId)
-        local npcName = tostring(resp.npcName or (s and s.fullname) or "NPC")
+        local nick = (s and type(s.nickname) == "string" and s.nickname ~= "") and (" (" .. s.nickname .. ")") or ""
+        local npcName = tostring(resp.npcName or (s and s.fullname) or "NPC") .. nick
         LivingWorldNPC.sayNpcOverhead(npcId, npcName .. ": " .. tostring(resp.reply), player)
     end
 end

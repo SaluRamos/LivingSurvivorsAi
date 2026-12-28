@@ -279,12 +279,33 @@ function DetailsWindow:refreshPanicWidgets()
     end
 end
 
+local function buildNpcInfoHeaderText(s, maxW)
+    if not s then return "Sobrevivente" end
+    local age = tonumber(s.age) or 30
+    local nick = (type(s.nickname) == "string" and s.nickname ~= "") and (' "' .. s.nickname .. '"') or ""
+    local rawTitle = tostring(s.fullname or "Sobrevivente") .. nick .. "  (" .. tostring(age) .. " anos - " .. tostring(s.profession or "Sobrevivente") .. ")"
+    local tm = getTextManager and getTextManager() or nil
+    if maxW and tm and type(tm.MeasureStringX) == "function" then
+        local font = UIFont.Small
+        while string.len(rawTitle) > 12 and tm:MeasureStringX(font, rawTitle) > maxW do
+            rawTitle = string.sub(rawTitle, 1, string.len(rawTitle) - 4) .. "..."
+        end
+    end
+    return rawTitle
+end
+
 function DetailsWindow:refreshStatusLabels(skipExtraPanels)
     local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
     if not s then return end
     if type(LivingSurvivorData.refreshEnumLabels) == "function" then
         LivingSurvivorData.refreshEnumLabels(s, false)
     end
+
+    if self.nameLbl then
+        self.nameLbl:setName(buildNpcInfoHeaderText(s, self.width - 28))
+    end
+    local winNick = (type(s.nickname) == "string" and s.nickname ~= "") and (" [" .. s.nickname .. "]") or ""
+    self.title = "Inspecionar NPC - " .. tostring(s.fullname or "Sobrevivente") .. winNick
 
     if self.trustLbl then
         self.trustLbl:setName("Confianca:  " .. formatScoreWithLabel(s.trustScore, s.trustLabel))
@@ -933,9 +954,9 @@ function DetailsWindow:createChildren()
         table.insert(self.infoControls, widget)
     end
 
-    local rawTitle = tostring(s.fullname) .. "  (" .. tostring(age) .. " anos - " .. tostring(s.profession) .. ")"
-    local tm = getTextManager and getTextManager() or nil
     local maxHeaderW = self.width - pad * 2
+    local rawTitle = buildNpcInfoHeaderText(s, maxHeaderW)
+    local tm = getTextManager and getTextManager() or nil
     local headerFont = UIFont.Medium
     if tm and type(tm.MeasureStringX) == "function" and tm:MeasureStringX(UIFont.Medium, rawTitle) > maxHeaderW then
         headerFont = UIFont.Small
@@ -946,6 +967,7 @@ function DetailsWindow:createChildren()
     local nameLbl = ISLabel:new(pad, iy, 18, rawTitle, 0.96, 0.96, 0.98, 1.0, headerFont, true)
     nameLbl:initialise()
     addInfo(nameLbl)
+    self.nameLbl = nameLbl
     iy = iy + 26
 
     local function applyStatus(field, val, commitToBridge)
@@ -1586,7 +1608,8 @@ function DetailsWindow:new(x, y, width, height, npcId)
     local o = ISCollapsableWindow.new(self, x, y, width, height)
     o.npcId = npcId
     local s = LivingSurvivorData.getOrCreateSurvivor(npcId)
-    o.title = "Inspecionar NPC - " .. tostring((s and s.fullname) or "Sobrevivente")
+    local winNick = (s and type(s.nickname) == "string" and s.nickname ~= "") and (" [" .. s.nickname .. "]") or ""
+    o.title = "Inspecionar NPC - " .. tostring((s and s.fullname) or "Sobrevivente") .. winNick
     o.resizable = false
     o.pin = true
     o.backgroundColor = { r = 0.0, g = 0.0, b = 0.0, a = 0.96 }

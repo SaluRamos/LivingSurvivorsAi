@@ -17,6 +17,7 @@ LivingVoicePTT.KEY = (Keyboard and Keyboard.KEY_V) or 47
 LivingVoicePTT.isRecording = false
 LivingVoicePTT.wasKeyDown = false
 LivingVoicePTT.activeNpcPayload = nil
+LivingVoicePTT.activeVoiceContext = nil
 LivingVoicePTT.pulseTimer = 0
 LivingVoicePTT.indicator = nil
 
@@ -87,22 +88,43 @@ local function hideIndicator()
     end
 end
 
-local function getNearestNpcPayload(player)
-    if not player or not LivingWorldNPC or type(LivingWorldNPC.getNearestSpawnedNpc) ~= "function" then
-        return nil
-    end
-    local preferredId = (LivingNpcDetailsUI and LivingNpcDetailsUI.window and LivingNpcDetailsUI.window:isVisible())
-        and LivingNpcDetailsUI.window.npcId or nil
-    local near = LivingWorldNPC.getNearestSpawnedNpc(player, 20.0, preferredId)
+local function buildNpcPayloadFromRef(near, visualTargeted)
     if not near then return nil end
     return {
         id = near.id,
         fullname = near.fullname,
-        distance = math.floor(near.distance * 10 + 0.5) / 10,
-        x = math.floor(near.x),
-        y = math.floor(near.y),
-        z = math.floor(near.z)
+        nickname = near.nickname or "",
+        visualTargeted = visualTargeted == true,
+        distance = math.floor((tonumber(near.distance) or 0) * 10 + 0.5) / 10,
+        x = math.floor(tonumber(near.x) or 0),
+        y = math.floor(tonumber(near.y) or 0),
+        z = math.floor(tonumber(near.z) or 0)
     }
+end
+
+local function buildVoiceTargetContext(player)
+    local vh = rawget(_G, "LivingViewpointHUD")
+    local visualId = (type(vh) == "table" and type(vh.getTargetedNpcId) == "function")
+        and vh.getTargetedNpcId() or nil
+
+    if visualId and player and LivingWorldNPC and type(LivingWorldNPC.getNearestSpawnedNpc) == "function" then
+        local visualNear = LivingWorldNPC.getNearestSpawnedNpc(player, 20.0, visualId)
+        if visualNear and visualNear.id == visualId then
+            local payload = buildNpcPayloadFromRef(visualNear, true)
+            return payload, true, { visualId }
+        end
+    end
+
+    local nearbyIds = {}
+    if LivingWorldNPC and type(LivingWorldNPC.getNearbyNpcIds) == "function" then
+        nearbyIds = LivingWorldNPC.getNearbyNpcIds(player, 25.0)
+    end
+
+    local preferredId = (LivingNpcDetailsUI and LivingNpcDetailsUI.window and LivingNpcDetailsUI.window:isVisible())
+        and LivingNpcDetailsUI.window.npcId or nil
+    local near = (player and LivingWorldNPC and type(LivingWorldNPC.getNearestSpawnedNpc) == "function")
+        and LivingWorldNPC.getNearestSpawnedNpc(player, 20.0, preferredId) or nil
+    return buildNpcPayloadFromRef(near, false), false, nearbyIds
 end
 
 local function isTypingInUi()
@@ -123,27 +145,43 @@ function LivingVoicePTT.startRecording(player)
     if LivingVoicePTT.isRecording then return end
     LivingVoicePTT.isRecording = true
     LivingVoicePTT.pulseTimer = 0
-    local npcPayload = getNearestNpcPayload(player)
+    local npcPayload, visualTargeted, nearbyIds = buildVoiceTargetContext(player)
+    local ctx = {
+        npc = npcPayload,
+        visualTargeted = visualTargeted == true,
+        nearbyNpcIds = nearbyIds
+    }
     LivingVoicePTT.activeNpcPayload = npcPayload
+    LivingVoicePTT.activeVoiceContext = ctx
 
     ensureIndicator()
 
-    LivingBridgeClient.sendVoiceControl("START_RECORD", { npc = npcPayload })
+    LivingBridgeClient.sendVoiceControl("START_RECORD", ctx)
 end
 
 function LivingVoicePTT.stopAndSend(player)
     if not LivingVoicePTT.isRecording then return end
     LivingVoicePTT.isRecording = false
     hideIndicator()
-    local npcPayload = LivingVoicePTT.activeNpcPayload or getNearestNpcPayload(player)
+    local ctx = LivingVoicePTT.activeVoiceContext
     LivingVoicePTT.activeNpcPayload = nil
-    LivingBridgeClient.sendVoiceControl("STOP_RECORD", { npc = npcPayload })
+    LivingVoicePTT.activeVoiceContext = nil
+    if not ctx then
+        local npcPayload, visualTargeted, nearbyIds = buildVoiceTargetContext(player)
+        ctx = {
+            npc = npcPayload,
+            visualTargeted = visualTargeted == true,
+            nearbyNpcIds = nearbyIds
+        }
+    end
+    LivingBridgeClient.sendVoiceControl("STOP_RECORD", ctx)
 end
 
 function LivingVoicePTT.cancelRecording()
     if not LivingVoicePTT.isRecording then return end
     LivingVoicePTT.isRecording = false
     LivingVoicePTT.activeNpcPayload = nil
+    LivingVoicePTT.activeVoiceContext = nil
     hideIndicator()
     LivingBridgeClient.sendVoiceControl("CANCEL_RECORD")
 end

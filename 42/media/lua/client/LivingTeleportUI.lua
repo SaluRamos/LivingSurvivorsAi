@@ -132,7 +132,7 @@ local function teleportPlayerToNpc(npc, window)
     return true
 end
 
-local function runQuickTestCheat(window)
+local function runQuickTestCheat()
     local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
         or (type(getPlayer) == "function" and getPlayer() or nil)
     if not player then return false end
@@ -267,9 +267,6 @@ local function runQuickTestCheat(window)
     end)
 
     local msg = string.format("Cheat: curado, moodles resetados e %d cadaver(es) removido(s).", removed)
-    if window and window.infoLabel and (type(window.isVisible) ~= "function" or window:isVisible()) then
-        window.infoLabel:setName(msg)
-    end
     showPlayerMessage(player, msg)
     return true
 end
@@ -373,7 +370,7 @@ function SpawnWindow:createChildren()
     self:addChild(self.inspectBtn)
 
     self.cheatBtn = ISButton:new(pad, 0, 100, btnH, "Curar + Moodles + Limpar", self, function()
-        runQuickTestCheat(self)
+        runQuickTestCheat()
     end)
     self.cheatBtn:initialise()
     self.cheatBtn:instantiate()

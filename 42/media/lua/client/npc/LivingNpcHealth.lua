@@ -19,6 +19,79 @@ local findNearbyRestFurniture = function(...) return LivingWorldNPC._internal.fi
 local stopNpcRestVisual = function(...) return LivingWorldNPC._internal.stopNpcRestVisual(...) end
 local applyNpcStandUp = function(...) return LivingWorldNPC._internal.applyNpcStandUp(...) end
 
+-- BodyPartType order and damage modifiers from PZ B42. The NPC actor is an
+-- IsoZombie shell, so it has no native BodyDamage instance. These values keep
+-- the persistent NPC health record aligned with BodyDamage.calculateOverallHealth.
+local VANILLA_BODY_PARTS = {
+    { name = "Mao Esq.", damageModifier = 0.10 },
+    { name = "Mao Dir.", damageModifier = 0.10 },
+    { name = "Antebraco Esq.", damageModifier = 0.20 },
+    { name = "Antebraco Dir.", damageModifier = 0.20 },
+    { name = "Braco Esq.", damageModifier = 0.30 },
+    { name = "Braco Dir.", damageModifier = 0.30 },
+    { name = "Torso", damageModifier = 0.35 },
+    { name = "Torso", damageModifier = 0.40 },
+    { name = "Cabeca", damageModifier = 0.60 },
+    { name = "Pescoco", damageModifier = 0.70 },
+    { name = "Virilha", damageModifier = 0.40 },
+    { name = "Coxa Esq.", damageModifier = 0.30 },
+    { name = "Coxa Dir.", damageModifier = 0.30 },
+    { name = "Canela Esq.", damageModifier = 0.20 },
+    { name = "Canela Dir.", damageModifier = 0.20 },
+    { name = "Pe Esq.", damageModifier = 0.20 },
+    { name = "Pe Dir.", damageModifier = 0.20 }
+}
+
+local function ensureBodyPartDamage(h)
+    if type(h.bodyPartDamage) ~= "table" then h.bodyPartDamage = {} end
+    for i = 1, #VANILLA_BODY_PARTS do
+        h.bodyPartDamage[i] = math.max(0, math.min(100, tonumber(h.bodyPartDamage[i]) or 0))
+    end
+    return h.bodyPartDamage
+end
+
+local function ensureBodyPartInfection(h)
+    local hasInfectionParts = type(h.bodyPartInfected) == "table"
+    local hasFakeInfectionParts = type(h.bodyPartFakeInfected) == "table"
+    if not hasInfectionParts then h.bodyPartInfected = {} end
+    if not hasFakeInfectionParts then h.bodyPartFakeInfected = {} end
+
+    -- Older saves stored Knox infection only as one global flag. Preserve that
+    -- state by assigning it to a body part during the one-time migration.
+    if not hasInfectionParts and h.knoxInfected == true then
+        h.bodyPartInfected[1] = true
+    end
+
+    local anyInfected = false
+    for i = 1, #VANILLA_BODY_PARTS do
+        h.bodyPartInfected[i] = h.bodyPartInfected[i] == true
+        h.bodyPartFakeInfected[i] = h.bodyPartFakeInfected[i] == true
+        if h.bodyPartInfected[i] then anyInfected = true end
+    end
+    h.knoxInfected = anyInfected
+    return h.bodyPartInfected, h.bodyPartFakeInfected
+end
+
+local function randomIntInclusiveMinExclusiveMax(minValue, maxValue)
+    if ZombRand then return ZombRand(minValue, maxValue) end
+    return math.random(minValue, maxValue - 1)
+end
+
+local function getZombieLoreOption(name, fallback)
+    local lore = SandboxVars and SandboxVars.ZombieLore or nil
+    local rawValue = lore and lore[name] or nil
+    if rawValue == true or rawValue == false then return rawValue end
+    local value = tonumber(rawValue)
+    return value == nil and fallback or value
+end
+
+local function hasCharacterTrait(char, traitName)
+    if not char or type(char.hasTrait) ~= "function" then return false end
+    local traitValue = CharacterTrait and CharacterTrait[traitName] or nil
+    local ok, value = pcall(char.hasTrait, char, traitValue or traitName)
+    return ok and value == true
+end
+
 function LivingWorldNPC._internal.ensureHealthRecord(s)
     if not s then return nil end
     if type(s.health) ~= "table" then
@@ -27,32 +100,37 @@ function LivingWorldNPC._internal.ensureHealthRecord(s)
             knoxInfected = false,
             infectionProgress = 0,
             lastAttackKind = "",
-            wounds = {}
+            wounds = {},
+            bodyPartDamage = {},
+            bodyPartInfected = {},
+            bodyPartFakeInfected = {}
         }
     end
     if type(s.health.wounds) ~= "table" then
         s.health.wounds = {}
     end
+    ensureBodyPartDamage(s.health)
+    ensureBodyPartInfection(s.health)
     s.health.hp = math.max(0, math.min(100, tonumber(s.health.hp) or 100))
     s.health.infectionProgress = math.max(0, math.min(100, tonumber(s.health.infectionProgress) or 0))
     return s.health
 end
 
 function LivingWorldNPC.isNpcCanBeInfected(survivorId)
-    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
-    return (s and s.canBeInfected == true) or false
+    return survivorId ~= nil and LivingSurvivorData.getOrCreateSurvivor(survivorId) ~= nil
 end
 
 function LivingWorldNPC.setNpcCanBeInfected(survivorId, enabled)
     if not survivorId then return false end
-    local flag = (enabled == true)
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
     if s then
-        s.canBeInfected = flag
+        -- Compatibility shim for old saves/scripts. NPC infection now follows
+        -- the same sandbox rules as player infection and cannot be overridden.
+        s.canBeInfected = true
         LivingSurvivorData.syncToSave(s)
     end
-    LivingWorldNPC.sayNpcOverhead(survivorId, flag and "Infeccao: LIGADA" or "Infeccao: DESLIGADA")
-    return flag
+    LivingWorldNPC.sayNpcOverhead(survivorId, "Infeccao segue as configuracoes do jogo")
+    return true
 end
 
 LivingWorldNPC.KCAL_PER_10_PERCENT_HP = 250.0
@@ -706,7 +784,10 @@ function LivingWorldNPC.healNpc(survivorId)
         knoxInfected = false,
         infectionProgress = 0,
         lastAttackKind = "",
-        wounds = {}
+        wounds = {},
+        bodyPartDamage = {},
+        bodyPartInfected = {},
+        bodyPartFakeInfected = {}
     }
     s.panic = 0.0
     LivingSurvivorData.syncToSave(s)
@@ -719,72 +800,352 @@ function LivingWorldNPC.healNpc(survivorId)
     return s.health
 end
 
--- Probabilidades oficiais do Project Zomboid para infeccao Knox no jogador:
--- Arranhao: 7% | Laceracao: 25% | Mordida: 100%
-local function rollAttackWound()
-    local r = (ZombRand and ZombRand(100)) or math.random(0, 99)
-    if r < 60 then
-        return "Arranhao", 7, 10
-    elseif r < 85 then
-        return "Laceracao", 25, 22
-    else
-        return "Mordida", 100, 35
+local function getNpcAttackSide(char, attacker)
+    if char and attacker and type(char.testDotSide) == "function" then
+        local ok, side = pcall(char.testDotSide, char, attacker)
+        if ok and type(side) == "string" then return side end
     end
+    return "FRONT"
 end
 
-function LivingWorldNPC.simulateZombieAttackOnNpc(char, survivorId)
-    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
-    if not s then return false end
-    local h = ensureHealthRecord(s)
-    local immortal = LivingWorldNPC.isNpcImmortal(survivorId)
-    local canInfect = (s.canBeInfected == true)
+local function getNpcAttackerCount(char, fallbackCount, includeCrawlers, minimumOne)
+    local minCount = minimumOne == false and 0 or 1
+    local count = math.max(minCount, math.floor(tonumber(fallbackCount) or minCount))
+    if char and type(char.getSurroundingAttackingZombies) == "function" then
+        local ok, nativeCount = pcall(char.getSurroundingAttackingZombies, char, includeCrawlers == true)
+        if ok and tonumber(nativeCount) then
+            return math.max(count, minCount, math.floor(tonumber(nativeCount)))
+        end
+    end
+    return count
+end
 
-    local kind, infectChance, baseDmg = rollAttackWound()
-    local partIdx = ((ZombRand and ZombRand(#LivingWorldNPC.BODY_PARTS)) or math.random(0, #LivingWorldNPC.BODY_PARTS - 1)) + 1
-    local part = LivingWorldNPC.BODY_PARTS[partIdx] or "Torso"
+local function getVanillaAttackParameters(char, attacker, fallbackAttackerCount)
+    local baseChance = 15
+    if char and type(char.getMeleeCombatMod) == "function" then
+        local ok, value = pcall(char.getMeleeCombatMod, char)
+        if ok then baseChance = baseChance + (tonumber(value) or 0) end
+    end
 
-    local causedInfection = false
-    if canInfect and not h.knoxInfected then
-        local roll = (ZombRand and ZombRand(100)) or math.random(0, 99)
-        if roll < infectChance then
-            h.knoxInfected = true
-            h.infectionProgress = math.max(h.infectionProgress, 1)
-            causedInfection = true
+    local baseBiteChance = 85
+    local baseLacerationChance = 65
+    local side = getNpcAttackSide(char, attacker)
+    local isBehind = side == "BEHIND"
+    local isLeftOrRight = side == "LEFT" or side == "RIGHT"
+    local zombiesAttacking = getNpcAttackerCount(char, fallbackAttackerCount, false)
+    baseChance = baseChance - (zombiesAttacking - 1) * 10
+    baseBiteChance = baseBiteChance - (zombiesAttacking - 1) * 30
+    baseLacerationChance = baseLacerationChance - (zombiesAttacking - 1) * 15
+
+    if hasCharacterTrait(char, "THICK_SKINNED") then
+        baseChance = math.modf(baseChance * 1.3)
+    end
+    if hasCharacterTrait(char, "THIN_SKINNED") then
+        baseChance = math.modf(baseChance / 1.3)
+    end
+
+    local strength = getZombieLoreOption("Strength", 2)
+    local neededZedToDragDown = strength == 1 and 2 or (strength == 3 and 6 or 3)
+    local includeCrawlers = getZombieLoreOption("ZombiesCrawlersDragDown", false) == true
+    local dragDownZeds = getNpcAttackerCount(char, fallbackAttackerCount, includeCrawlers, false)
+    local draggedDown = false
+    local currentHitReaction = ""
+    local isGodMode = false
+    local isSitting = false
+    pcall(function()
+        if type(char.getHitReaction) == "function" then currentHitReaction = tostring(char:getHitReaction() or "") end
+        if type(char.isGodMod) == "function" then isGodMode = char:isGodMod() == true end
+        if type(char.isSitOnGround) == "function" then isSitting = char:isSitOnGround() == true end
+    end)
+    local dragDownEnabled = getZombieLoreOption("ZombiesDragDown", true) == true
+    if currentHitReaction ~= "EndDeath" then
+        if not isGodMode and dragDownZeds >= neededZedToDragDown and dragDownEnabled and not isSitting then
+            baseBiteChance = 0
+            baseLacerationChance = 0
+            baseChance = 0
+            draggedDown = true
+            pcall(function()
+                if type(char.setHitReaction) == "function" then char:setHitReaction("EndDeath") end
+                if type(char.setDeathDragDown) == "function" then char:setDeathDragDown(true) end
+            end)
+        else
+            pcall(function()
+                if type(char.setHitReaction) == "function" then char:setHitReaction("Bite") end
+            end)
         end
     end
 
-    local nextHp = h.hp - baseDmg
-    if immortal then
-        h.hp = math.max(10, nextHp)
+    local rearVulnerability = tonumber(SandboxVars and SandboxVars.RearVulnerability) or 3
+    if isBehind then
+        baseChance = baseChance - 15
+        baseBiteChance = baseBiteChance - 25
+        baseLacerationChance = baseLacerationChance - 35
+        if rearVulnerability == 1 then
+            baseChance = baseChance + 15
+            baseBiteChance = baseBiteChance + 25
+            baseLacerationChance = baseLacerationChance + 35
+        elseif rearVulnerability == 2 then
+            baseChance = baseChance + 7
+            baseBiteChance = baseBiteChance + 17
+            baseLacerationChance = baseLacerationChance + 23
+        end
+        if zombiesAttacking > 2 then
+            baseBiteChance = baseBiteChance - 15
+            baseLacerationChance = baseLacerationChance - 15
+        end
+    end
+    if isLeftOrRight then
+        baseChance = baseChance - 30
+        baseBiteChance = baseBiteChance - 7
+        baseLacerationChance = baseLacerationChance - 27
+        if rearVulnerability == 1 then
+            baseChance = baseChance + 30
+            baseBiteChance = baseBiteChance + 7
+            baseLacerationChance = baseLacerationChance + 27
+        elseif rearVulnerability == 2 then
+            baseChance = baseChance + 15
+            baseBiteChance = baseBiteChance + 4
+            baseLacerationChance = baseLacerationChance + 15
+        end
+    end
+
+    local inactive = false
+    pcall(function() inactive = attacker and attacker.inactive == true end)
+    if inactive then
+        baseChance = baseChance + 20
+        baseBiteChance = baseBiteChance + 20
+        baseLacerationChance = baseLacerationChance + 20
+    end
+
+    return {
+        baseChance = baseChance,
+        baseBiteChance = baseBiteChance,
+        baseLacerationChance = baseLacerationChance,
+        zombiesAttacking = zombiesAttacking,
+        isBehind = isBehind,
+        isLeftOrRight = isLeftOrRight,
+        draggedDown = draggedDown
+    }
+end
+
+local function chooseVanillaBodyPart(attacker, attackParams)
+    local crawling = false
+    pcall(function()
+        if attacker and type(attacker.isCrawling) == "function" then crawling = attacker:isCrawling() == true end
+    end)
+    if crawling then
+        if randomIntInclusiveMinExclusiveMax(0, 2) ~= 0 then
+            return nil, true
+        end
+        if randomIntInclusiveMinExclusiveMax(0, 10) == 0 then
+            return randomIntInclusiveMinExclusiveMax(10, #VANILLA_BODY_PARTS), false
+        end
+        return randomIntInclusiveMinExclusiveMax(11, #VANILLA_BODY_PARTS), false
+    end
+
+    local partIndex
+    if randomIntInclusiveMinExclusiveMax(0, 10) == 0 then
+        partIndex = randomIntInclusiveMinExclusiveMax(0, 11)
     else
-        h.hp = math.max(0, nextHp)
+        partIndex = randomIntInclusiveMinExclusiveMax(0, 10)
     end
-    h.lastAttackKind = kind .. " (" .. part .. ")"
+    local chanceToGetNeck = 10 * attackParams.zombiesAttacking
+    if attackParams.isBehind then chanceToGetNeck = chanceToGetNeck + 5 end
+    if attackParams.isLeftOrRight then chanceToGetNeck = chanceToGetNeck + 2 end
+    if attackParams.isBehind and randomIntInclusiveMinExclusiveMax(0, 100) < chanceToGetNeck then
+        partIndex = 9
+    end
 
+    if partIndex == 8 or partIndex == 9 then
+        local percent = attackParams.isBehind and 90 or (attackParams.isLeftOrRight and 80 or 70)
+        if randomIntInclusiveMinExclusiveMax(0, 100) > percent then
+            repeat
+                partIndex = randomIntInclusiveMinExclusiveMax(0, 8)
+            until partIndex ~= 8 and partIndex ~= 9 and partIndex ~= 10
+        end
+    end
+    return partIndex, false
+end
+
+local function getVanillaAttackWoundKind(attacker, attackParams)
+    local isScratch = true
+    local isLaceration = false
+    if randomIntInclusiveMinExclusiveMax(0, 100) > attackParams.baseLacerationChance then
+        isScratch = false
+        isLaceration = true
+    end
+    local biteRoll = randomIntInclusiveMinExclusiveMax(0, 100)
+    local cantBite = false
+    pcall(function()
+        if attacker and type(attacker.cantBite) == "function" then cantBite = attacker:cantBite() == true end
+    end)
+    if biteRoll > attackParams.baseBiteChance and not cantBite then
+        isScratch = false
+        isLaceration = false
+        return "Mordida", 100
+    end
+    if isScratch then return "Arranhao", 7 end
+    if isLaceration then return "Laceracao", 25 end
+    return "Arranhao", 7
+end
+
+local function applyVanillaInfectionChance(h, partIndex, kind, chance, canInfect)
+    local transmission = getZombieLoreOption("Transmission", 1)
+    local mortality = getZombieLoreOption("Mortality", 5)
+    local bodyPartInfected, bodyPartFakeInfected = ensureBodyPartInfection(h)
+    local bodyPartSlot = partIndex + 1
+    local wasInfected = bodyPartInfected[bodyPartSlot] == true
+    local wasFakeInfected = bodyPartFakeInfected[bodyPartSlot] == true
+    local isInfected = wasInfected
+    local isFakeInfected = wasFakeInfected
+    local fakeInfection = false
+    if kind == "Mordida" then
+        if canInfect and transmission ~= 4 then
+            isInfected = true
+            isFakeInfected = false
+        end
+    else
+        local infectionRoll = randomIntInclusiveMinExclusiveMax(0, 100)
+        if canInfect and infectionRoll < chance then isInfected = true end
+        if transmission == 2 or transmission == 4 then
+            isInfected = false
+            isFakeInfected = false
+        end
+    end
+
+    if isInfected and mortality == 7 then
+        isInfected = false
+        isFakeInfected = true
+        fakeInfection = true
+    end
+    bodyPartInfected[bodyPartSlot] = isInfected
+    bodyPartFakeInfected[bodyPartSlot] = isFakeInfected
+    local anyInfected = false
+    for i = 1, #VANILLA_BODY_PARTS do
+        if bodyPartInfected[i] == true then
+            anyInfected = true
+            break
+        end
+    end
+    h.knoxInfected = anyInfected
+    local causedInfection = isInfected and not wasInfected
+    if causedInfection then
+        h.infectionProgress = math.max(tonumber(h.infectionProgress) or 0, 1)
+    end
+    return causedInfection, fakeInfection
+end
+
+-- Port of B42 BodyDamage.AddRandomDamageFromZombie for the NPC's IsoZombie shell.
+-- The game gives IsoZombie no BodyDamage instance, so this keeps the exact attack
+-- rolls, location selection, sandbox modifiers, clothing defense, and body-part
+-- damage scaling in the persisted NPC health model.
+local function applyVanillaZombieAttackWound(char, attacker, h, canInfect, fallbackAttackerCount)
+    local attackParams = getVanillaAttackParameters(char, attacker, fallbackAttackerCount)
+    local partIndex, crawlerMiss = chooseVanillaBodyPart(attacker, attackParams)
+    if crawlerMiss then return { applied = false, draggedDown = attackParams.draggedDown } end
+
+    local damage = (randomIntInclusiveMinExclusiveMax(0, 1000) / 1000.0)
+        * (randomIntInclusiveMinExclusiveMax(10, 20))
+    local hitRoll = randomIntInclusiveMinExclusiveMax(0, 100)
+    if hitRoll <= attackParams.baseChance then
+        return { applied = false, draggedDown = attackParams.draggedDown }
+    end
+
+    local kind, infectionChance = getVanillaAttackWoundKind(attacker, attackParams)
+    local bite = kind == "Mordida"
+    local defense = 0
+    pcall(function()
+        if type(char.getBodyPartClothingDefense) == "function" then
+            defense = math.max(0, math.min(100, tonumber(char:getBodyPartClothingDefense(partIndex, bite, false)) or 0))
+        end
+    end)
+    if randomIntInclusiveMinExclusiveMax(0, 100) < defense then
+        return { applied = false, blocked = true, draggedDown = attackParams.draggedDown }
+    end
+
+    local part = VANILLA_BODY_PARTS[partIndex + 1] or VANILLA_BODY_PARTS[7]
+    local bodyPartDamage = ensureBodyPartDamage(h)
+    local currentPartDamage = tonumber(bodyPartDamage[partIndex + 1]) or 0
+    local appliedDamage = math.min(damage, math.max(0, 100 - currentPartDamage))
+    bodyPartDamage[partIndex + 1] = currentPartDamage + appliedDamage
+    local overallDamage = appliedDamage * part.damageModifier
+    h.hp = math.max(0, (tonumber(h.hp) or 100) - overallDamage)
+
+    local causedInfection, fakeInfection = applyVanillaInfectionChance(h, partIndex, kind, infectionChance, canInfect)
+    h.lastAttackKind = kind .. " (" .. part.name .. ")"
     table.insert(h.wounds, 1, {
-        part = part,
+        part = part.name,
         kind = kind,
-        chance = infectChance,
+        chance = infectionChance,
         causedInfection = causedInfection,
-        dmg = baseDmg
+        fakeInfection = fakeInfection,
+        dmg = appliedDamage,
+        bodyPartIndex = partIndex
     })
-    while #h.wounds > 12 do
-        table.remove(h.wounds)
-    end
+    while #h.wounds > 12 do table.remove(h.wounds) end
+    return {
+        applied = true,
+        kind = kind,
+        part = part.name,
+        chance = infectionChance,
+        causedInfection = causedInfection,
+        draggedDown = attackParams.draggedDown
+    }
+end
 
-    local panicBump = (kind == "Mordida" and 25) or (kind == "Laceracao" and 18) or 12
-    LivingWorldNPC.addNpcPanic(survivorId, panicBump, true)
+local painSuffix = {
+    Arranhao = "Scratch", Laceracao = "Lacerate", Mordida = "Bite"
+}
+
+function LivingWorldNPC.playNpcPainReaction(char, kind)
+    if not char then return end
+    local md = char:getModData()
+    local now = getNowMs()
+    if now < (tonumber(md.livingNextPainSoundMs) or 0) then return end
+    local prefix = char:isFemale() and "VoiceFemale" or "VoiceMale"
+    local sound = prefix .. "PainFrom" .. (painSuffix[kind] or "HitBlunt")
+    local x, y, z = char:getX(), char:getY(), char:getZ()
+    -- Emissor independente do vocalEvent de zumbi, inclusive em golpes fatais.
+    local ok, id = pcall(function()
+        return getWorld():getFreeEmitter(x, y, z):playSound(sound)
+    end)
+    if not ok or (tonumber(id) or 0) <= 0 then
+        ok, id = pcall(function() return char:getEmitter():playVocals(sound) end)
+    end
+    if ok and (tonumber(id) or 0) > 0 then
+        md.livingNextPainSoundMs = now + 1200
+    else
+        print("[LivingNPC] Falha no audio " .. sound .. " / " .. tostring(id))
+    end
+    if addSound then pcall(addSound, nil, math.floor(x), math.floor(y), math.floor(z), 10, 8) end
+end
+
+function LivingWorldNPC.simulateZombieAttackOnNpc(char, survivorId, attacker, attackerCount)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    if not s or not char or not attacker then return false end
+    local h = ensureHealthRecord(s)
+    local immortal = LivingWorldNPC.isNpcImmortal(survivorId)
+    local canInfect = true
+    local result = applyVanillaZombieAttackWound(char, attacker, h, canInfect, attackerCount)
+    if not result then return false end
+    if immortal then h.hp = math.max(10, h.hp) end
+    if result.applied then LivingWorldNPC.playNpcPainReaction(char, result.kind) end
 
     LivingSurvivorData.syncToSave(s)
+    if type(LivingWorldNPC.applyNpcZombieAttackReaction) == "function" then
+        LivingWorldNPC.applyNpcZombieAttackReaction(char, attacker, result.kind, result.draggedDown)
+    end
     if (not immortal) and h.hp <= 0 then
         LivingWorldNPC.killNpc(survivorId, char)
         return
     end
 
-    if causedInfection then
-        LivingWorldNPC.sayNpcOverhead(survivorId, kind .. " em " .. part .. "! INFECTADO!")
-    else
-        LivingWorldNPC.sayNpcOverhead(survivorId, kind .. " em " .. part .. " (Vida: " .. tostring(math.floor(h.hp)) .. "%)")
+    if result.applied then
+        if result.causedInfection then
+            LivingWorldNPC.sayNpcOverhead(survivorId, result.kind .. " em " .. result.part .. "! INFECTADO!")
+        else
+            LivingWorldNPC.sayNpcOverhead(survivorId, result.kind .. " em " .. result.part .. " (Vida: " .. tostring(math.floor(h.hp)) .. "%)")
+        end
     end
 
     if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then

@@ -1,30 +1,20 @@
 --[[
     Living Survivors AI (Fork) - Project Zomboid Build 42
     Arquivo: 42/media/lua/client/LivingNpcMapPrint.lua
-    Descricao: Renderizador estilizado em memoria com graficos reais do jogo (projecao isometrica
-               estritamente no andar atual floorZ, ignorando tetos/telhados).
-               Suporta multiplos mapas/camadas:
-                 - "combined" : Mundo + Zumbis + Itens + NPCs/Player
-                 - "render"   : Somente renderizacao do mundo (pisos, paredes, moveis, arvores, carros)
-                 - "zombies"  : Mapa tatico de zumbis (ameacas, linha de perseguicao, anel 3m, NPCs/Player)
-                 - "items"    : Mapa de itens no chao e em containers/corpos/porta-malas (icones reais)
-               Permite configurar resolucao em pixels e raio em blocos do jogo.
-               NAO grava arquivos em disco.
+    Descricao: Captura e renderizacao ortografica perpendicular (90 graus top-down)
+      usando as texturas/sprites reais dos pisos, overlays de chao, moveis, equipamentos,
+      arvores, veiculos, itens e entidades em memoria, ignorando tetos/telhados e sem
+      gravar arquivos no disco.
 --]]
 
-require "LivingJSON"
-require "LivingRoster"
-require "LivingSurvivorData"
-
-LivingNpcMapPrint = LivingNpcMapPrint or {}
 LivingWorldNPC = LivingWorldNPC or {}
-LivingNpcMapPrint._lastScenes = LivingNpcMapPrint._lastScenes or {}
+LivingNpcMapPrint = LivingNpcMapPrint or {}
 
 LivingNpcMapPrint.DEFAULT_RADIUS = 14
 LivingNpcMapPrint.MIN_RADIUS = 4
 LivingNpcMapPrint.MAX_RADIUS = 40
 
-LivingNpcMapPrint.DEFAULT_RESOLUTION = 560
+LivingNpcMapPrint.DEFAULT_RESOLUTION = 1024
 LivingNpcMapPrint.MIN_RESOLUTION = 256
 LivingNpcMapPrint.MAX_RESOLUTION = 1920
 
@@ -35,783 +25,1250 @@ LivingNpcMapPrint.MAP_MODES = {
     { id = "items",    label = "Itens" },
 }
 
-local function clampInt(v, minV, maxV, fallback)
-    local n = tonumber(v)
+LivingNpcMapPrint._lastScenes = LivingNpcMapPrint._lastScenes or {}
+LivingNpcMapPrint._uiTexCache = LivingNpcMapPrint._uiTexCache or {}
+
+local function clampInt(val, minV, maxV, fallback)
+    local n = tonumber(val)
     if not n then return fallback end
     n = math.floor(n + 0.5)
-    if n < minV then n = minV end
-    if n > maxV then n = maxV end
+    if n < minV then return minV end
+    if n > maxV then return maxV end
     return n
 end
 
-local function hsbToRgb(h, s, v)
-    h = (tonumber(h) or 0) % 1.0
-    s = math.max(0.0, math.min(1.0, tonumber(s) or 0))
-    v = math.max(0.0, math.min(1.0, tonumber(v) or 0.7))
-    if s <= 0.001 then
-        return v, v, v
-    end
-    local i = math.floor(h * 6.0)
-    local f = (h * 6.0) - i
-    local p = v * (1.0 - s)
-    local q = v * (1.0 - s * f)
-    local t = v * (1.0 - s * (1.0 - f))
-    local m = i % 6
-    if m == 0 then return v, t, p
-    elseif m == 1 then return q, v, p
-    elseif m == 2 then return p, v, t
-    elseif m == 3 then return p, q, v
-    elseif m == 4 then return t, p, v
-    else return v, p, q end
+local function clampNum(val, minV, maxV)
+    if val < minV then return minV end
+    if val > maxV then return maxV end
+    return val
 end
 
-local function hasPropFlag(props, flag)
-    if not props or flag == nil then return false end
+local function getUiIconTex(path)
+    if not path or type(getTexture) ~= "function" then return nil end
+    local cached = LivingNpcMapPrint._uiTexCache[path]
+    if cached ~= nil then
+        return cached or nil
+    end
+    local ok, tex = pcall(getTexture, path)
+    if ok and tex then
+        LivingNpcMapPrint._uiTexCache[path] = tex
+        return tex
+    end
+    LivingNpcMapPrint._uiTexCache[path] = false
+    return nil
+end
+
+local function safeHasProp(props, flag)
+    if not props or not flag or type(props.has) ~= "function" then
+        return false
+    end
     local ok, res = pcall(props.has, props, flag)
     return ok and res == true
 end
 
-local function getSpriteNameSafe(spr)
-    if not spr then return "" end
-    local ok, name = pcall(spr.getName, spr)
-    if ok and name then
-        return string.lower(tostring(name))
+local function hsvToRgb(h, s, v)
+    h = (tonumber(h) or 0) % 1.0
+    s = clampNum(tonumber(s) or 0, 0.0, 1.0)
+    v = clampNum(tonumber(v) or 0.7, 0.0, 1.0)
+    if s <= 0.001 then return v, v, v end
+    local hh = h * 6.0
+    local i = math.floor(hh)
+    local f = hh - i
+    local p = v * (1.0 - s)
+    local q = v * (1.0 - s * f)
+    local t = v * (1.0 - s * (1.0 - f))
+    i = i % 6
+    if i == 0 then return v, t, p
+    elseif i == 1 then return q, v, p
+    elseif i == 2 then return p, v, t
+    elseif i == 3 then return p, q, v
+    elseif i == 4 then return t, p, v
+    else return v, p, q end
+end
+
+local function getObjectTint(obj, tintR, tintG, tintB)
+    local r = tonumber(tintR) or 1.0
+    local g = tonumber(tintG) or 1.0
+    local b = tonumber(tintB) or 1.0
+    if obj and type(obj.getCustomColor) == "function" then
+        local okC, cc = pcall(obj.getCustomColor, obj)
+        if okC and cc then
+            local cr = (type(cc.getR) == "function" and tonumber(cc:getR())) or tonumber(cc.r)
+            local cg = (type(cc.getG) == "function" and tonumber(cc:getG())) or tonumber(cc.g)
+            local cb = (type(cc.getB) == "function" and tonumber(cc:getB())) or tonumber(cc.b)
+            if cr and cg and cb and (cr + cg + cb) > 0.02 then
+                r = r * clampNum(cr, 0.15, 1.0)
+                g = g * clampNum(cg, 0.15, 1.0)
+                b = b * clampNum(cb, 0.15, 1.0)
+            end
+        end
     end
-    return ""
+    return r, g, b
 end
 
-local function getObjectTint(obj, spr)
-    local r, g, b, a = 1.0, 1.0, 1.0, 1.0
-    pcall(function()
-        if obj and type(obj.getCustomColor) == "function" then
-            local cc = obj:getCustomColor()
-            if cc then
-                local cr, cg, cb = tonumber(cc:getR()), tonumber(cc:getG()), tonumber(cc:getB())
-                if cr and cg and cb and (cr > 0.01 or cg > 0.01 or cb > 0.01) then
-                    r, g, b = cr, cg, cb
-                    return
-                end
-            end
-        end
-        if spr and type(spr.getTintMod) == "function" then
-            local tm = spr:getTintMod()
-            if tm then
-                local tr, tg, tb = tonumber(tm:getR()), tonumber(tm:getG()), tonumber(tm:getB())
-                if tr and tg and tb and (tr > 0.01 or tg > 0.01 or tb > 0.01) then
-                    r, g, b = tr, tg, tb
-                end
-            end
-        end
-    end)
-    return math.max(0.1, math.min(1.0, r)), math.max(0.1, math.min(1.0, g)), math.max(0.1, math.min(1.0, b)), a
-end
-
-local function getSpriteTextureSafe(spr, dir)
+local function getSpriteTextureAndMetrics(spr, obj)
     if not spr then return nil end
+    local dir = IsoDirections and IsoDirections.N or nil
+    if obj and type(obj.getDir) == "function" then
+        local okD, d = pcall(obj.getDir, obj)
+        if okD and d ~= nil then
+            dir = d
+        end
+    end
     local tex = nil
-    local ok, res = pcall(function()
-        return spr:getTextureForCurrentFrame(dir or (IsoDirections and IsoDirections.N))
-    end)
-    if ok and res then
-        tex = res
-    else
-        pcall(function()
-            tex = spr:getTextureForCurrentFrame(IsoDirections and IsoDirections.N)
-        end)
+    if type(spr.getTextureForCurrentFrame) == "function" then
+        if obj then
+            local okT, t = pcall(spr.getTextureForCurrentFrame, spr, dir, obj)
+            if okT and t then tex = t end
+        end
+        if not tex and dir ~= nil then
+            local okT2, t2 = pcall(spr.getTextureForCurrentFrame, spr, dir)
+            if okT2 and t2 then tex = t2 end
+        end
+        if not tex and IsoDirections and IsoDirections.N then
+            local okT3, t3 = pcall(spr.getTextureForCurrentFrame, spr, IsoDirections.N)
+            if okT3 and t3 then tex = t3 end
+        end
     end
-    return tex
-end
-
-local function buildSpriteDrawCmd(tex, tileCenterX, tileCenterY, tileW, objOffX, objOffY, r, g, b, a)
+    if not tex and obj and type(obj.getTextureName) == "function" then
+        local okN, tName = pcall(obj.getTextureName, obj)
+        if okN and type(tName) == "string" and tName ~= "" then
+            tex = getUiIconTex(tName)
+        end
+    end
     if not tex then return nil end
-    local tw, th, origW, origH, tOffX, tOffY = 0, 0, 128, 256, 0, 0
-    local okDim = pcall(function()
-        tw = tonumber(tex:getWidth()) or 0
-        th = tonumber(tex:getHeight()) or 0
-        origW = tonumber(tex:getWidthOrig()) or tw
-        origH = tonumber(tex:getHeightOrig()) or th
-        tOffX = tonumber(tex:getOffsetX()) or 0
-        tOffY = tonumber(tex:getOffsetY()) or 0
-    end)
-    if not okDim or tw <= 0 or th <= 0 then
-        return nil
-    end
 
-    local scale = tileW / 128.0
-    local texScale = (origW == 64 and origH == 128) and 2.0 or 1.0
-    local sprScale = scale * texScale
+    local tw = (type(tex.getWidth) == "function" and tonumber(tex:getWidth())) or 0
+    local th = (type(tex.getHeight) == "function" and tonumber(tex:getHeight())) or 0
+    if tw <= 0 or th <= 0 then return nil end
 
-    local anchorX, anchorY
-    if origW > 128 or origH > 256 then
-        -- Sprites jumbo (ex.: arvores grandes): centraliza na largura e alinha base ao chao
-        anchorX = origW * 0.5
-        anchorY = origH - 32.0
+    local origW = (type(tex.getWidthOrig) == "function" and tonumber(tex:getWidthOrig())) or tw
+    local origH = (type(tex.getHeightOrig) == "function" and tonumber(tex:getHeightOrig())) or th
+    local offX = (type(tex.getOffsetX) == "function" and tonumber(tex:getOffsetX())) or 0
+    local offY = (type(tex.getOffsetY) == "function" and tonumber(tex:getOffsetY())) or 0
+
+    local bareDiamond = (origH > 0 and origH <= 68 and origW > 0 and origW <= 132)
+    local s2
+    if bareDiamond then
+        s2 = (origW <= 68) and 2.0 or 1.0
     else
-        anchorX = (tonumber(objOffX) or 64.0) / texScale
-        anchorY = ((tonumber(objOffY) or 192.0) + 32.0) / texScale
+        s2 = (origW > 0 and origH > 0 and origW <= 64 and origH <= 128) and 2.0 or 1.0
     end
 
-    local px = tileCenterX - (anchorX - tOffX) * sprScale
-    local py = tileCenterY - (anchorY - tOffY) * sprScale
-    local pw = tw * sprScale
-    local ph = th * sprScale
+    local pX0 = offX * s2
+    local pY0 = offY * s2
+    local pX1 = pX0 + tw * s2
+    local pY1 = pY0 + th * s2
 
-    return {
-        tex = tex,
-        px = px,
-        py = py,
-        pw = pw,
-        ph = ph,
-        r = r or 1.0,
-        g = g or 1.0,
-        b = b or 1.0,
-        a = a or 1.0,
-    }
+    local pxCenter, pyDiamondTop
+    if bareDiamond then
+        pxCenter = math.max(128.0, origW * s2) * 0.5
+        pyDiamondTop = 0.0
+    else
+        local canW = math.max(128.0, origW * s2)
+        local canH = math.max(256.0, origH * s2)
+        pxCenter = canW * 0.5
+        pyDiamondTop = canH - 64.0
+    end
+
+    return tex, pX0, pY0, pX1, pY1, tw * s2, th * s2, pxCenter, pyDiamondTop
 end
 
-local function worldToCanvasIso(wx, wy, camX, camY, resPx, tileW, tileH)
-    local dx = wx - camX
-    local dy = wy - camY
-    local sx = (resPx * 0.5) + (dx - dy) * (tileW * 0.5)
-    local sy = (resPx * 0.5) + (dx + dy) * (tileH * 0.5)
-    return sx, sy
+-- Transforma coordenada no espaco do sprite isometrico 2x (px, py) em coordenada local do tile 90 graus (lx, ly).
+-- Piso isometrico ocupa o losango [(64,192), (128,224), (64,256), (0,224)].
+local function spritePxToLocalXY(px, py, pxCenter, pyDiamondTop)
+    local dx = (px - pxCenter) / 64.0
+    local dy = (py - pyDiamondTop) / 32.0
+    return (dx + dy) * 0.5, (dy - dx) * 0.5
 end
 
-local function isGroundObject(obj, idx, floorObj, sprName)
-    if idx == 0 or (floorObj ~= nil and obj == floorObj) then
+local function isDoorObj(obj)
+    if not obj then return false end
+    if instanceof and (instanceof(obj, "IsoDoor") or (instanceof(obj, "IsoThumpable") and type(obj.isDoor) == "function" and obj:isDoor())) then
         return true
     end
-    local props = obj and type(obj.getProperties) == "function" and obj:getProperties() or nil
-    if IsoFlagType then
-        if hasPropFlag(props, IsoFlagType.solidfloor)
-            or hasPropFlag(props, IsoFlagType.floorOverlay) then
+    local spr = type(obj.getSprite) == "function" and obj:getSprite() or nil
+    local props = spr and type(spr.getProperties) == "function" and spr:getProperties() or nil
+    if IsoFlagType and (safeHasProp(props, IsoFlagType.doorN) or safeHasProp(props, IsoFlagType.doorW)) then
+        return true
+    end
+    local name = spr and type(spr.getName) == "function" and string.lower(tostring(spr:getName() or "")) or ""
+    if string.find(name, "fixtures_doors_", 1, true) then
+        return true
+    end
+    return false
+end
+
+local function isEdgeOpenState(obj)
+    if not obj then return false end
+    if type(obj.IsOpen) == "function" then
+        local ok, open = pcall(obj.IsOpen, obj)
+        if ok and open == true then return true end
+    end
+    if type(obj.isOpen) == "function" then
+        local ok, open = pcall(obj.isOpen, obj)
+        if ok and open == true then return true end
+    end
+    return false
+end
+
+local function isWindowBarricaded(obj)
+    if not obj then return false end
+    if type(obj.isBarricaded) == "function" then
+        local ok, res = pcall(obj.isBarricaded, obj)
+        if ok and res == true then return true end
+    end
+    return false
+end
+
+local function isCeilingOrRoofOrWallAttachment(obj, spr, props, lowerName)
+    if instanceof and (instanceof(obj, "IsoCurtain") or instanceof(obj, "IsoLightSwitch")) then
+        return true
+    end
+    if IsoFlagType and props then
+        if safeHasProp(props, IsoFlagType.attachedCeiling)
+            or safeHasProp(props, IsoFlagType.WallOverlay)
+            or safeHasProp(props, IsoFlagType.attachedN)
+            or safeHasProp(props, IsoFlagType.attachedS)
+            or safeHasProp(props, IsoFlagType.attachedE)
+            or safeHasProp(props, IsoFlagType.attachedW)
+            or safeHasProp(props, IsoFlagType.attachedNW)
+            or safeHasProp(props, IsoFlagType.attachedSE)
+        then
             return true
         end
     end
-    if sprName ~= "" then
-        if string.find(sprName, "floors_", 1, true)
-            or string.find(sprName, "blends_natural", 1, true)
-            or string.find(sprName, "blends_street", 1, true)
-            or string.find(sprName, "street_decoration", 1, true)
-            or string.find(sprName, "overlay_blood", 1, true)
-            or string.find(sprName, "overlay_grime_floor", 1, true) then
+    if lowerName ~= "" then
+        if string.find(lowerName, "roof", 1, true)
+            or string.find(lowerName, "ceiling", 1, true)
+            or string.find(lowerName, "lighting_indoor", 1, true)
+            or string.find(lowerName, "lighting_outdoor", 1, true)
+            or string.find(lowerName, "fixtures_lighting", 1, true)
+            or string.find(lowerName, "walls_decoration", 1, true)
+            or string.find(lowerName, "curtain", 1, true)
+            or string.find(lowerName, "blind", 1, true)
+            or string.find(lowerName, "awning", 1, true)
+            or string.find(lowerName, "overhang", 1, true)
+            or string.find(lowerName, "eave", 1, true)
+            or string.find(lowerName, "rafter", 1, true)
+            or string.find(lowerName, "signs_", 1, true)
+        then
             return true
         end
     end
     return false
 end
 
-local function buildVehicleVisual(veh, camX, camY, resPx, tileW, tileH)
-    local vx, vy, vz = 0, 0, 0
-    local halfW, halfL, height = 0.9, 2.05, 1.35
-    local fx, fy = 0.0, 1.0
-    local vr, vg, vb = 0.42, 0.54, 0.68
-
-    pcall(function()
-        vx = tonumber(veh:getX()) or 0
-        vy = tonumber(veh:getY()) or 0
-        vz = tonumber(veh:getZ()) or 0
-        local script = type(veh.getScript) == "function" and veh:getScript() or nil
-        local ext = script and type(script.getExtents) == "function" and script:getExtents() or nil
-        if ext then
-            halfW = math.max(0.55, (tonumber(ext:x()) or 1.8) * 0.5)
-            halfL = math.max(1.1, (tonumber(ext:z()) or 4.1) * 0.5)
-            height = math.max(0.8, tonumber(ext:y()) or 1.35)
+local function isStructuralEdgeObject(obj, spr, props, lowerName)
+    if instanceof then
+        if instanceof(obj, "IsoDoor") or instanceof(obj, "IsoWindow") or instanceof(obj, "IsoWindowFrame") then
+            return true
         end
-        if type(veh.getForwardVector) == "function" and Vector3f then
-            local fv = veh:getForwardVector(Vector3f.new())
-            if fv then
-                local x2 = tonumber(fv:x()) or 0
-                local y2 = tonumber(fv:z()) or 1
-                local len = math.sqrt(x2 * x2 + y2 * y2)
-                if len > 0.001 then
-                    fx = x2 / len
-                    fy = y2 / len
+        if instanceof(obj, "IsoThumpable") then
+            if (type(obj.isDoor) == "function" and obj:isDoor())
+                or (type(obj.isWindow) == "function" and obj:isWindow())
+                or (type(obj.isHoppable) == "function" and obj:isHoppable())
+                or (type(obj.isWall) == "function" and obj:isWall())
+            then
+                return true
+            end
+        end
+    end
+    if IsoFlagType and props then
+        if safeHasProp(props, IsoFlagType.WallN)
+            or safeHasProp(props, IsoFlagType.WallW)
+            or safeHasProp(props, IsoFlagType.WallNW)
+            or safeHasProp(props, IsoFlagType.WallSE)
+            or safeHasProp(props, IsoFlagType.WallNTrans)
+            or safeHasProp(props, IsoFlagType.WallWTrans)
+            or safeHasProp(props, IsoFlagType.DoorWallN)
+            or safeHasProp(props, IsoFlagType.DoorWallW)
+            or safeHasProp(props, IsoFlagType.WindowN)
+            or safeHasProp(props, IsoFlagType.windowN)
+            or safeHasProp(props, IsoFlagType.WindowW)
+            or safeHasProp(props, IsoFlagType.windowW)
+            or safeHasProp(props, IsoFlagType.doorN)
+            or safeHasProp(props, IsoFlagType.doorW)
+            or safeHasProp(props, IsoFlagType.HoppableN)
+            or safeHasProp(props, IsoFlagType.HoppableW)
+            or safeHasProp(props, IsoFlagType.TallHoppableN)
+            or safeHasProp(props, IsoFlagType.TallHoppableW)
+        then
+            return true
+        end
+    end
+    if lowerName ~= "" then
+        if string.sub(lowerName, 1, 6) == "walls_"
+            or string.sub(lowerName, 1, 8) == "fencing_"
+            or string.sub(lowerName, 1, 15) == "fixtures_doors_"
+            or string.sub(lowerName, 1, 17) == "fixtures_windows_"
+        then
+            return true
+        end
+    end
+    return false
+end
+
+local function isFloorLayerObject(obj, spr, props, lowerName)
+    if IsoFlagType and props then
+        if safeHasProp(props, IsoFlagType.solidfloor)
+            or safeHasProp(props, IsoFlagType.attachedFloor)
+            or safeHasProp(props, IsoFlagType.FloorOverlay)
+            or safeHasProp(props, IsoFlagType.IsFloorAttached)
+            or safeHasProp(props, IsoFlagType.FloorAttachmentN)
+            or safeHasProp(props, IsoFlagType.FloorAttachmentS)
+            or safeHasProp(props, IsoFlagType.FloorAttachmentE)
+            or safeHasProp(props, IsoFlagType.FloorAttachmentW)
+            or safeHasProp(props, IsoFlagType.floorS)
+            or safeHasProp(props, IsoFlagType.floorE)
+        then
+            return true
+        end
+    end
+    if lowerName ~= "" then
+        if string.sub(lowerName, 1, 7) == "floors_"
+            or string.sub(lowerName, 1, 7) == "blends_"
+            or string.sub(lowerName, 1, 7) == "street_"
+            or string.sub(lowerName, 1, 9) == "overlays_"
+            or string.find(lowerName, "d_streetcracks", 1, true)
+            or string.find(lowerName, "d_trash", 1, true)
+            or string.find(lowerName, "rugs", 1, true)
+            or string.find(lowerName, "blood", 1, true)
+        then
+            return true
+        end
+    end
+    return false
+end
+
+local function matchesDirObject(obj, isNorthEdge)
+    if not obj then return false end
+    if type(obj.getNorth) == "function" then
+        local okN, nVal = pcall(obj.getNorth, obj)
+        if okN and nVal ~= nil then
+            return (nVal == true) == isNorthEdge
+        end
+    end
+    local spr = type(obj.getSprite) == "function" and obj:getSprite() or nil
+    local props = spr and type(spr.getProperties) == "function" and spr:getProperties() or nil
+    if IsoFlagType and props then
+        if isNorthEdge then
+            return safeHasProp(props, IsoFlagType.WallN)
+                or safeHasProp(props, IsoFlagType.WallNTrans)
+                or safeHasProp(props, IsoFlagType.DoorWallN)
+                or safeHasProp(props, IsoFlagType.doorN)
+                or safeHasProp(props, IsoFlagType.WindowN)
+                or safeHasProp(props, IsoFlagType.windowN)
+                or safeHasProp(props, IsoFlagType.HoppableN)
+                or safeHasProp(props, IsoFlagType.TallHoppableN)
+                or safeHasProp(props, IsoFlagType.WallNW)
+        else
+            return safeHasProp(props, IsoFlagType.WallW)
+                or safeHasProp(props, IsoFlagType.WallWTrans)
+                or safeHasProp(props, IsoFlagType.DoorWallW)
+                or safeHasProp(props, IsoFlagType.doorW)
+                or safeHasProp(props, IsoFlagType.WindowW)
+                or safeHasProp(props, IsoFlagType.windowW)
+                or safeHasProp(props, IsoFlagType.HoppableW)
+                or safeHasProp(props, IsoFlagType.TallHoppableW)
+                or safeHasProp(props, IsoFlagType.WallNW)
+        end
+    end
+    return false
+end
+
+-- Inspeciona estritamente arestas direcionais entre sq (x, y) e seu vizinho ao Norte (x, y-1) ou Oeste (x-1, y).
+-- NAO usa sq:getWall(true), cutN/cutW ou collideN/collideW, que geram barras horizontais falsas em paredes verticais.
+local function inspectEdgeBetween(sq, adjSq, isNorthEdge)
+    if not sq then return nil end
+
+    -- 1. Porta direcional
+    local doorObj = nil
+    if adjSq and type(sq.getDoorTo) == "function" then
+        local okD, d = pcall(sq.getDoorTo, sq, adjSq)
+        if okD and d then doorObj = d end
+    end
+    if not doorObj and type(sq.getDoor) == "function" then
+        local okD2, d2 = pcall(sq.getDoor, sq, isNorthEdge)
+        if okD2 and d2 then doorObj = d2 end
+    end
+    if not doorObj and type(sq.getGarageDoor) == "function" then
+        local okG, gd = pcall(sq.getGarageDoor, sq, isNorthEdge)
+        if okG and gd then doorObj = gd end
+    end
+    if not doorObj and type(sq.getObjects) == "function" then
+        local objs = sq:getObjects()
+        if objs and type(objs.size) == "function" then
+            for i = 0, objs:size() - 1 do
+                local obj = objs:get(i)
+                if isDoorObj(obj) and matchesDirObject(obj, isNorthEdge) then
+                    doorObj = obj
+                    break
                 end
             end
         end
-        if type(veh.getColorHue) == "function" then
-            vr, vg, vb = hsbToRgb(veh:getColorHue(), veh:getColorSaturation(), veh:getColorValue())
-        end
-    end)
-
-    local rx, ry = -fy, fx
-    local function cornerPt(fwdSign, rightSign, elevPx)
-        local wx = vx + fx * (halfL * fwdSign) + rx * (halfW * rightSign)
-        local wy = vy + fy * (halfL * fwdSign) + ry * (halfW * rightSign)
-        local sx, sy = worldToCanvasIso(wx, wy, camX, camY, resPx, tileW, tileH)
-        return { x = sx, y = sy - (elevPx or 0) }
+    end
+    if doorObj then
+        return "door", isEdgeOpenState(doorObj), false, false
     end
 
-    local liftPx = height * tileW * 0.42
-    local gFL = cornerPt( 1, -1, 0)
-    local gFR = cornerPt( 1,  1, 0)
-    local gBR = cornerPt(-1,  1, 0)
-    local gBL = cornerPt(-1, -1, 0)
+    -- 2. Janela ou moldura de janela direcional
+    local winObj = nil
+    if adjSq then
+        if type(sq.getWindowTo) == "function" then
+            local okW, w = pcall(sq.getWindowTo, sq, adjSq)
+            if okW and w then winObj = w end
+        end
+        if not winObj and type(sq.getWindowThumpableTo) == "function" then
+            local okWT, wt = pcall(sq.getWindowThumpableTo, sq, adjSq)
+            if okWT and wt then winObj = wt end
+        end
+        if not winObj and type(sq.getWindowFrameTo) == "function" then
+            local okWF, wf = pcall(sq.getWindowFrameTo, sq, adjSq)
+            if okWF and wf then winObj = wf end
+        end
+    end
+    if winObj then
+        return "window", isEdgeOpenState(winObj), isWindowBarricaded(winObj), false
+    end
 
-    local rFL = cornerPt( 0.55, -0.82, liftPx)
-    local rFR = cornerPt( 0.55,  0.82, liftPx)
-    local rBR = cornerPt(-0.62,  0.82, liftPx)
-    local rBL = cornerPt(-0.62, -0.82, liftPx)
+    -- Inspeciona flags estritas dos sprites em sq
+    local foundWindowObj = nil
+    local foundWallObj = nil
+    local foundWallName = ""
+    local foundFenceObj = nil
 
-    local hFL = cornerPt( 1.0, -0.92, liftPx * 0.56)
-    local hFR = cornerPt( 1.0,  0.92, liftPx * 0.56)
-    local hBR = cornerPt(-1.0,  0.92, liftPx * 0.56)
-    local hBL = cornerPt(-1.0, -0.92, liftPx * 0.56)
-
-    local cx, cy = worldToCanvasIso(vx, vy, camX, camY, resPx, tileW, tileH)
-    return {
-        depth = vx + vy,
-        x = vx,
-        y = vy,
-        z = vz,
-        cx = cx,
-        cy = cy - liftPx * 0.45,
-        r = vr,
-        g = vg,
-        b = vb,
-        ground = { gFL, gFR, gBR, gBL },
-        body = { hFL, hFR, hBR, hBL },
-        roof = { rFL, rFR, rBR, rBL },
-        frontWindshield = { hFL, hFR, rFR, rFL },
-        scriptName = (veh.getScriptName and tostring(veh:getScriptName() or "Veiculo")) or "Veiculo"
-    }
-end
-
-local function collectContainerItems(container, outList, seenItems)
-    if not container then return 0 end
-    local added = 0
-    pcall(function()
-        local items = type(container.getItems) == "function" and container:getItems() or nil
-        if items and type(items.size) == "function" then
-            for i = 0, items:size() - 1 do
-                local it = items:get(i)
-                if it and not (seenItems and seenItems[it]) then
-                    if seenItems then seenItems[it] = true end
-                    table.insert(outList, it)
-                    added = added + 1
+    local objs = type(sq.getObjects) == "function" and sq:getObjects() or nil
+    if objs and type(objs.size) == "function" then
+        for i = 0, objs:size() - 1 do
+            local obj = objs:get(i)
+            local spr = obj and type(obj.getSprite) == "function" and obj:getSprite() or nil
+            local props = spr and type(spr.getProperties) == "function" and spr:getProperties() or nil
+            local sName = spr and type(spr.getName) == "function" and string.lower(tostring(spr:getName() or "")) or ""
+            if props and IsoFlagType then
+                if isNorthEdge then
+                    if safeHasProp(props, IsoFlagType.WindowN) or safeHasProp(props, IsoFlagType.windowN)
+                        or (instanceof and instanceof(obj, "IsoWindow") and matchesDirObject(obj, true))
+                        or (instanceof and instanceof(obj, "IsoWindowFrame") and matchesDirObject(obj, true))
+                    then
+                        foundWindowObj = obj
+                        break
+                    elseif safeHasProp(props, IsoFlagType.WallN)
+                        or safeHasProp(props, IsoFlagType.WallNTrans)
+                        or safeHasProp(props, IsoFlagType.DoorWallN)
+                        or safeHasProp(props, IsoFlagType.WallNW)
+                    then
+                        foundWallObj = obj
+                        foundWallName = sName
+                    elseif safeHasProp(props, IsoFlagType.HoppableN) or safeHasProp(props, IsoFlagType.TallHoppableN) then
+                        foundFenceObj = obj
+                    end
+                else
+                    if safeHasProp(props, IsoFlagType.WindowW) or safeHasProp(props, IsoFlagType.windowW)
+                        or (instanceof and instanceof(obj, "IsoWindow") and matchesDirObject(obj, false))
+                        or (instanceof and instanceof(obj, "IsoWindowFrame") and matchesDirObject(obj, false))
+                    then
+                        foundWindowObj = obj
+                        break
+                    elseif safeHasProp(props, IsoFlagType.WallW)
+                        or safeHasProp(props, IsoFlagType.WallWTrans)
+                        or safeHasProp(props, IsoFlagType.DoorWallW)
+                        or safeHasProp(props, IsoFlagType.WallNW)
+                    then
+                        foundWallObj = obj
+                        foundWallName = sName
+                    elseif safeHasProp(props, IsoFlagType.HoppableW) or safeHasProp(props, IsoFlagType.TallHoppableW) then
+                        foundFenceObj = obj
+                    end
                 end
             end
         end
-    end)
-    return added
+    end
+
+    if foundWindowObj then
+        return "window", isEdgeOpenState(foundWindowObj), isWindowBarricaded(foundWindowObj), false
+    end
+
+    if foundWallObj then
+        local isBurnt = string.find(foundWallName, "burnt", 1, true) ~= nil
+        return "wall", false, false, isBurnt
+    end
+
+    if foundFenceObj then
+        return "fence", false, false, false
+    end
+
+    -- Verifica cercas hoppable direcionais se IsoGridSquare expor isHoppableTo
+    if adjSq and type(sq.isHoppableTo) == "function" then
+        local okH, isHop = pcall(sq.isHoppableTo, sq, adjSq)
+        if okH and isHop == true then
+            return "fence", false, false, false
+        end
+    end
+
+    return nil
 end
 
-local function itemDisplayScore(item)
-    if not item then return 0 end
-    local score = 1
-    pcall(function()
-        if type(instanceof) == "function" then
-            if instanceof(item, "HandWeapon") then
-                score = item.isRanged and item:isRanged() and 10 or 8
-            elseif instanceof(item, "InventoryContainer") then
-                score = 7
-            elseif instanceof(item, "Food") then
-                score = 5
-            elseif instanceof(item, "DrainableComboItem") then
-                score = 4
+local function collectContainerSummary(container)
+    if not container or type(container.getItems) ~= "function" then return nil end
+    local okI, items = pcall(container.getItems, container)
+    if not okI or not items or type(items.size) ~= "function" then return nil end
+    local count = items:size()
+    if count <= 0 then return nil end
+    local preview = {}
+    local limit = math.min(count, 4)
+    for i = 0, limit - 1 do
+        table.insert(preview, items:get(i))
+    end
+    return { total = count, topItems = preview }
+end
+
+local function getEntityForwardXY(ch)
+    local fx, fy = 0, 1
+    local okF, fv = pcall(function() return ch:getForwardDirection() end)
+    if okF and fv then
+        local vx, vy = tonumber(fv:getX()), tonumber(fv:getY())
+        if vx and vy then
+            local len = math.sqrt(vx * vx + vy * vy)
+            if len > 0.01 then return vx / len, vy / len end
+        end
+    end
+    if type(ch.getDir) == "function" then
+        local okD, d = pcall(ch.getDir, ch)
+        if okD and d then
+            if type(d.dx) == "function" and type(d.dy) == "function" then
+                local vx, vy = tonumber(d:dx()), tonumber(d:dy())
+                if vx and vy and (vx ~= 0 or vy ~= 0) then
+                    local len = math.sqrt(vx * vx + vy * vy)
+                    return vx / len, vy / len
+                end
             end
         end
-    end)
-    return score
-end
-
-local function pickTopRepresentativeItems(items, maxCount)
-    if not items or #items == 0 then return {} end
-    local copy = {}
-    for _, it in ipairs(items) do
-        table.insert(copy, { item = it, score = itemDisplayScore(it) })
     end
-    table.sort(copy, function(a, b) return a.score > b.score end)
-    local out = {}
-    for i = 1, math.min(maxCount or 2, #copy) do
-        table.insert(out, copy[i].item)
-    end
-    return out
+    return fx, fy
 end
 
 function LivingNpcMapPrint.captureSceneData(survivorId, opts)
-    local npcId = survivorId
-    local ch = npcId and LivingWorldNPC.findExistingCompanion(npcId) or nil
-    if not ch or ch:isDead() then
-        return nil, "NPC alvo nao esta ativo no mapa."
-    end
-
+    local ch = LivingWorldNPC.findExistingCompanion(survivorId)
+    local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+        or (type(getPlayer) == "function" and getPlayer() or nil)
     local cell = type(getCell) == "function" and getCell() or nil
     if not cell then
-        return nil, "IsoCell indisponivel."
+        return nil, "Celula do mundo ainda nao carregada."
     end
 
-    local radius = clampInt(opts and opts.radius, LivingNpcMapPrint.MIN_RADIUS, LivingNpcMapPrint.MAX_RADIUS, LivingNpcMapPrint.DEFAULT_RADIUS)
-    local resPx = clampInt(opts and opts.resolution, LivingNpcMapPrint.MIN_RESOLUTION, LivingNpcMapPrint.MAX_RESOLUTION, LivingNpcMapPrint.DEFAULT_RESOLUTION)
+    local savedRes = (survivorId and type(LivingWorldNPC.getNpcMapResolution) == "function")
+        and LivingWorldNPC.getNpcMapResolution(survivorId)
+        or LivingNpcMapPrint.DEFAULT_RESOLUTION
+    local savedRad = (survivorId and type(LivingWorldNPC.getNpcMapRadius) == "function")
+        and LivingWorldNPC.getNpcMapRadius(survivorId)
+        or LivingNpcMapPrint.DEFAULT_RADIUS
 
-    local tileW = resPx / (radius * 1.45)
-    local tileH = tileW * 0.5
+    local radius = clampInt(opts and opts.radius, LivingNpcMapPrint.MIN_RADIUS, LivingNpcMapPrint.MAX_RADIUS, savedRad)
+    local resPx = clampInt(opts and opts.resolution, LivingNpcMapPrint.MIN_RESOLUTION, LivingNpcMapPrint.MAX_RESOLUTION, savedRes)
 
-    local npcX = tonumber(ch:getX()) or 0
-    local npcY = tonumber(ch:getY()) or 0
-    local floorZ = math.floor((tonumber(ch:getZ()) or 0) + 0.5)
-    local camX = npcX
-    local camY = npcY
-
-    local centerTileX = math.floor(npcX)
-    local centerTileY = math.floor(npcY)
-    local scanPad = math.ceil(radius * 2.35) + 3
-
-    local minWx, maxWx = centerTileX - scanPad, centerTileX + scanPad
-    local minWy, maxWy = centerTileY - scanPad, centerTileY + scanPad
-
-    pcall(function()
-        local cm = type(cell.getChunkMap) == "function" and cell:getChunkMap(0) or nil
-        if cm then
-            local cxMin = cm.getWorldXMinTiles and cm:getWorldXMinTiles()
-            local cyMin = cm.getWorldYMinTiles and cm:getWorldYMinTiles()
-            local cW = cell.getWidthInTiles and cell:getWidthInTiles()
-            local cH = cell.getHeightInTiles and cell:getHeightInTiles()
-            if cxMin and cW then
-                minWx = math.max(minWx, cxMin)
-                maxWx = math.min(maxWx, cxMin + cW - 1)
-            end
-            if cyMin and cH then
-                minWy = math.max(minWy, cyMin)
-                maxWy = math.min(maxWy, cyMin + cH - 1)
-            end
+    if survivorId then
+        if opts and opts.resolution ~= nil and type(LivingWorldNPC.setNpcMapResolution) == "function" then
+            resPx = LivingWorldNPC.setNpcMapResolution(survivorId, resPx)
         end
-    end)
+        if opts and opts.radius ~= nil and type(LivingWorldNPC.setNpcMapRadius) == "function" then
+            radius = LivingWorldNPC.setNpcMapRadius(survivorId, radius)
+        end
+    end
 
-    local s = LivingSurvivorData.getOrCreateSurvivor(npcId)
-    local npcName = tostring((s and s.fullname) or npcId)
+    local centerX, centerY, centerZ
+    if ch and not ch:isDead() then
+        centerX, centerY, centerZ = ch:getX(), ch:getY(), ch:getZ()
+    elseif player then
+        centerX, centerY, centerZ = player:getX(), player:getY(), player:getZ()
+    else
+        local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+        if s and s.worldPos and s.worldPos.x then
+            centerX, centerY, centerZ = tonumber(s.worldPos.x), tonumber(s.worldPos.y), tonumber(s.worldPos.z) or 0
+        end
+    end
+    if not centerX or not centerY then
+        return nil, "Posicao do NPC indisponivel."
+    end
 
-    local floorDraws = {}
-    local objectItems = {}
+    local floorZ = math.floor((centerZ or 0) + 0.5)
+    local spanTiles = radius * 2 + 1
+    local tilePx = resPx / spanTiles
+    local halfRes = resPx * 0.5
+
+    local function worldToOrthoPx(wx, wy)
+        local sx = halfRes + (wx - centerX) * tilePx
+        local sy = halfRes + (wy - centerY) * tilePx
+        return sx, sy
+    end
+
+    local minGX = math.floor(centerX) - radius - 1
+    local maxGX = math.floor(centerX) + radius + 1
+    local minGY = math.floor(centerY) - radius - 1
+    local maxGY = math.floor(centerY) + radius + 1
+
+    local floorQuads = {}
+    local floorGridMarks = {}
+    local bloodSpots = {}
+    local baseProps = {}
+    local surfaceProps = {}
+    local treeProps = {}
+    local edgeLines = {}
     local vehicles = {}
     local corpses = {}
     local worldItems = {}
     local itemContainers = {}
-    local seenVehicles = {}
-    local seenContItems = {}
+    local entities = {}
+
+    local seenEdgeKeys = {}
+    local seenVehicleIds = {}
+    local seenCorpseIds = {}
+    local totalContainerItems = 0
     local counts = {
+        floors = 0,
+        props = 0,
+        doors = 0,
+        windows = 0,
+        walls = 0,
+        fences = 0,
+        vehicles = 0,
         zombies = 0,
         chasingZombies = 0,
         npcs = 0,
-        doors = 0,
-        windows = 0,
-        corpses = 0,
-        vehicles = 0,
         worldItems = 0,
         containerItems = 0,
-        containers = 0,
+        corpses = 0,
     }
 
-    local marginX = tileW * 1.8
-    local marginTop = tileH * 3.0
-    local marginBottom = tileH * 8.0
-
-    for wy = minWy, maxWy do
-        for wx = minWx, maxWx do
-            local sx, sy = worldToCanvasIso(wx + 0.5, wy + 0.5, camX, camY, resPx, tileW, tileH)
-            if sx >= -marginX and sx <= (resPx + marginX)
-                and sy >= -marginTop and sy <= (resPx + marginBottom) then
-                local sq = cell:getGridSquare(wx, wy, floorZ)
-                if sq then
-                    local tileDepth = wx + wy
-                    local floorObj = type(sq.getFloor) == "function" and sq:getFloor() or nil
-                    local objs = type(sq.getObjects) == "function" and sq:getObjects() or nil
-                    local squareContItems = {}
-                    local objOrder = 0
-
-                    if objs and type(objs.size) == "function" then
-                        for i = 0, objs:size() - 1 do
-                            local obj = objs:get(i)
-                            if obj and not (type(instanceof) == "function" and instanceof(obj, "IsoDeadBody")) then
-                                objOrder = objOrder + 1
-                                pcall(function()
-                                    if (type(instanceof) == "function" and instanceof(obj, "IsoDoor"))
-                                        or (type(obj.isDoor) == "function" and obj:isDoor()) then
-                                        counts.doors = counts.doors + 1
-                                    elseif type(instanceof) == "function" and instanceof(obj, "IsoWindow") then
-                                        counts.windows = counts.windows + 1
-                                    end
-                                end)
-
-                                local spr = type(obj.getSprite) == "function" and obj:getSprite() or nil
-                                local sprName = getSpriteNameSafe(spr)
-                                local dir = (type(obj.getDir) == "function" and obj:getDir()) or (IsoDirections and IsoDirections.N)
-                                local objOffX = (type(obj.getOffsetX) == "function" and obj:getOffsetX()) or 64.0
-                                local objOffY = (type(obj.getOffsetY) == "function" and obj:getOffsetY()) or 192.0
-                                local isTree = (type(instanceof) == "function" and instanceof(obj, "IsoTree"))
-                                local isGround = isGroundObject(obj, i, floorObj, sprName)
-                                local alpha = isTree and 0.90 or 1.0
-
-                                if spr then
-                                    local tex = getSpriteTextureSafe(spr, dir)
-                                    if tex then
-                                        local r, g, b, _ = getObjectTint(obj, spr)
-                                        local cmd = buildSpriteDrawCmd(tex, sx, sy, tileW, objOffX, objOffY, r, g, b, alpha)
-                                        if cmd then
-                                            if isGround then
-                                                table.insert(floorDraws, cmd)
-                                            else
-                                                table.insert(objectItems, {
-                                                    kind = "sprite",
-                                                    depth = tileDepth,
-                                                    sub = objOrder,
-                                                    cmd = cmd
-                                                })
-                                            end
-                                        end
-                                    end
-                                end
-
-                                -- Overlay sprite (ex.: prateleiras com itens, musgo, rachaduras)
-                                pcall(function()
-                                    local ovSpr = type(obj.getOverlaySprite) == "function" and obj:getOverlaySprite() or nil
-                                    if ovSpr then
-                                        local ovTex = getSpriteTextureSafe(ovSpr, dir)
-                                        if ovTex then
-                                            local ovCol = type(obj.getOverlaySpriteColor) == "function" and obj:getOverlaySpriteColor() or nil
-                                            local r, g, b = 1.0, 1.0, 1.0
-                                            if ovCol then
-                                                r = tonumber(ovCol:getR()) or 1.0
-                                                g = tonumber(ovCol:getG()) or 1.0
-                                                b = tonumber(ovCol:getB()) or 1.0
-                                            end
-                                            local cmd = buildSpriteDrawCmd(ovTex, sx, sy, tileW, objOffX, objOffY, r, g, b, alpha)
-                                            if cmd then
-                                                if isGround then
-                                                    table.insert(floorDraws, cmd)
-                                                else
-                                                    objOrder = objOrder + 1
-                                                    table.insert(objectItems, { kind = "sprite", depth = tileDepth, sub = objOrder, cmd = cmd })
-                                                end
-                                            end
-                                        end
-                                    end
-                                end)
-
-                                -- Attached anim sprites (ex.: cortinas, sangue, detalhes de parede)
-                                pcall(function()
-                                    local att = type(obj.getAttachedAnimSprite) == "function" and obj:getAttachedAnimSprite() or nil
-                                    if att and type(att.size) == "function" then
-                                        for ai = 0, att:size() - 1 do
-                                            local inst = att:get(ai)
-                                            local pSpr = inst and type(inst.getParentSprite) == "function" and inst:getParentSprite() or nil
-                                            if pSpr then
-                                                local aTex = getSpriteTextureSafe(pSpr, dir)
-                                                if aTex then
-                                                    local r = (inst.getTintR and tonumber(inst:getTintR())) or 1.0
-                                                    local g = (inst.getTintG and tonumber(inst:getTintG())) or 1.0
-                                                    local b = (inst.getTintB and tonumber(inst:getTintB())) or 1.0
-                                                    local aa = (inst.alpha and tonumber(inst.alpha)) or 1.0
-                                                    local cmd = buildSpriteDrawCmd(aTex, sx, sy, tileW, objOffX, objOffY, r, g, b, aa * alpha)
-                                                    if cmd then
-                                                        if isGround then
-                                                            table.insert(floorDraws, cmd)
-                                                        else
-                                                            objOrder = objOrder + 1
-                                                            table.insert(objectItems, { kind = "sprite", depth = tileDepth, sub = objOrder, cmd = cmd })
-                                                        end
-                                                    end
-                                                end
-                                            end
-                                        end
-                                    end
-                                end)
-
-                                -- Containers do objeto
-                                pcall(function()
-                                    if type(obj.getContainer) == "function" then
-                                        local cont = obj:getContainer()
-                                        if cont then
-                                            collectContainerItems(cont, squareContItems, seenContItems)
-                                        end
-                                    end
-                                    if type(obj.getSecondaryContainer) == "function" then
-                                        local cont2 = obj:getSecondaryContainer()
-                                        if cont2 then
-                                            collectContainerItems(cont2, squareContItems, seenContItems)
-                                        end
-                                    end
-                                end)
-                            end
-                        end
-                    end
-
-                    -- Itens caidos diretamente no chao
-                    pcall(function()
-                        local wObjs = type(sq.getWorldObjects) == "function" and sq:getWorldObjects() or nil
-                        if wObjs and type(wObjs.size) == "function" then
-                            for wi = 0, wObjs:size() - 1 do
-                                local wo = wObjs:get(wi)
-                                local it = wo and type(wo.getItem) == "function" and wo:getItem() or nil
-                                if it then
-                                    local ix = (type(wo.getWorldPosX) == "function" and wo:getWorldPosX()) or (wx + 0.5)
-                                    local iy = (type(wo.getWorldPosY) == "function" and wo:getWorldPosY()) or (wy + 0.5)
-                                    local isx, isy = worldToCanvasIso(ix, iy, camX, camY, resPx, tileW, tileH)
-                                    counts.worldItems = counts.worldItems + 1
-                                    table.insert(worldItems, {
-                                        item = it,
-                                        tex = it.getTex and it:getTex() or nil,
-                                        sx = isx,
-                                        sy = isy,
-                                        depth = ix + iy,
-                                        name = (it.getDisplayName and tostring(it:getDisplayName() or "")) or ""
-                                    })
-                                end
-                            end
-                        end
-                    end)
-
-                    -- Cadaveres e itens dentro deles
-                    pcall(function()
-                        local dbs = type(sq.getDeadBodys) == "function" and sq:getDeadBodys() or nil
-                        if dbs and type(dbs.size) == "function" then
-                            for di = 0, dbs:size() - 1 do
-                                local db = dbs:get(di)
-                                if db then
-                                    local dx = tonumber(db:getX()) or (wx + 0.5)
-                                    local dy = tonumber(db:getY()) or (wy + 0.5)
-                                    local dsx, dsy = worldToCanvasIso(dx, dy, camX, camY, resPx, tileW, tileH)
-                                    counts.corpses = counts.corpses + 1
-                                    table.insert(corpses, { sx = dsx, sy = dsy, depth = dx + dy })
-                                    if type(db.getContainer) == "function" and db:getContainer() then
-                                        collectContainerItems(db:getContainer(), squareContItems, seenContItems)
-                                    end
-                                end
-                            end
-                        end
-                    end)
-
-                    if #squareContItems > 0 then
-                        counts.containers = counts.containers + 1
-                        counts.containerItems = counts.containerItems + #squareContItems
-                        table.insert(itemContainers, {
-                            sx = sx,
-                            sy = sy,
-                            total = #squareContItems,
-                            topItems = pickTopRepresentativeItems(squareContItems, 2),
-                        })
-                    end
-
-                    -- Veiculo estacionado no quadrado
-                    pcall(function()
-                        local veh = type(sq.getVehicleContainer) == "function" and sq:getVehicleContainer() or nil
-                        if veh and not seenVehicles[veh] then
-                            seenVehicles[veh] = true
-                            local vz = math.floor((tonumber(veh:getZ()) or 0) + 0.5)
-                            if vz == floorZ then
-                                counts.vehicles = counts.vehicles + 1
-                                local vVis = buildVehicleVisual(veh, camX, camY, resPx, tileW, tileH)
-                                table.insert(vehicles, vVis)
-                                table.insert(objectItems, { kind = "vehicle", depth = vVis.depth, sub = 900, veh = vVis })
-
-                                -- Itens no porta-malas / assentos / porta-luvas
-                                local vContItems = {}
-                                if type(veh.getPartCount) == "function" and type(veh.getPartByIndex) == "function" then
-                                    for pi = 0, veh:getPartCount() - 1 do
-                                        local part = veh:getPartByIndex(pi)
-                                        local pCont = part and type(part.getItemContainer) == "function" and part:getItemContainer() or nil
-                                        if pCont then
-                                            collectContainerItems(pCont, vContItems, seenContItems)
-                                        end
-                                    end
-                                end
-                                if #vContItems > 0 then
-                                    counts.containers = counts.containers + 1
-                                    counts.containerItems = counts.containerItems + #vContItems
-                                    table.insert(itemContainers, {
-                                        sx = vVis.cx,
-                                        sy = vVis.cy,
-                                        total = #vContItems,
-                                        topItems = pickTopRepresentativeItems(vContItems, 2),
-                                        isVehicle = true,
-                                    })
-                                end
-                            end
-                        end
-                    end)
-                end
-            end
+    local sqCache = {}
+    for gy = minGY, maxGY do
+        local row = {}
+        sqCache[gy] = row
+        for gx = minGX, maxGX do
+            row[gx] = cell:getGridSquare(gx, gy, floorZ)
         end
     end
 
-    -- Entidades (Player, NPCs, Zumbis) no plano floorZ
-    local entities = {}
-    local function addEntity(kind, entObj, label, isFemale)
-        if not entObj then return end
-        local ex = tonumber(entObj:getX()) or 0
-        local ey = tonumber(entObj:getY()) or 0
-        local ez = math.floor((tonumber(entObj:getZ()) or 0) + 0.5)
-        if ez ~= floorZ then return end
-        local esx, esy = worldToCanvasIso(ex, ey, camX, camY, resPx, tileW, tileH)
-        if esx < -tileW or esx > (resPx + tileW) or esy < -tileH * 2 or esy > (resPx + tileH * 2) then
-            return
-        end
-
-        local ang = nil
-        pcall(function()
-            if type(entObj.getLookAngleRadians) == "function" then
-                ang = tonumber(entObj:getLookAngleRadians())
-            elseif type(entObj.getForwardDirection) == "function" and entObj:getForwardDirection() then
-                local fd = entObj:getForwardDirection()
-                if fd and type(fd.getDirection) == "function" then
-                    ang = tonumber(fd:getDirection())
-                end
-            end
-        end)
-        local fx, fy = nil, nil
-        if ang then
-            local tx, ty = worldToCanvasIso(ex + math.cos(ang) * 0.9, ey + math.sin(ang) * 0.9, camX, camY, resPx, tileW, tileH)
-            local ddx, ddy = tx - esx, ty - esy
-            local len = math.sqrt(ddx * ddx + ddy * ddy)
-            if len > 0.001 then
-                fx, fy = ddx / len, ddy / len
-            end
-        end
-
-        local chasing, targetSx, targetSy = false, nil, nil
-        if kind == "zombie" then
-            pcall(function()
-                local tgt = type(entObj.getTarget) == "function" and entObj:getTarget() or nil
-                if tgt then
-                    chasing = true
-                    counts.chasingZombies = counts.chasingZombies + 1
-                    local tsx, tsy = worldToCanvasIso(tonumber(tgt:getX()) or ex, tonumber(tgt:getY()) or ey, camX, camY, resPx, tileW, tileH)
-                    targetSx, targetSy = tsx, tsy
-                end
-            end)
-            counts.zombies = counts.zombies + 1
-        elseif kind == "npc_ally" or kind == "npc_target" then
-            counts.npcs = counts.npcs + 1
-        end
-
-        table.insert(entities, {
-            kind = kind,
-            x = ex,
-            y = ey,
-            sx = esx,
-            sy = esy,
-            fx = fx,
-            fy = fy,
-            chasing = chasing,
-            targetSx = targetSx,
-            targetSy = targetSy,
-            label = label,
-            isFemale = isFemale == true,
-            depth = ex + ey,
+    local function queueFloorSpriteQuad(gx, gy, spr, obj, tintR, tintG, tintB, alpha)
+        local tex, pX0, pY0, pX1, pY1, _, _, pxCenter, pyDiamondTop = getSpriteTextureAndMetrics(spr, obj)
+        if not tex then return false end
+        local lx0, ly0 = spritePxToLocalXY(pX0, pY0, pxCenter, pyDiamondTop)
+        local lx1, ly1 = spritePxToLocalXY(pX1, pY0, pxCenter, pyDiamondTop)
+        local lx2, ly2 = spritePxToLocalXY(pX1, pY1, pxCenter, pyDiamondTop)
+        local lx3, ly3 = spritePxToLocalXY(pX0, pY1, pxCenter, pyDiamondTop)
+        local x0, y0 = worldToOrthoPx(gx + lx0, gy + ly0)
+        local x1, y1 = worldToOrthoPx(gx + lx1, gy + ly1)
+        local x2, y2 = worldToOrthoPx(gx + lx2, gy + ly2)
+        local x3, y3 = worldToOrthoPx(gx + lx3, gy + ly3)
+        local r, g, b = getObjectTint(obj, tintR, tintG, tintB)
+        table.insert(floorQuads, {
+            tex = tex,
+            x0 = x0, y0 = y0,
+            x1 = x1, y1 = y1,
+            x2 = x2, y2 = y2,
+            x3 = x3, y3 = y3,
+            r = r, g = g, b = b, a = tonumber(alpha) or 1.0,
         })
+        return true
     end
 
-    local p = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
-        or (type(getPlayer) == "function" and getPlayer() or nil)
-    if p and not p:isDead() then
-        local pFemale = false
-        pcall(function() pFemale = (type(p.isFemale) == "function" and p:isFemale() == true) end)
-        addEntity("player", p, "Player", pFemale)
-    end
+    local function queuePropSprite(gx, gy, obj, spr, isSurface, isTree, tintR, tintG, tintB, alpha)
+        local tex, pX0, pY0, pX1, pY1, tw2, th2, pxCenter, pyDiamondTop = getSpriteTextureAndMetrics(spr, obj)
+        if not tex then return false end
 
-    for _, npc in ipairs(LivingRoster.getNpcs(false)) do
-        local other = LivingWorldNPC.findExistingCompanion(npc.id)
-        if other and not other:isDead() then
-            local sOther = LivingSurvivorData.getOrCreateSurvivor(npc.id)
-            addEntity((other == ch) and "npc_target" or "npc_ally", other, npc.fullname, sOther and sOther.isFemale)
+        -- Ignora objetos presos muito acima do plano do chao/bancada (relogios, placas, luminarias altas)
+        if (not isTree) and pY1 < (pyDiamondTop - 22) then
+            return false
         end
+
+        local cx, cy = worldToOrthoPx(gx + 0.5, gy + 0.5)
+        local dw, dh
+        if isTree then
+            local aspect = clampNum(th2 / math.max(1.0, tw2), 0.78, 1.45)
+            dw = tilePx * 1.48
+            dh = dw * aspect
+            cy = cy - tilePx * 0.14
+        else
+            local maxTileFrac = isSurface and 0.68 or 0.96
+            local natW = clampNum(tw2 / 108.0, 0.28, maxTileFrac)
+            local aspect = clampNum(th2 / math.max(1.0, tw2), 0.45, 1.25)
+            dw = tilePx * natW
+            dh = dw * aspect
+            local maxH = tilePx * (isSurface and 0.70 or 1.06)
+            if dh > maxH then
+                local scale = maxH / dh
+                dh = maxH
+                dw = dw * scale
+            end
+            if isSurface then
+                cy = cy - tilePx * 0.08
+            else
+                -- Sutil deslocamento interno pelo centro horizontal do sprite dentro do bloco
+                local subX = clampNum(((pX0 + pX1) * 0.5 - pxCenter) / 128.0, -0.18, 0.18)
+                cx = cx + subX * tilePx * 0.55
+            end
+        end
+
+        local r, g, b = getObjectTint(obj, tintR, tintG, tintB)
+        local item = {
+            tex = tex,
+            x = cx - dw * 0.5,
+            y = cy - dh * 0.5,
+            w = dw,
+            h = dh,
+            r = r, g = g, b = b,
+            a = isTree and 0.85 or (tonumber(alpha) or 0.96),
+        }
+        counts.props = counts.props + 1
+        if isTree then
+            table.insert(treeProps, item)
+        elseif isSurface then
+            table.insert(surfaceProps, item)
+        else
+            table.insert(baseProps, item)
+        end
+        return true
+    end
+
+    for gy = minGY, maxGY do
+        local row = sqCache[gy]
+        for gx = minGX, maxGX do
+            local sq = row[gx]
+            if sq then
+                -- Passo A: Piso base real + textura un-warped em 90 graus
+                local floorObj = type(sq.getFloor) == "function" and sq:getFloor() or nil
+                local floorSpr = floorObj and type(floorObj.getSprite) == "function" and floorObj:getSprite() or nil
+                local sx0, sy0 = worldToOrthoPx(gx, gy)
+                local hasFloor = queueFloorSpriteQuad(gx, gy, floorSpr, floorObj, 1.0, 1.0, 1.0, 1.0)
+                if hasFloor then
+                    counts.floors = counts.floors + 1
+                    local isIndoor = not (type(sq.isOutside) == "function" and sq:isOutside())
+                    table.insert(floorGridMarks, {
+                        x = sx0, y = sy0, size = tilePx, isIndoor = isIndoor,
+                    })
+                end
+
+                local objs = type(sq.getObjects) == "function" and sq:getObjects() or nil
+                if objs and type(objs.size) == "function" then
+                    for i = 0, objs:size() - 1 do
+                        local obj = objs:get(i)
+                        if obj and obj ~= floorObj then
+                            local spr = type(obj.getSprite) == "function" and obj:getSprite() or nil
+                            local props = spr and type(spr.getProperties) == "function" and spr:getProperties() or nil
+                            local sName = spr and type(spr.getName) == "function" and tostring(spr:getName() or "") or ""
+                            local lowerName = string.lower(sName)
+
+                            local skipObj = isCeilingOrRoofOrWallAttachment(obj, spr, props, lowerName)
+                            local isEdgeObj = (not skipObj) and isStructuralEdgeObject(obj, spr, props, lowerName)
+                            if (not skipObj) and (not isEdgeObj) then
+                                local isFloorOverlay = isFloorLayerObject(obj, spr, props, lowerName)
+                                if isFloorOverlay then
+                                    queueFloorSpriteQuad(gx, gy, spr, obj, 1.0, 1.0, 1.0, 1.0)
+                                else
+                                    local isTree = (instanceof and instanceof(obj, "IsoTree"))
+                                        or (string.find(lowerName, "vegetation_trees", 1, true) ~= nil)
+                                        or (string.find(lowerName, "trees_", 1, true) ~= nil)
+                                    local isSurface = (IsoFlagType and safeHasProp(props, IsoFlagType.attachedSurface))
+                                        or false
+                                    queuePropSprite(gx, gy, obj, spr, isSurface, isTree, 1.0, 1.0, 1.0, 0.98)
+                                end
+                            end
+
+                            -- Sprites anexados ao objeto (monitores/objetos em mesas, manchas/detalhes de chao), exceto anexos de teto/parede
+                            if (not skipObj) and (not isEdgeObj) and type(obj.getAttachedAnimSprite) == "function" then
+                                local okAtt, attList = pcall(obj.getAttachedAnimSprite, obj)
+                                if okAtt and attList and type(attList.size) == "function" then
+                                    for aIdx = 0, attList:size() - 1 do
+                                        local inst = attList:get(aIdx)
+                                        local aSpr = inst and ((type(inst.getParentSprite) == "function" and inst:getParentSprite()) or inst.parentSprite) or nil
+                                        if aSpr then
+                                            local aProps = type(aSpr.getProperties) == "function" and aSpr:getProperties() or nil
+                                            local aName = type(aSpr.getName) == "function" and string.lower(tostring(aSpr:getName() or "")) or ""
+                                            if not isCeilingOrRoofOrWallAttachment(obj, aSpr, aProps, aName)
+                                                and not isStructuralEdgeObject(obj, aSpr, aProps, aName)
+                                            then
+                                                local tr = (inst.tintr ~= nil) and tonumber(inst.tintr) or 1.0
+                                                local tg = (inst.tintg ~= nil) and tonumber(inst.tintg) or 1.0
+                                                local tb = (inst.tintb ~= nil) and tonumber(inst.tintb) or 1.0
+                                                local ta = (inst.alpha ~= nil) and tonumber(inst.alpha) or 0.96
+                                                if isFloorLayerObject(obj, aSpr, aProps, aName) then
+                                                    queueFloorSpriteQuad(gx, gy, aSpr, obj, tr, tg, tb, ta)
+                                                else
+                                                    local aSurf = (IsoFlagType and safeHasProp(aProps, IsoFlagType.attachedSurface)) or true
+                                                    queuePropSprite(gx, gy, obj, aSpr, aSurf, false, tr, tg, tb, ta)
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+
+                            -- Sumario de containers para o modo Itens
+                            if type(obj.getContainer) == "function" then
+                                local okC, cont = pcall(obj.getContainer, obj)
+                                local sum = cont and collectContainerSummary(cont) or nil
+                                if sum then
+                                    totalContainerItems = totalContainerItems + sum.total
+                                    local ix, iy = worldToOrthoPx(gx + 0.5, gy + 0.5)
+                                    table.insert(itemContainers, {
+                                        sx = ix, sy = iy, total = sum.total, topItems = sum.topItems,
+                                    })
+                                end
+                            end
+                        end
+                    end
+                end
+
+                if type(sq.haveBloodFloor) == "function" and sq:haveBloodFloor() then
+                    table.insert(bloodSpots, {
+                        x = sx0 + tilePx * 0.22,
+                        y = sy0 + tilePx * 0.22,
+                        w = tilePx * 0.56,
+                        h = tilePx * 0.56,
+                    })
+                end
+
+                -- Passo B: Arestas estruturais estritamente direcionais (Norte H / Oeste V)
+                local northSq = sqCache[gy - 1] and sqCache[gy - 1][gx] or nil
+                local nKind, nOpen, nBar, nBurnt = inspectEdgeBetween(sq, northSq, true)
+                if nKind then
+                    local key = string.format("H:%d:%d", gx, gy)
+                    if not seenEdgeKeys[key] then
+                        seenEdgeKeys[key] = true
+                        local x1, y1 = worldToOrthoPx(gx, gy)
+                        local x2, y2 = worldToOrthoPx(gx + 1, gy)
+                        table.insert(edgeLines, {
+                            kind = nKind, orient = "H",
+                            x1 = x1, y1 = y1, x2 = x2, y2 = y2,
+                            isOpen = nOpen, isBarricaded = nBar, isBurnt = nBurnt,
+                        })
+                        if nKind == "door" then counts.doors = counts.doors + 1
+                        elseif nKind == "window" then counts.windows = counts.windows + 1
+                        elseif nKind == "wall" then counts.walls = counts.walls + 1
+                        else counts.fences = counts.fences + 1 end
+                    end
+                end
+
+                local westSq = row[gx - 1] or nil
+                local wKind, wOpen, wBar, wBurnt = inspectEdgeBetween(sq, westSq, false)
+                if wKind then
+                    local key = string.format("V:%d:%d", gx, gy)
+                    if not seenEdgeKeys[key] then
+                        seenEdgeKeys[key] = true
+                        local x1, y1 = worldToOrthoPx(gx, gy)
+                        local x2, y2 = worldToOrthoPx(gx, gy + 1)
+                        table.insert(edgeLines, {
+                            kind = wKind, orient = "V",
+                            x1 = x1, y1 = y1, x2 = x2, y2 = y2,
+                            isOpen = wOpen, isBarricaded = wBar, isBurnt = wBurnt,
+                        })
+                        if wKind == "door" then counts.doors = counts.doors + 1
+                        elseif wKind == "window" then counts.windows = counts.windows + 1
+                        elseif wKind == "wall" then counts.walls = counts.walls + 1
+                        else counts.fences = counts.fences + 1 end
+                    end
+                end
+
+                -- Passo C: Itens no chao
+                local wObjs = type(sq.getWorldObjects) == "function" and sq:getWorldObjects() or nil
+                if wObjs and type(wObjs.size) == "function" and wObjs:size() > 0 then
+                    for wi = 0, wObjs:size() - 1 do
+                        local wo = wObjs:get(wi)
+                        local item = wo and type(wo.getItem) == "function" and wo:getItem() or nil
+                        if item then
+                            counts.worldItems = counts.worldItems + 1
+                            local offX = (type(wo.getOffX) == "function" and tonumber(wo:getOffX())) or 0.5
+                            local offY = (type(wo.getOffY) == "function" and tonumber(wo:getOffY())) or 0.5
+                            local sx, sy = worldToOrthoPx(gx + offX, gy + offY)
+                            table.insert(worldItems, {
+                                item = item,
+                                tex = type(item.getTex) == "function" and item:getTex() or nil,
+                                sx = sx, sy = sy,
+                            })
+                        end
+                    end
+                end
+
+                -- Passo D: Cadaveres
+                local bodyList = type(sq.getDeadBodys) == "function" and sq:getDeadBodys() or nil
+                if bodyList and type(bodyList.size) == "function" then
+                    for bi = 0, bodyList:size() - 1 do
+                        local body = bodyList:get(bi)
+                        if body and not seenCorpseIds[body] then
+                            seenCorpseIds[body] = true
+                            counts.corpses = counts.corpses + 1
+                            local bx, by = worldToOrthoPx(body:getX(), body:getY())
+                            table.insert(corpses, { sx = bx, sy = by })
+                            local cSum = type(body.getContainer) == "function" and collectContainerSummary(body:getContainer()) or nil
+                            if cSum then
+                                totalContainerItems = totalContainerItems + cSum.total
+                                table.insert(itemContainers, {
+                                    sx = bx, sy = by, total = cSum.total, topItems = cSum.topItems,
+                                })
+                            end
+                        end
+                    end
+                end
+
+                -- Passo E: Veiculos
+                local veh = type(sq.getVehicleContainer) == "function" and sq:getVehicleContainer() or nil
+                if veh and not seenVehicleIds[veh] then
+                    seenVehicleIds[veh] = true
+                    counts.vehicles = counts.vehicles + 1
+                    local vx, vy = veh:getX(), veh:getY()
+                    local fx, fy = getEntityForwardXY(veh)
+                    local extX, extZ = 1.9, 4.4
+                    pcall(function()
+                        local script = type(veh.getScript) == "function" and veh:getScript() or nil
+                        local ext = script and type(script.getExtents) == "function" and script:getExtents() or nil
+                        if ext then
+                            extX = clampNum(tonumber(ext:x()) or 1.9, 1.3, 3.0)
+                            extZ = clampNum(tonumber(ext:z()) or 4.4, 2.2, 8.2)
+                        end
+                    end)
+                    local scriptName = (type(veh.getScriptName) == "function" and string.lower(tostring(veh:getScriptName() or ""))) or ""
+                    local cr, cg, cb = 0.42, 0.50, 0.62
+                    if string.find(scriptName, "burnt", 1, true) then
+                        cr, cg, cb = 0.20, 0.20, 0.21
+                    else
+                        pcall(function()
+                            if type(veh.getColorHue) == "function" then
+                                local hue = tonumber(veh:getColorHue())
+                                local sat = tonumber(veh:getColorSaturation())
+                                local val = tonumber(veh:getColorValue())
+                                if hue and sat and val then
+                                    cr, cg, cb = hsvToRgb(hue, sat, math.max(0.28, val))
+                                end
+                            end
+                        end)
+                    end
+                    local rx, ry = -fy, fx
+                    local hw = (extX * 0.5) * tilePx
+                    local hl = (extZ * 0.5) * tilePx
+                    local csx, csy = worldToOrthoPx(vx, vy)
+                    local function vPt(lFrac, wFrac)
+                        local oxP = fx * (lFrac * hl) + rx * (wFrac * hw)
+                        local oyP = fy * (lFrac * hl) + ry * (wFrac * hw)
+                        return csx + oxP, csy + oyP
+                    end
+                    local x0, y0 = vPt(1.0, -1.0)
+                    local x1, y1 = vPt(1.0, 1.0)
+                    local x2, y2 = vPt(-1.0, 1.0)
+                    local x3, y3 = vPt(-1.0, -1.0)
+                    local wx0, wy0 = vPt(0.42, -0.78)
+                    local wx1, wy1 = vPt(0.42, 0.78)
+                    local wx2, wy2 = vPt(-0.12, 0.78)
+                    local wx3, wy3 = vPt(-0.12, -0.78)
+                    local rx0, ry0 = vPt(-0.52, -0.74)
+                    local rx1, ry1 = vPt(-0.52, 0.74)
+                    local rx2, ry2 = vPt(-0.78, 0.74)
+                    local rx3, ry3 = vPt(-0.78, -0.74)
+                    table.insert(vehicles, {
+                        sx = csx, sy = csy,
+                        body = { x0, y0, x1, y1, x2, y2, x3, y3 },
+                        windshield = { wx0, wy0, wx1, wy1, wx2, wy2, wx3, wy3 },
+                        rearGlass = { rx0, ry0, rx1, ry1, rx2, ry2, rx3, ry3 },
+                        r = cr, g = cg, b = cb,
+                    })
+
+                    pcall(function()
+                        local nParts = type(veh.getPartCount) == "function" and veh:getPartCount() or 0
+                        for pi = 0, nParts - 1 do
+                            local part = veh:getPartByIndex(pi)
+                            local cont = part and type(part.getItemContainer) == "function" and part:getItemContainer() or nil
+                            local vSum = cont and collectContainerSummary(cont) or nil
+                            if vSum then
+                                totalContainerItems = totalContainerItems + vSum.total
+                                table.insert(itemContainers, {
+                                    sx = csx, sy = csy, total = vSum.total, topItems = vSum.topItems,
+                                })
+                            end
+                        end
+                    end)
+                end
+            end
+        end
+    end
+
+    counts.containerItems = totalContainerItems
+
+    -- Zumbis no raio
+    local npcIdsMap = {}
+    for _, n in ipairs(LivingRoster.getNpcs(false)) do
+        local nc = LivingWorldNPC.findExistingCompanion(n.id)
+        if nc then npcIdsMap[nc] = n end
     end
 
     local zList = type(cell.getZombieList) == "function" and cell:getZombieList() or nil
     if zList and type(zList.size) == "function" then
         for i = 0, zList:size() - 1 do
             local z = zList:get(i)
-            if z and z ~= ch and not z:isDead() and not LivingWorldNPC.isLivingSurvivorShell(z) then
-                addEntity("zombie", z)
+            if z and not z:isDead() and not npcIdsMap[z] then
+                local zx, zy, zz = z:getX(), z:getY(), z:getZ()
+                local zFloor = math.floor((zz or 0) + 0.5)
+                if math.abs(zFloor - floorZ) <= 1 and math.abs(zx - centerX) <= (radius + 1) and math.abs(zy - centerY) <= (radius + 1) then
+                    local sx, sy = worldToOrthoPx(zx, zy)
+                    local fx, fy = getEntityForwardXY(z)
+                    local tgt = type(z.getTarget) == "function" and z:getTarget() or nil
+                    local chasing = (tgt ~= nil) and ((tgt == player) or (npcIdsMap[tgt] ~= nil))
+                    local tx, ty = nil, nil
+                    if chasing then
+                        tx, ty = worldToOrthoPx(tgt:getX(), tgt:getY())
+                        counts.chasingZombies = counts.chasingZombies + 1
+                    end
+                    counts.zombies = counts.zombies + 1
+                    table.insert(entities, {
+                        kind = "zombie",
+                        sx = sx, sy = sy, fx = fx, fy = fy,
+                        chasing = chasing, targetSx = tx, targetSy = ty,
+                    })
+                end
             end
         end
     end
 
-    -- Ordenacao do pintor (back-to-front isometrico: menor x+y primeiro)
-    table.sort(objectItems, function(a, b)
-        if math.abs(a.depth - b.depth) > 0.001 then
-            return a.depth < b.depth
+    -- NPCs aliados e NPC alvo
+    for nc, nMeta in pairs(npcIdsMap) do
+        if nc and not nc:isDead() then
+            local nx, ny, nz = nc:getX(), nc:getY(), nc:getZ()
+            if math.abs(nx - centerX) <= (radius + 2) and math.abs(ny - centerY) <= (radius + 2) then
+                local sx, sy = worldToOrthoPx(nx, ny)
+                local fx, fy = getEntityForwardXY(nc)
+                local isTarget = (nMeta.id == survivorId)
+                counts.npcs = counts.npcs + 1
+                table.insert(entities, {
+                    kind = isTarget and "npc_target" or "npc_ally",
+                    label = nMeta.nickname or nMeta.fullname or "NPC",
+                    isFemale = nMeta.isFemale == true,
+                    sx = sx, sy = sy, fx = fx, fy = fy,
+                })
+            end
         end
-        return (a.sub or 0) < (b.sub or 0)
-    end)
-
-    -- Anel tatico isometrico de 3 metros centrado no NPC alvo
-    local ring3mPts = {}
-    for deg = 0, 345, 15 do
-        local rad = deg * math.pi / 180.0
-        local rpx, rpy = worldToCanvasIso(npcX + math.cos(rad) * 3.0, npcY + math.sin(rad) * 3.0, camX, camY, resPx, tileW, tileH)
-        table.insert(ring3mPts, { x = rpx, y = rpy })
     end
 
-    local npcCenterSx, npcCenterSy = worldToCanvasIso(npcX, npcY, camX, camY, resPx, tileW, tileH)
+    -- Jogador
+    if player and not player:isDead() then
+        local px, py = player:getX(), player:getY()
+        if math.abs(px - centerX) <= (radius + 2) and math.abs(py - centerY) <= (radius + 2) then
+            local sx, sy = worldToOrthoPx(px, py)
+            local fx, fy = getEntityForwardXY(player)
+            table.insert(entities, {
+                kind = "player",
+                label = "Voce",
+                sx = sx, sy = sy, fx = fx, fy = fy,
+            })
+        end
+    end
+
+    -- Anel tatico de 3m no plano do chao (circular em 90 graus)
+    local ringPts = {}
+    for seg = 0, 23 do
+        local ang = (seg / 24.0) * math.pi * 2.0
+        local rpx, rpy = worldToOrthoPx(centerX + math.cos(ang) * 3.0, centerY + math.sin(ang) * 3.0)
+        table.insert(ringPts, { x = rpx, y = rpy })
+    end
+
+    local npcCenterSx, npcCenterSy = worldToOrthoPx(centerX, centerY)
+
+    local vp = _G and _G["LivingViewpointTopDown"] or nil
+    local vpRequested = false
+    local vpError = nil
+    if vp and type(vp.isAvailable) == "function" and type(vp.requestCapture) == "function" then
+        if vp.isAvailable() then
+            local okReq = vp.requestCapture(centerX, centerY, floorZ, radius, resPx)
+            if okReq then
+                vpRequested = true
+            elseif type(vp.getLastError) == "function" then
+                vpError = vp.getLastError()
+            end
+        elseif type(vp.getLastError) == "function" then
+            vpError = vp.getLastError()
+        end
+    else
+        vpError = "Viewpoint/ZombieBuddy nao detectado (usando fallback 2D)"
+    end
 
     return {
-        npcId = npcId,
-        npcName = npcName,
-        npcX = npcX,
-        npcY = npcY,
-        npcCenterSx = npcCenterSx,
-        npcCenterSy = npcCenterSy,
+        survivorId = survivorId,
+        npcX = centerX,
+        npcY = centerY,
         floorZ = floorZ,
         radius = radius,
         resPx = resPx,
-        tileW = tileW,
-        tileH = tileH,
-        floorDraws = floorDraws,
-        objectItems = objectItems,
+        tilePx = tilePx,
+        npcCenterSx = npcCenterSx,
+        npcCenterSy = npcCenterSy,
+        viewpointRequested = vpRequested,
+        viewpointPending = vpRequested,
+        viewpointTex = nil,
+        viewpointError = vpError,
+        floorQuads = floorQuads,
+        floorGridMarks = floorGridMarks,
+        bloodSpots = bloodSpots,
+        baseProps = baseProps,
+        surfaceProps = surfaceProps,
+        treeProps = treeProps,
         vehicles = vehicles,
+        edgeLines = edgeLines,
+        ring3mPts = ringPts,
         corpses = corpses,
         worldItems = worldItems,
         itemContainers = itemContainers,
         entities = entities,
-        ring3mPts = ring3mPts,
         counts = counts,
-        capturedAt = os.time and os.time() or 0,
-    }
+    }, nil
 end
 
-local function drawQuadPoly(panel, pts, r, g, b, a, offX, offY)
-    if not pts or #pts < 4 or type(panel.drawPolygon) ~= "function" then return end
-    panel:drawPolygon(
-        nil,
-        pts[1].x + offX, pts[1].y + offY,
-        pts[2].x + offX, pts[2].y + offY,
-        pts[3].x + offX, pts[3].y + offY,
-        pts[4].x + offX, pts[4].y + offY,
-        r, g, b, a
-    )
+local function drawPolyQuad(panel, tex, x0, y0, x1, y1, x2, y2, x3, y3, r, g, b, a)
+    if type(panel.drawPolygon) == "function" then
+        panel:drawPolygon(tex, x0, y0, x1, y1, x2, y2, x3, y3, r, g, b, a)
+    end
 end
 
-local function drawVehicleIsometric(panel, v, worldShade, offX, offY)
-    if not v then return end
-    local r = v.r * worldShade
-    local g = v.g * worldShade
-    local b = v.b * worldShade
-    -- Sombra no chao
-    drawQuadPoly(panel, v.ground, 0.04, 0.05, 0.07, 0.45 * worldShade, offX, offY)
-    -- Corpo inferior / laterais
-    drawQuadPoly(panel, v.body, r * 0.72, g * 0.72, b * 0.72, 0.94, offX, offY)
-    -- Teto / capo
-    drawQuadPoly(panel, v.roof, math.min(1.0, r * 1.05), math.min(1.0, g * 1.05), math.min(1.0, b * 1.05), 0.96, offX, offY)
-    -- Parabrisa dianteiro
-    drawQuadPoly(panel, v.frontWindshield, 0.14 * worldShade, 0.22 * worldShade, 0.30 * worldShade, 0.92, offX, offY)
+local function drawVehicleTopDown(panel, veh, worldShade, ox, oy, scale)
+    local bd = veh.body
+    local ws = veh.windshield
+    local rg = veh.rearGlass
+    if bd and type(panel.drawPolygon) == "function" then
+        -- Contorno escuro do chassi
+        drawPolyQuad(panel, nil,
+            ox + bd[1] * scale, oy + bd[2] * scale,
+            ox + bd[3] * scale, oy + bd[4] * scale,
+            ox + bd[5] * scale, oy + bd[6] * scale,
+            ox + bd[7] * scale, oy + bd[8] * scale,
+            veh.r * worldShade, veh.g * worldShade, veh.b * worldShade, 0.96
+        )
+        if ws then
+            drawPolyQuad(panel, nil,
+                ox + ws[1] * scale, oy + ws[2] * scale,
+                ox + ws[3] * scale, oy + ws[4] * scale,
+                ox + ws[5] * scale, oy + ws[6] * scale,
+                ox + ws[7] * scale, oy + ws[8] * scale,
+                0.08 * worldShade, 0.14 * worldShade, 0.22 * worldShade, 0.96
+            )
+        end
+        if rg then
+            drawPolyQuad(panel, nil,
+                ox + rg[1] * scale, oy + rg[2] * scale,
+                ox + rg[3] * scale, oy + rg[4] * scale,
+                ox + rg[5] * scale, oy + rg[6] * scale,
+                ox + rg[7] * scale, oy + rg[8] * scale,
+                0.10 * worldShade, 0.15 * worldShade, 0.22 * worldShade, 0.94
+            )
+        end
+        if type(panel.drawLine) == "function" then
+            local a = 0.92
+            for i = 1, 7, 2 do
+                local ni = ((i + 1) % 8) + 1
+                panel:drawLine(nil,
+                    ox + bd[i] * scale, oy + bd[i + 1] * scale,
+                    ox + bd[ni] * scale, oy + bd[ni + 1] * scale,
+                    math.max(1.2, 2.0 * scale), a, 0.05, 0.06, 0.08
+                )
+            end
+        end
+    end
 end
 
-local function getUiIconTex(path)
-    if type(getTexture) ~= "function" then return nil end
-    return getTexture(path)
+local function edgeStyleParams(edge, scaledTilePx, edgeBoost)
+    local baseThick
+    local r, g, b, a = 0.96, 0.86, 0.56, 0.98
+    local casePad = 1.8
+
+    if edge.kind == "wall" then
+        baseThick = clampNum(scaledTilePx * 0.20, 2.6, 8.0) * edgeBoost
+        if edge.isBurnt then
+            r, g, b = 0.72, 0.56, 0.36
+        else
+            r, g, b = 0.96, 0.86, 0.56
+        end
+    elseif edge.kind == "window" then
+        baseThick = clampNum(scaledTilePx * 0.22, 3.0, 8.5) * edgeBoost
+        r, g, b = edge.isOpen and 0.52 or 0.18, edge.isOpen and 0.95 or 0.84, 1.0
+    elseif edge.kind == "door" then
+        baseThick = clampNum(scaledTilePx * 0.24, 3.2, 9.0) * edgeBoost
+        if edge.isOpen then
+            r, g, b, a = 0.45, 0.98, 0.65, 0.84
+        else
+            r, g, b, a = 0.20, 0.94, 0.44, 0.98
+        end
+    else
+        baseThick = clampNum(scaledTilePx * 0.14, 2.0, 5.5) * edgeBoost
+        r, g, b = 0.96, 0.58, 0.16
+        casePad = 1.2
+    end
+    return baseThick, r, g, b, a, casePad
 end
 
-local function drawEntityPin(panel, ent, sc, ox, oy, showLabels)
+-- Passos em duas etapas (contorno escuro unificado, depois preenchimento colorido) para emendas continuas sem "tijolos".
+local function drawEdgeCasing(panel, edge, ox, oy, scale, scaledTilePx, edgeBoost)
+    local baseThick, _, _, _, _, casePad = edgeStyleParams(edge, scaledTilePx, edgeBoost)
+    local halfCase = baseThick * 0.5 + casePad * 0.5
+    local x1 = ox + edge.x1 * scale
+    local y1 = oy + edge.y1 * scale
+    local x2 = ox + edge.x2 * scale
+    local y2 = oy + edge.y2 * scale
+    if edge.orient == "H" then
+        local w = math.max(1, x2 - x1)
+        panel:drawRect(x1 - halfCase * 0.6, y1 - halfCase, w + halfCase * 1.2, baseThick + casePad, 0.92, 0.04, 0.05, 0.07)
+    else
+        local h = math.max(1, y2 - y1)
+        panel:drawRect(x1 - halfCase, y1 - halfCase * 0.6, baseThick + casePad, h + halfCase * 1.2, 0.92, 0.04, 0.05, 0.07)
+    end
+end
+
+local function drawEdgeCore(panel, edge, ox, oy, scale, scaledTilePx, edgeBoost)
+    local baseThick, r, g, b, a, casePad = edgeStyleParams(edge, scaledTilePx, edgeBoost)
+    local halfT = baseThick * 0.5
+    local halfCase = halfT + casePad * 0.5
+    local x1 = ox + edge.x1 * scale
+    local y1 = oy + edge.y1 * scale
+    local x2 = ox + edge.x2 * scale
+    local y2 = oy + edge.y2 * scale
+
+    if edge.orient == "H" then
+        local w = math.max(1, x2 - x1)
+        if edge.kind == "door" and edge.isOpen then
+            local jamb = math.max(2, w * 0.22)
+            panel:drawRect(x1, y1 - halfT, jamb, baseThick, 0.95, 0.18, 0.80, 0.36)
+            panel:drawRect(x2 - jamb, y1 - halfT, jamb, baseThick, 0.95, 0.18, 0.80, 0.36)
+            if type(panel.drawLine) == "function" then
+                panel:drawLine(nil, x1 + jamb * 0.5, y1, x1 + w * 0.30, y1 + scaledTilePx * 0.68, math.max(2.0, baseThick * 0.72), 0.95, 0.42, 0.98, 0.62)
+            end
+        else
+            panel:drawRect(x1 - halfT * 0.4, y1 - halfT, w + halfT * 0.8, baseThick, a, r, g, b)
+            if edge.kind == "window" and edge.isBarricaded then
+                panel:drawRectBorder(x1, y1 - halfCase, w, baseThick + casePad, 0.96, 0.98, 0.52, 0.12)
+            end
+        end
+    else
+        local h = math.max(1, y2 - y1)
+        if edge.kind == "door" and edge.isOpen then
+            local jamb = math.max(2, h * 0.22)
+            panel:drawRect(x1 - halfT, y1, baseThick, jamb, 0.95, 0.18, 0.80, 0.36)
+            panel:drawRect(x1 - halfT, y2 - jamb, baseThick, jamb, 0.95, 0.18, 0.80, 0.36)
+            if type(panel.drawLine) == "function" then
+                panel:drawLine(nil, x1, y1 + jamb * 0.5, x1 + scaledTilePx * 0.68, y1 + h * 0.30, math.max(2.0, baseThick * 0.72), 0.95, 0.42, 0.98, 0.62)
+            end
+        else
+            panel:drawRect(x1 - halfT, y1 - halfT * 0.4, baseThick, h + halfT * 0.8, a, r, g, b)
+            if edge.kind == "window" and edge.isBarricaded then
+                panel:drawRectBorder(x1 - halfCase, y1, baseThick + casePad, h, 0.96, 0.98, 0.52, 0.12)
+            end
+        end
+    end
+end
+
+local function drawEntityPin(panel, ent, sc, ox, oy, scale, showLabels)
     if not ent then return end
-    local ex = ox + ent.sx
-    local ey = oy + ent.sy
-    local baseScale = math.max(12, math.min(24, math.floor(sc.tileW * 0.62)))
+    local ex = ox + ent.sx * scale
+    local ey = oy + ent.sy * scale
+    local scaledTilePx = (sc.tilePx or 20) * scale
+    local baseScale = math.max(10, math.min(24, math.floor(scaledTilePx * 0.68)))
 
     if ent.kind == "zombie" then
         if ent.chasing and ent.targetSx and ent.targetSy and type(panel.drawLine) == "function" then
-            panel:drawLine(nil, ex, ey, ox + ent.targetSx, oy + ent.targetSy, 1.5, 0.65, 1.0, 0.32, 0.22)
+            panel:drawLine(nil, ex, ey, ox + ent.targetSx * scale, oy + ent.targetSy * scale, 1.5, 0.68, 1.0, 0.32, 0.22)
         end
         local haloSz = baseScale + 4
         local circleTex = getUiIconTex("media/ui/circle.png")
@@ -823,7 +1280,7 @@ local function drawEntityPin(panel, ent, sc, ox, oy, showLabels)
         end
         local skullTex = getUiIconTex("media/ui/LootableMaps/map_skull.png") or getUiIconTex("media/ui/Skull1.png")
         if skullTex and type(panel.drawTextureScaled) == "function" then
-            local iconSz = math.max(10, baseScale - 2)
+            local iconSz = math.max(9, baseScale - 2)
             panel:drawTextureScaled(skullTex, ex - iconSz * 0.5, ey - iconSz * 0.5, iconSz, iconSz, 0.98, 1.0, 0.94, 0.94)
         end
         return
@@ -843,11 +1300,11 @@ local function drawEntityPin(panel, ent, sc, ox, oy, showLabels)
     end
 
     if ent.fx and ent.fy and type(panel.drawLine) == "function" then
-        local arrowLen = baseScale * 0.85
+        local arrowLen = baseScale * 0.90
         panel:drawLine(nil, ex, ey, ex + ent.fx * arrowLen, ey + ent.fy * arrowLen, 2.0, 0.95, 1.0, 1.0, 1.0)
     end
 
-    local haloSz = baseScale + 6
+    local haloSz = baseScale + 5
     local circleTex = getUiIconTex("media/ui/circle.png")
     if circleTex and type(panel.drawTextureScaled) == "function" then
         panel:drawTextureScaled(circleTex, ex - haloSz * 0.5, ey - haloSz * 0.5, haloSz, haloSz, 0.92, r, g, b)
@@ -856,7 +1313,7 @@ local function drawEntityPin(panel, ent, sc, ox, oy, showLabels)
     end
 
     if badgeTex and type(panel.drawTextureScaled) == "function" then
-        local iconSz = math.max(12, baseScale)
+        local iconSz = math.max(10, baseScale)
         panel:drawTextureScaled(badgeTex, ex - iconSz * 0.5, ey - iconSz * 0.5, iconSz, iconSz, 0.98, 1.0, 1.0, 1.0)
     end
 
@@ -881,80 +1338,136 @@ function LivingNpcMapPrint.getLastCapture(survivorId)
     return LivingNpcMapPrint._lastScenes[survivorId]
 end
 
-function LivingNpcMapPrint.renderSceneInPanel(panel, sc, ox, oy, modeId)
+function LivingNpcMapPrint.pollViewpointCapture(sc)
+    if not sc or not sc.viewpointPending then return false end
+    local vp = _G and _G["LivingViewpointTopDown"] or nil
+    if not vp or type(vp.consumeCapture) ~= "function" then
+        sc.viewpointPending = false
+        return true
+    end
+    local tex = vp.consumeCapture()
+    if tex then
+        sc.viewpointTex = tex
+        sc.viewpointPending = false
+        sc.viewpointError = nil
+        return true
+    end
+    if type(vp.isBusy) == "function" and not vp.isBusy() then
+        local err = type(vp.getLastError) == "function" and vp.getLastError() or nil
+        if err and err ~= "" then
+            sc.viewpointError = err
+        end
+        sc.viewpointPending = false
+        return true
+    end
+    return false
+end
+
+function LivingNpcMapPrint.renderSceneInPanel(panel, sc, ox, oy, modeId, viewSize)
     if not panel or not sc then return end
+    local vpUpdated = LivingNpcMapPrint.pollViewpointCapture(sc)
+    if vpUpdated and type(panel.onCaptureUpdated) == "function" then
+        panel.onCaptureUpdated(sc)
+    end
+
     local mode = modeId or "combined"
-    local resPx = sc.resPx or 560
-    local worldShade = (mode == "zombies" or mode == "items") and 0.34 or 1.0
+    local resPx = sc.resPx or 1024
+    local drawSide = tonumber(viewSize) or resPx
+    local scale = drawSide / math.max(1, resPx)
+    local scaledTilePx = (sc.tilePx or 20) * scale
+    local worldShade = (mode == "zombies" or mode == "items") and 0.44 or 1.0
+    local edgeBoost = (mode == "zombies" or mode == "items") and 0.88 or 1.0
 
-    -- Fundo base isometrico escuro
-    panel:drawRect(ox, oy, resPx, resPx, 1.0, 0.05, 0.06, 0.08)
+    panel:drawRect(ox, oy, drawSide, drawSide, 1.0, 0.05, 0.06, 0.08)
 
-    -- Passo 1: pisos e marcacoes no chao (z == floorZ)
-    if type(panel.drawTextureScaled) == "function" then
-        for _, cmd in ipairs(sc.floorDraws or {}) do
-            panel:drawTextureScaled(
-                cmd.tex,
-                ox + cmd.px,
-                oy + cmd.py,
-                cmd.pw,
-                cmd.ph,
-                cmd.a,
-                cmd.r * worldShade,
-                cmd.g * worldShade,
-                cmd.b * worldShade
+    local hasVpTex = sc.viewpointTex and type(panel.drawTextureScaled) == "function"
+    if hasVpTex then
+        -- Camera 3D real do Viewpoint em 90 graus (sem teto)
+        panel:drawTextureScaled(sc.viewpointTex, ox, oy, drawSide, drawSide, 1.0, worldShade, worldShade, worldShade)
+    else
+        -- Fallback 2D caso Viewpoint ainda esteja finalizando o frame atual ou nao esteja ativo
+        for _, fq in ipairs(sc.floorQuads or {}) do
+            drawPolyQuad(panel, fq.tex,
+                ox + fq.x0 * scale, oy + fq.y0 * scale,
+                ox + fq.x1 * scale, oy + fq.y1 * scale,
+                ox + fq.x2 * scale, oy + fq.y2 * scale,
+                ox + fq.x3 * scale, oy + fq.y3 * scale,
+                fq.r * worldShade, fq.g * worldShade, fq.b * worldShade, fq.a or 1.0
             )
+        end
+
+        for _, bs in ipairs(sc.bloodSpots or {}) do
+            panel:drawRect(ox + bs.x * scale, oy + bs.y * scale, bs.w * scale, bs.h * scale, 0.34, 0.62 * worldShade, 0.06 * worldShade, 0.06 * worldShade)
+        end
+
+        for _, gm in ipairs(sc.floorGridMarks or {}) do
+            panel:drawRectBorder(ox + gm.x * scale, oy + gm.y * scale, gm.size * scale, gm.size * scale, gm.isIndoor and 0.11 or 0.05, 0.02, 0.03, 0.05)
+        end
+
+        if type(panel.drawTextureScaled) == "function" then
+            for _, prop in ipairs(sc.baseProps or {}) do
+                panel:drawTextureScaled(prop.tex, ox + prop.x * scale, oy + prop.y * scale, prop.w * scale, prop.h * scale,
+                    prop.a, prop.r * worldShade, prop.g * worldShade, prop.b * worldShade)
+            end
+            for _, prop in ipairs(sc.surfaceProps or {}) do
+                panel:drawTextureScaled(prop.tex, ox + prop.x * scale, oy + prop.y * scale, prop.w * scale, prop.h * scale,
+                    prop.a, prop.r * worldShade, prop.g * worldShade, prop.b * worldShade)
+            end
+        end
+
+        for _, veh in ipairs(sc.vehicles or {}) do
+            drawVehicleTopDown(panel, veh, worldShade, ox, oy, scale)
+        end
+
+        if type(panel.drawTextureScaled) == "function" then
+            for _, prop in ipairs(sc.treeProps or {}) do
+                panel:drawTextureScaled(prop.tex, ox + prop.x * scale, oy + prop.y * scale, prop.w * scale, prop.h * scale,
+                    prop.a, prop.r * worldShade, prop.g * worldShade, prop.b * worldShade)
+            end
         end
     end
 
-    -- Anel tatico de 3m no chao (apenas em Zumbis e Combinado)
+    -- Acentuacao de paredes, portas, janelas e cercas (omitida em Renderizacao pura quando ha textura 3D)
+    if mode ~= "render" or not hasVpTex then
+        local overlayEdgeBoost = hasVpTex and (edgeBoost * 0.65) or edgeBoost
+        for _, edge in ipairs(sc.edgeLines or {}) do
+            drawEdgeCasing(panel, edge, ox, oy, scale, scaledTilePx, overlayEdgeBoost)
+        end
+        for _, edge in ipairs(sc.edgeLines or {}) do
+            drawEdgeCore(panel, edge, ox, oy, scale, scaledTilePx, overlayEdgeBoost)
+        end
+    end
+
+    -- Anel tatico circular de 3m no plano do chao
     if (mode == "zombies" or mode == "combined") and sc.ring3mPts and #sc.ring3mPts >= 3 and type(panel.drawLine) == "function" then
         local pts = sc.ring3mPts
         for i = 1, #pts do
             local p1 = pts[i]
             local p2 = pts[(i % #pts) + 1]
-            panel:drawLine(nil, ox + p1.x, oy + p1.y, ox + p2.x, oy + p2.y, 1.2, 0.65, 0.25, 0.88, 1.0)
+            panel:drawLine(nil, ox + p1.x * scale, oy + p1.y * scale, ox + p2.x * scale, oy + p2.y * scale, 1.4, 0.72, 0.25, 0.90, 1.0)
         end
     end
 
-    -- Passo 2: paredes, portas, janelas, moveis, arvores e veiculos ordenados back-to-front
-    for _, entry in ipairs(sc.objectItems or {}) do
-        if entry.kind == "sprite" and entry.cmd and type(panel.drawTextureScaled) == "function" then
-            local cmd = entry.cmd
-            panel:drawTextureScaled(
-                cmd.tex,
-                ox + cmd.px,
-                oy + cmd.py,
-                cmd.pw,
-                cmd.ph,
-                cmd.a,
-                cmd.r * worldShade,
-                cmd.g * worldShade,
-                cmd.b * worldShade
-            )
-        elseif entry.kind == "vehicle" and entry.veh then
-            drawVehicleIsometric(panel, entry.veh, worldShade, ox, oy)
-        end
-    end
-
-    -- Cadaveres discretos
+    -- Cadaveres
     local deadTex = getUiIconTex("media/ui/LootableMaps/map_facedead.png")
-    local deadSz = math.max(10, math.min(18, math.floor(sc.tileW * 0.45)))
-    for _, c in ipairs(sc.corpses or {}) do
-        if deadTex and type(panel.drawTextureScaled) == "function" and mode ~= "items" then
-            local da = (mode == "render") and 0.55 or 0.78
-            panel:drawTextureScaled(deadTex, ox + c.sx - deadSz * 0.5, oy + c.sy - deadSz * 0.5, deadSz, deadSz, da, 0.82, 0.78, 0.74)
+    local deadSz = math.max(9, math.min(18, math.floor(scaledTilePx * 0.55)))
+    if not (hasVpTex and mode == "render") then
+        for _, c in ipairs(sc.corpses or {}) do
+            if deadTex and type(panel.drawTextureScaled) == "function" and mode ~= "items" then
+                local da = (mode == "render") and 0.62 or 0.85
+                panel:drawTextureScaled(deadTex, ox + c.sx * scale - deadSz * 0.5, oy + c.sy * scale - deadSz * 0.5, deadSz, deadSz, da, 0.85, 0.80, 0.75)
+            end
         end
     end
 
-    -- Itens caidos no chao (no mundo ou em mapa de Itens/Combinado)
-    if mode == "render" or mode == "items" or mode == "combined" then
+    -- Itens caidos no chao
+    if mode == "items" or mode == "combined" or (mode == "render" and not hasVpTex) then
         local wItemSz = (mode == "items")
-            and math.max(16, math.min(30, math.floor(sc.tileW * 0.78)))
-            or math.max(12, math.min(22, math.floor(sc.tileW * 0.55)))
+            and math.max(14, math.min(28, math.floor(scaledTilePx * 0.85)))
+            or math.max(10, math.min(20, math.floor(scaledTilePx * 0.60)))
         for _, wi in ipairs(sc.worldItems or {}) do
-            local ix = ox + wi.sx - wItemSz * 0.5
-            local iy = oy + wi.sy - wItemSz * 0.5
+            local ix = ox + wi.sx * scale - wItemSz * 0.5
+            local iy = oy + wi.sy * scale - wItemSz * 0.5
             if mode == "items" then
                 panel:drawRect(ix - 2, iy - 2, wItemSz + 4, wItemSz + 4, 0.72, 0.08, 0.14, 0.22)
                 panel:drawRectBorder(ix - 2, iy - 2, wItemSz + 4, wItemSz + 4, 0.90, 0.40, 0.84, 1.0)
@@ -963,16 +1476,16 @@ function LivingNpcMapPrint.renderSceneInPanel(panel, sc, ox, oy, modeId)
         end
     end
 
-    -- Mapa dedicado de Itens: exibe loot em containers, corpos e veiculos
+    -- Itens em containers/corpos/carros no modo Itens
     if mode == "items" then
-        local cItemSz = math.max(14, math.min(24, math.floor(sc.tileW * 0.65)))
+        local cItemSz = math.max(12, math.min(24, math.floor(scaledTilePx * 0.70)))
         for _, box in ipairs(sc.itemContainers or {}) do
             local nTop = #(box.topItems or {})
             local totalW = nTop * (cItemSz + 2) + 4
-            local bx = ox + box.sx - totalW * 0.5
-            local by = oy + box.sy - cItemSz * 0.5 - 4
-            panel:drawRect(bx, by, totalW, cItemSz + 4, 0.82, 0.14, 0.12, 0.06)
-            panel:drawRectBorder(bx, by, totalW, cItemSz + 4, 0.92, 0.96, 0.76, 0.26)
+            local bx = ox + box.sx * scale - totalW * 0.5
+            local by = oy + box.sy * scale - cItemSz * 0.5 - 4
+            panel:drawRect(bx, by, totalW, cItemSz + 4, 0.84, 0.14, 0.12, 0.06)
+            panel:drawRectBorder(bx, by, totalW, cItemSz + 4, 0.94, 0.96, 0.76, 0.26)
             for idx, it in ipairs(box.topItems) do
                 drawItemThumbnail(panel, it, nil, bx + 2 + (idx - 1) * (cItemSz + 2), by + 2, cItemSz)
             end
@@ -982,37 +1495,38 @@ function LivingNpcMapPrint.renderSceneInPanel(panel, sc, ox, oy, modeId)
         end
     end
 
-    -- Entidades (NPCs, Player e Zumbis)
+    -- Entidades (Zumbis, NPCs e Player)
     if mode == "zombies" or mode == "combined" then
-        -- Desenha primeiro zumbis, depois aliados/player/alvo para nunca esconder os vivos
         for _, ent in ipairs(sc.entities or {}) do
             if ent.kind == "zombie" then
-                drawEntityPin(panel, ent, sc, ox, oy, false)
+                drawEntityPin(panel, ent, sc, ox, oy, scale, false)
             end
         end
         for _, ent in ipairs(sc.entities or {}) do
             if ent.kind ~= "zombie" then
-                drawEntityPin(panel, ent, sc, ox, oy, mode == "zombies")
+                drawEntityPin(panel, ent, sc, ox, oy, scale, mode == "zombies")
             end
         end
     elseif mode == "items" then
-        -- Em Itens, mostra apenas pin discreto do NPC/Player para referencia espacial
         for _, ent in ipairs(sc.entities or {}) do
             if ent.kind == "npc_target" or ent.kind == "player" then
-                drawEntityPin(panel, ent, sc, ox, oy, false)
+                drawEntityPin(panel, ent, sc, ox, oy, scale, false)
             end
         end
     elseif mode == "render" then
-        -- Em Renderizacao pura, apenas uma discreta mira central no NPC sem poluir o cenario
-        local nx = ox + (sc.npcCenterSx or resPx * 0.5)
-        local ny = oy + (sc.npcCenterSy or resPx * 0.5)
-        panel:drawRect(nx - 4, ny - 1, 9, 2, 0.75, 0.30, 0.95, 1.0)
-        panel:drawRect(nx - 1, ny - 4, 2, 9, 0.75, 0.30, 0.95, 1.0)
+        local nx = ox + (sc.npcCenterSx or resPx * 0.5) * scale
+        local ny = oy + (sc.npcCenterSy or resPx * 0.5) * scale
+        panel:drawRect(nx - 6, ny - 1, 13, 2, 0.90, 0.30, 0.95, 1.0)
+        panel:drawRect(nx - 1, ny - 6, 2, 13, 0.90, 0.30, 0.95, 1.0)
     end
 
-    panel:drawRectBorder(ox, oy, resPx, resPx, 0.72, 0.45, 0.55, 0.68)
+    panel:drawRectBorder(ox, oy, drawSide, drawSide, 0.72, 0.45, 0.55, 0.68)
     if type(panel.drawText) == "function" then
-        panel:drawText("N ^", ox + 8, oy + 6, 0.96, 0.98, 1.0, 0.85, UIFont.Small)
+        panel:drawText("N ^", ox + 8, oy + 6, 0.96, 0.98, 1.0, 0.90, UIFont.Small)
+        if sc.viewpointPending then
+            panel:drawRect(ox + 8, oy + drawSide - 26, 240, 18, 0.78, 0.06, 0.10, 0.16)
+            panel:drawText("Capturando camera 3D Viewpoint...", ox + 14, oy + drawSide - 24, 0.95, 0.62, 0.92, 1.0, UIFont.Small)
+        end
     end
 end
 
@@ -1022,7 +1536,17 @@ function LivingWorldNPC.printNpcTopDownMap(survivorId, opts)
         return { ok = false, error = err or "Falha ao capturar mapa." }
     end
 
-    -- Apenas em memoria (sem salvar arquivos em disco)
+    if survivorId and LivingNpcMapPrint._lastScenes[survivorId] then
+        local oldScene = LivingNpcMapPrint._lastScenes[survivorId].scene
+        if oldScene and oldScene.viewpointTex then
+            local vp = _G and _G["LivingViewpointTopDown"] or nil
+            if vp and type(vp.releaseTexture) == "function" then
+                vp.releaseTexture(oldScene.viewpointTex)
+            end
+            oldScene.viewpointTex = nil
+        end
+    end
+
     local result = {
         ok = true,
         error = nil,

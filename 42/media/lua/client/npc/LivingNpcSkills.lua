@@ -108,7 +108,7 @@ function LivingWorldNPC.addNpcSkillXp(survivorId, skillName, amount)
     local oldLvl = math.max(0, math.min(10, math.floor(tonumber(skills[skillName]) or 0)))
     local maxXp = LivingWorldNPC.SKILL_XP_THRESHOLDS[10] or 1300
     local curXp = math.max(LivingWorldNPC.SKILL_XP_THRESHOLDS[oldLvl] or 0, tonumber(xpTbl[skillName]) or 0)
-    local nextXp = math.min(maxXp, math.floor(curXp + delta + 0.5))
+    local nextXp = math.min(maxXp, math.floor((curXp + delta) * 100 + 0.5) / 100)
     local nextLvl = math.max(oldLvl, levelForTotalXp(nextXp))
 
     xpTbl[skillName] = nextXp
@@ -125,6 +125,33 @@ function LivingWorldNPC.addNpcSkillXp(survivorId, skillName, amount)
     return true, nextLvl, nextXp
 end
 
+function LivingWorldNPC.setNpcSkillLevel(survivorId, skillName, level)
+    if not survivorId or not skillName or skillName == "" then return false end
+
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if not s then return false end
+    local skills = LivingWorldNPC.getNpcSkills(survivorId)
+    if skills[skillName] == nil and LivingSurvivorData.DEFAULT_SKILLS[skillName] == nil then
+        return false
+    end
+
+    local nextLevel = math.max(0, math.min(10, math.floor(tonumber(level) or 0)))
+    local currentLevel = math.max(0, math.min(10, math.floor(tonumber(skills[skillName]) or 0)))
+    if currentLevel == nextLevel then
+        return true, currentLevel, tonumber(LivingWorldNPC.getNpcSkillXpTable(survivorId)[skillName]) or 0
+    end
+
+    skills[skillName] = nextLevel
+    local xpTable = LivingWorldNPC.getNpcSkillXpTable(survivorId)
+    xpTable[skillName] = LivingWorldNPC.SKILL_XP_THRESHOLDS[nextLevel] or 0
+    LivingSurvivorData.syncToSave(s)
+
+    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        LivingNpcDetailsUI.refreshIfOpen(survivorId)
+    end
+    return true, nextLevel, xpTable[skillName]
+end
+
 -- Calcula dano final da arma para IsoZombie:Hit(weapon, wielder, dmg, ...) conforme nivel de habilidade.
 function LivingWorldNPC.computeWeaponDamage(char, survivorId, loadout)
     if not loadout then return 0.35 end
@@ -133,13 +160,12 @@ function LivingWorldNPC.computeWeaponDamage(char, survivorId, loadout)
     local strengthLvl = math.max(0, math.min(10, tonumber(skills["Forca"]) or 5))
     local skillLvl = math.max(0, math.min(10, tonumber(loadout.skillLevel) or tonumber(skills[loadout.skillName or ""]) or 0))
 
-    local minDmg, maxDmg, critChance, critMult = 0.2, 0.4, 10, 1.8
+    local minDmg, maxDmg, critChance = 0.2, 0.4, 20
     if weapon then
         pcall(function()
             if weapon.getMinDamage then minDmg = tonumber(weapon:getMinDamage()) or minDmg end
             if weapon.getMaxDamage then maxDmg = tonumber(weapon:getMaxDamage()) or maxDmg end
             if weapon.getCriticalChance then critChance = tonumber(weapon:getCriticalChance()) or critChance end
-            if weapon.getCriticalDamageMultiplier then critMult = math.max(1.3, tonumber(weapon:getCriticalDamageMultiplier()) or critMult) end
         end)
     end
     if maxDmg < minDmg then maxDmg = minDmg end
@@ -163,13 +189,15 @@ function LivingWorldNPC.computeWeaponDamage(char, survivorId, loadout)
         panicMult = (loadout.mode == "firearm") and 0.92 or 0.95
     end
 
-    local effectiveCrit = math.max(2, math.min(85, critChance + (skillLvl * 3.0) - (panicVal >= 65 and 8 or 0)))
+    local alwaysKnockdown = false
+    pcall(function()
+        alwaysKnockdown = weapon and weapon.isAlwaysKnockdown and weapon:isAlwaysKnockdown() == true
+    end)
+    local effectiveCrit = alwaysKnockdown and 100
+        or math.max(10, math.min(90, critChance + (skillLvl * 3.0) - (panicVal >= 65 and 8 or 0)))
     local critRoll = (ZombRand and ZombRand(100)) or math.random(0, 99)
     local finalDmg = math.max(0.18, baseWeaponDmg * skillMult * panicMult)
-    if critRoll < effectiveCrit then
-        finalDmg = finalDmg * math.min(2.6, critMult)
-    end
-    return finalDmg
+    return finalDmg, alwaysKnockdown or critRoll < effectiveCrit
 end
 
 function LivingWorldNPC.applyWeaponWear(char, survivorId, weapon, weaponSkillLvl)
@@ -229,16 +257,257 @@ end
 
 function LivingWorldNPC.applyNpcAttackSkillProgressionAndWear(char, survivorId, loadout, didConnect)
     if not char or not survivorId or not loadout then return end
+    if not didConnect then return end
+
+    if loadout.mode ~= "firearm" then
+        LivingWorldNPC.addNpcSkillXp(survivorId, "Forca", 0.3)
+    end
+
     if loadout.mode == "unarmed" or not loadout.weapon then
         return
     end
-    if not didConnect then return end
 
     if loadout.skillName and loadout.skillName ~= "" then
         LivingWorldNPC.addNpcSkillXp(survivorId, loadout.skillName, 1)
     end
     LivingWorldNPC.addNpcSkillXp(survivorId, "Manutencao", 1)
     LivingWorldNPC.applyWeaponWear(char, survivorId, loadout.weapon, loadout.skillLevel or 0)
+end
+
+local SKILL_DESCRIPTIONS = {
+    -- Fisica
+    ["Forca"] = {
+        howUp = "+0.3 XP por ataque corpo a corpo (com arma branca ou desarmado) que acerta um zumbi.",
+        howAffect = "Aumenta a capacidade maxima de peso carregado (8 + nivel kg na carga base) e aumenta o dano corpo a corpo.",
+        bonus = function(lvl)
+            local baseKg = math.max(6, 8 + lvl)
+            local dmgPct = (lvl - 5) * 5
+            local dmgStr = dmgPct >= 0 and ("+" .. tostring(dmgPct) .. "%") or (tostring(dmgPct) .. "%")
+            return string.format("Atual: carga base %d kg | mod. dano %s", baseKg, dmgStr)
+        end
+    },
+    ["Aptidao Fisica"] = {
+        howUp = "+0.3 XP a cada 1.2s correndo com deslocamento real pelo mapa.",
+        howAffect = "Acelera a velocidade dos ataques corpo a corpo (+1% por nivel) e sustenta corridas e combates.",
+        bonus = function(lvl)
+            return string.format("Atual: +%d%% velocidade de golpe corpo a corpo", lvl)
+        end
+    },
+    ["Corrida"] = {
+        howUp = "+0.3 XP a cada 1.2s correndo com deslocamento real (seguindo, fugindo ou em combate).",
+        howAffect = "Aumenta a velocidade real de corrida do NPC de 1.02x (nivel 0) ate 1.20x (nivel 10), sem lesao grave.",
+        bonus = function(lvl)
+            local mult = 1.02 + (lvl * 0.018)
+            return string.format("Atual: velocidade de corrida %.2fx (+%d%%)", mult, math.floor((mult - 1.0) * 100 + 0.5))
+        end
+    },
+    ["Agilidade"] = {
+        howUp = "+0.3 XP a cada 1.2s se movimentando agachado com deslocamento real.",
+        howAffect = "Aumenta a velocidade de deslocamento agachado/tatico de 1.02x (nivel 0) ate 1.20x (nivel 10).",
+        bonus = function(lvl)
+            local mult = 1.02 + (lvl * 0.018)
+            return string.format("Atual: passo tatico/agachado %.2fx (+%d%%)", mult, math.floor((mult - 1.0) * 100 + 0.5))
+        end
+    },
+    ["Discricao"] = {
+        howUp = "+0.3 XP a cada 1.2s caminhando sem correr ou se movendo agachado.",
+        howAffect = "Diminui o barulho de passos e reduz o raio em que zumbis percebem o NPC (-0.6m em pe / -0.3m agachado por nivel).",
+        bonus = function(lvl)
+            local standR = math.max(10.0, 18.0 - (lvl * 0.6))
+            return string.format("Atual: raio sonoro em pe %.1fm (padrao 18.0m)", standR)
+        end
+    },
+    ["Furtividade"] = {
+        howUp = "+0.3 XP a cada 1.2s se movimentando agachado junto ao jogador.",
+        howAffect = "Reduz drasticamente a distancia em que zumbis detectam o NPC enquanto agachado (caindo de 9.0m ate 2.5m).",
+        bonus = function(lvl, skills)
+            local disc = math.max(0, math.min(10, tonumber(skills and skills["Discricao"]) or 0))
+            local crouchR = math.max(2.5, 9.0 - (lvl * 0.5) - (disc * 0.3))
+            return string.format("Atual: raio de deteccao agachado %.1fm", crouchR)
+        end
+    },
+    -- Combate - Corpo a Corpo
+    ["Contundentes Curtos"] = {
+        howUp = "+1 XP a cada golpe que acerta um zumbi usando contundentes curtos (martelo, chave, cassetete etc.).",
+        howAffect = "Aumenta dano (0.55x a 1.75x), chance de critico (+3%/nv), velocidade (+2%/nv) e reduz desgaste da arma.",
+        bonus = function(lvl)
+            return string.format("Atual: mult. dano %.2fx | +%d%% critico | +%d%% vel.", 0.55 + lvl * 0.12, lvl * 3, lvl * 2)
+        end
+    },
+    ["Contundentes Longos"] = {
+        howUp = "+1 XP a cada golpe que acerta um zumbi usando contundentes longos (taco, pe-de-cabra, taco de golfe etc.).",
+        howAffect = "Aumenta dano (0.55x a 1.75x), chance de critico (+3%/nv), velocidade (+2%/nv) e reduz desgaste da arma.",
+        bonus = function(lvl)
+            return string.format("Atual: mult. dano %.2fx | +%d%% critico | +%d%% vel.", 0.55 + lvl * 0.12, lvl * 3, lvl * 2)
+        end
+    },
+    ["Lancas"] = {
+        howUp = "+1 XP a cada golpe que acerta um zumbi usando lancas.",
+        howAffect = "Aumenta dano (0.55x a 1.75x), chance de critico (+3%/nv), velocidade (+2%/nv) e reduz desgaste da arma.",
+        bonus = function(lvl)
+            return string.format("Atual: mult. dano %.2fx | +%d%% critico | +%d%% vel.", 0.55 + lvl * 0.12, lvl * 3, lvl * 2)
+        end
+    },
+    ["Laminas Curtas"] = {
+        howUp = "+1 XP a cada golpe que acerta um zumbi usando laminas curtas (facas, adagas, tesouras etc.).",
+        howAffect = "Aumenta dano (0.55x a 1.75x), chance de critico (+3%/nv), velocidade (+2%/nv) e reduz desgaste da arma.",
+        bonus = function(lvl)
+            return string.format("Atual: mult. dano %.2fx | +%d%% critico | +%d%% vel.", 0.55 + lvl * 0.12, lvl * 3, lvl * 2)
+        end
+    },
+    ["Laminas Longas"] = {
+        howUp = "+1 XP a cada golpe que acerta um zumbi usando laminas longas (katana, machete etc.).",
+        howAffect = "Aumenta dano (0.55x a 1.75x), chance de critico (+3%/nv), velocidade (+2%/nv) e reduz desgaste da arma.",
+        bonus = function(lvl)
+            return string.format("Atual: mult. dano %.2fx | +%d%% critico | +%d%% vel.", 0.55 + lvl * 0.12, lvl * 3, lvl * 2)
+        end
+    },
+    ["Machados"] = {
+        howUp = "+1 XP a cada golpe que acerta um zumbi usando machados.",
+        howAffect = "Aumenta dano (0.55x a 1.75x), chance de critico (+3%/nv), velocidade (+2%/nv) e reduz desgaste da arma.",
+        bonus = function(lvl)
+            return string.format("Atual: mult. dano %.2fx | +%d%% critico | +%d%% vel.", 0.55 + lvl * 0.12, lvl * 3, lvl * 2)
+        end
+    },
+    ["Manutencao"] = {
+        howUp = "+1 XP a cada ataque armado (corpo a corpo ou fogo) que acerta um zumbi.",
+        howAffect = "Reduz a probabilidade da arma perder durabilidade a cada ataque conectado.",
+        bonus = function(lvl)
+            return string.format("Atual: +%d na resistencia ao desgaste (somado a metade do nivel da arma)", lvl * 2)
+        end
+    },
+    -- Combate - Armas de Fogo
+    ["Pontaria"] = {
+        howUp = "+1 XP a cada disparo com arma de fogo que acerta um zumbi (usada em extremo perigo, > 5 zumbis).",
+        howAffect = "Aumenta a precisao dos disparos (+5% por nivel), alcance efetivo e dano/critico.",
+        bonus = function(lvl)
+            return string.format("Atual: mult. dano %.2fx | +%d%% acerto e critico", 0.70 + lvl * 0.11, lvl * 5)
+        end
+    },
+    ["Recarga"] = {
+        howUp = "Nivel definido pela ficha/profissao (sem treino automatico de recarga no momento).",
+        howAffect = "Compoe a ficha de combate do NPC para futuras acoes autonomas com armas de fogo."
+    }
+}
+
+function LivingWorldNPC.getNpcMovementModifiers(survivorId)
+    local skills = (survivorId and type(LivingWorldNPC.getNpcSkills) == "function" and LivingWorldNPC.getNpcSkills(survivorId)) or {}
+    local corr = math.max(0, math.min(10, tonumber(skills["Corrida"]) or 0))
+    local agil = math.max(0, math.min(10, tonumber(skills["Agilidade"]) or 0))
+    local disc = math.max(0, math.min(10, tonumber(skills["Discricao"]) or 0))
+    local furt = math.max(0, math.min(10, tonumber(skills["Furtividade"]) or 0))
+    return {
+        runSpeed = 1.02 + (corr * 0.018),
+        walkSpeed = 1.02 + (agil * 0.018),
+        standAttractRadius = math.max(10.0, 18.0 - (disc * 0.6)),
+        crouchAttractRadius = math.max(2.5, 9.0 - (furt * 0.5) - (disc * 0.3)),
+    }
+end
+
+function LivingWorldNPC.getNpcSkillTooltip(survivorId, skillName)
+    local name = tostring(skillName or "Habilidade")
+    local skills = (survivorId and type(LivingWorldNPC.getNpcSkills) == "function" and LivingWorldNPC.getNpcSkills(survivorId)) or {}
+    local prog = (survivorId and type(LivingWorldNPC.getNpcSkillProgress) == "function")
+        and LivingWorldNPC.getNpcSkillProgress(survivorId, name)
+        or { level = math.max(0, math.min(10, tonumber(skills[name]) or 0)), xp = 0, nextLevelXp = 10, isMax = false }
+
+    local info = SKILL_DESCRIPTIONS[name]
+    local howUp = info and info.howUp or "Habilidade da ficha/profissao (ainda sem treino automatico ativo em campo)."
+    local howAffect = info and info.howAffect or "Compoe o perfil do sobrevivente; aguardando mecanica especifica desta categoria."
+
+    local xpRounded = math.floor((tonumber(prog.xp) or 0) * 10 + 0.5) / 10
+    local xpStr = (math.abs(xpRounded - math.floor(xpRounded)) < 0.01)
+        and tostring(math.floor(xpRounded))
+        or string.format("%.1f", xpRounded)
+    local xpLine = prog.isMax
+        and string.format("XP: %s (Nivel Maximo)", xpStr)
+        or string.format("XP: %s / %d", xpStr, tonumber(prog.nextLevelXp) or 10)
+
+    local lines = {
+        string.format("<RGB:0.55,0.88,0.98> %s", xpLine),
+        "<LINE> <RGB:0.95,0.86,0.45> Como upa: <RGB:0.92,0.94,0.96> " .. howUp,
+        "<LINE> <RGB:0.48,0.92,0.65> Como afeta: <RGB:0.92,0.94,0.96> " .. howAffect,
+    }
+    if info and type(info.bonus) == "function" then
+        local bonusTxt = info.bonus(prog.level or 0, skills)
+        if bonusTxt and bonusTxt ~= "" then
+            table.insert(lines, "<LINE> <RGB:0.75,0.84,0.96> " .. bonusTxt)
+        end
+    end
+    return {
+        title = string.format("%s (Nivel %d/10)", name, tonumber(prog.level) or 0),
+        description = table.concat(lines, " ")
+    }
+end
+
+function LivingWorldNPC.stepNpcMovementSkillXp(char, survivorId, st, isRunningNow, isWalkingQuietly, isCrouchingNow, cX, cY, cZ)
+    if not char or not survivorId or not st or char:isDead() then return end
+    local now = getNowMs()
+    local curX = tonumber(cX) or tonumber(char:getX()) or 0
+    local curY = tonumber(cY) or tonumber(char:getY()) or 0
+    local curZ = math.floor((tonumber(cZ) or tonumber(char:getZ()) or 0) + 0.5)
+
+    if not st.skillMoveAnchorX or not st.skillMoveAnchorY or st.skillMoveAnchorZ ~= curZ then
+        st.skillMoveAnchorX = curX
+        st.skillMoveAnchorY = curY
+        st.skillMoveAnchorZ = curZ
+        st.nextRunSkillXpMs = now + 1200
+        st.nextCrouchSkillXpMs = now + 1200
+        st.nextLightfootSkillXpMs = now + 1200
+        return
+    end
+
+    if (not isRunningNow) and (not isWalkingQuietly) and (not isCrouchingNow) then
+        st.skillMoveAnchorX = curX
+        st.skillMoveAnchorY = curY
+        st.skillMoveAnchorZ = curZ
+        st.nextRunSkillXpMs = math.max(st.nextRunSkillXpMs or 0, now + 400)
+        st.nextCrouchSkillXpMs = math.max(st.nextCrouchSkillXpMs or 0, now + 400)
+        st.nextLightfootSkillXpMs = math.max(st.nextLightfootSkillXpMs or 0, now + 400)
+        return
+    end
+
+    local movedSq = (curX - st.skillMoveAnchorX)^2 + (curY - st.skillMoveAnchorY)^2
+    local awarded = false
+
+    if isRunningNow and now >= (st.nextRunSkillXpMs or 0) then
+        if movedSq >= (0.35 * 0.35) then
+            LivingWorldNPC.addNpcSkillXp(survivorId, "Aptidao Fisica", 0.3)
+            LivingWorldNPC.addNpcSkillXp(survivorId, "Corrida", 0.3)
+            awarded = true
+        end
+        st.nextRunSkillXpMs = now + 1200
+    elseif not isRunningNow then
+        st.nextRunSkillXpMs = math.max(st.nextRunSkillXpMs or 0, now + 400)
+    end
+
+    if isCrouchingNow and now >= (st.nextCrouchSkillXpMs or 0) then
+        if movedSq >= (0.15 * 0.15) then
+            LivingWorldNPC.addNpcSkillXp(survivorId, "Agilidade", 0.3)
+            LivingWorldNPC.addNpcSkillXp(survivorId, "Furtividade", 0.3)
+            LivingWorldNPC.addNpcSkillXp(survivorId, "Discricao", 0.3)
+            awarded = true
+        end
+        st.nextCrouchSkillXpMs = now + 1200
+    elseif not isCrouchingNow then
+        st.nextCrouchSkillXpMs = math.max(st.nextCrouchSkillXpMs or 0, now + 400)
+    end
+
+    if isWalkingQuietly and (not isRunningNow) and (not isCrouchingNow) and now >= (st.nextLightfootSkillXpMs or 0) then
+        if movedSq >= (0.28 * 0.28) then
+            LivingWorldNPC.addNpcSkillXp(survivorId, "Discricao", 0.3)
+            awarded = true
+        end
+        st.nextLightfootSkillXpMs = now + 1200
+    elseif (not isWalkingQuietly) or isRunningNow or isCrouchingNow then
+        st.nextLightfootSkillXpMs = math.max(st.nextLightfootSkillXpMs or 0, now + 400)
+    end
+
+    if awarded then
+        st.skillMoveAnchorX = curX
+        st.skillMoveAnchorY = curY
+        st.skillMoveAnchorZ = curZ
+    end
 end
 
 return LivingWorldNPC

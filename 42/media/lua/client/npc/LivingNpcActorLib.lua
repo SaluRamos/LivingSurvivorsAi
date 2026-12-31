@@ -414,10 +414,15 @@ function ActorLib.applyPoseLockFrame(char, lock)
                 char:setVariable("SitOnFurnitureStarted", true)
                 char:setVariable("ALifeSitFurniture", true)
                 char:setVariable("ALifeSitGround", false)
-                if char.clearVariable then
+                if lock.restAction and lock.restAction ~= "" then
+                    char:setVariable("ALifeRestAction", tostring(lock.restAction))
+                elseif char.clearVariable then
                     char:clearVariable("ALifeRestAction")
                 else
                     char:setVariable("ALifeRestAction", "")
+                end
+                if char.setHideWeaponModel then
+                    char:setHideWeaponModel(lock.hideWeapon == true)
                 end
                 char:setVariable("ALifeDriving", false)
                 char:setVariable("ALifeDrivingSeated", false)
@@ -437,7 +442,7 @@ function ActorLib.applyPoseLockFrame(char, lock)
                 char:setVariable("ALifeRestAction", "")
             end
             if char.setHideWeaponModel then
-                char:setHideWeaponModel(lock.restAction ~= nil and lock.restAction ~= "" or lock.hideWeapon == true)
+                char:setHideWeaponModel(lock.hideWeapon == true)
             end
             char:setVariable("ALifeDriving", false)
             char:setVariable("ALifeDrivingSeated", false)
@@ -464,7 +469,7 @@ function ActorLib.applyPoseLockFrame(char, lock)
                 char:setVariable("ALifeRestAction", "")
             end
             if char.setHideWeaponModel then
-                char:setHideWeaponModel(lock.hideWeapon ~= false)
+                char:setHideWeaponModel(lock.hideWeapon == true)
             end
         end)
     elseif lock.mode == "in_vehicle" then
@@ -563,17 +568,44 @@ function ActorLib.applyWeaponStance(char, stance)
             char:setVariable("ALifeAimWalk", stance.aimWalk == true)
             char:setVariable("ALifeArms", tostring(stance.arms or "melee"))
             char:setVariable("ALifeGrip", tostring(stance.grip or "1hand"))
-            char:setVariable("ALifeCombatSpeed", tostring(stance.combatSpeed or "1.0"))
+            char:setVariable("ALifeCombatSpeed", tonumber(stance.combatSpeed) or 1.0)
         else
             char:setVariable("ALifeWeaponHeld", false)
             char:setVariable("ALifeAimWalk", false)
-            char:setVariable("ALifeCombatSpeed", "1.0")
+            char:setVariable("ALifeCombatSpeed", 1.0)
         end
     end)
 end
 
+local function silenceLivingNpcZombieVoice(char)
+    if not char then return end
+    pcall(function()
+        local desc = char.getDescriptor and char:getDescriptor() or nil
+        if desc and desc.setVoicePrefix then
+            desc:setVoicePrefix("ALifeSilentBank")
+        end
+        if char.setHurtSound then
+            char:setHurtSound("ALifeSilentBankHurt")
+        end
+    end)
+
+    local emitter = nil
+    local eventId = nil
+    local hasEventId = false
+    pcall(function()
+        emitter = char.getEmitter and char:getEmitter() or nil
+        eventId = char.vocalEvent
+        hasEventId = eventId ~= nil and eventId ~= 0
+    end)
+    if hasEventId and emitter and type(emitter.stopSoundLocal) == "function" then
+        pcall(function() emitter:stopSoundLocal(eventId) end)
+        pcall(function() char.vocalEvent = 0 end)
+    end
+end
+
 function ActorLib.onZombieUpdate(char)
     if not char then return end
+    silenceLivingNpcZombieVoice(char)
     local okDead, dead = pcall(function() return char:isDead() end)
     if okDead and dead then return end
 
@@ -591,33 +623,6 @@ function ActorLib.onZombieUpdate(char)
             end
             char:setVariable("FenceLungeX", 0.0)
             char:setVariable("FenceLungeY", 0.0)
-        end)
-    end
-
-    -- Abort native ClimbThroughWindowState immediately (window climbs run exclusively via idle pose-locked ALifeClimbWindow*)
-    local inClimbWindow = false
-    pcall(function()
-        if ClimbThroughWindowState ~= nil and char.getCurrentState then
-            inClimbWindow = (char:getCurrentState() == ClimbThroughWindowState.instance())
-        end
-        if (not inClimbWindow) and char.getActionStateName then
-            local stName = string.lower(tostring(char:getActionStateName() or ""))
-            if string.find(stName, "climbwindow", 1, true) then
-                inClimbWindow = true
-            end
-        end
-    end)
-    if inClimbWindow then
-        local now = ActorLib.nowMs()
-        pcall(function()
-            if md then
-                md.livingUnauthorizedWindowMs = now
-                md.livingWindowSteerUntilMs = now + 4500
-                md.livingAllowWindowClimbUntilMs = nil
-                md.livingActiveWindowClimb = nil
-            end
-            ActorLib.exitActionStateToIdle(char)
-            ActorLib.cancelMove(char)
         end)
     end
 
@@ -639,27 +644,55 @@ function ActorLib.onZombieUpdate(char)
         end
     end
 
-    -- Keep active combat swing/shoot animation clean at 60 FPS without falling
+    -- Keep active combat swing/shoot animation clean at 60 FPS without falling or losing BumpedState
     if md and md.livingAttackAnimUntilMs then
         local now = ActorLib.nowMs()
+        local elapsed = now - (md.livingAttackAnimStartMs or 0)
         local finished = false
-        pcall(function()
-            if char.getVariableBoolean and char:getVariableBoolean("BumpAnimFinished") then
-                finished = true
-            end
-        end)
+        if elapsed >= 180 then
+            pcall(function()
+                if char.getVariableBoolean and char:getVariableBoolean("BumpAnimFinished") then
+                    finished = true
+                end
+            end)
+        end
         if finished or now >= md.livingAttackAnimUntilMs then
             md.livingAttackAnimUntilMs = nil
+            md.livingAttackAnimStartMs = nil
+            md.livingAttackBumpType = nil
             pcall(function()
+                if char.clearVariable then char:clearVariable("BumpType") end
+                if char.setBumpDone then char:setBumpDone(true) end
+                if char.setVariable then
+                    char:setVariable("BumpDone", true)
+                    char:setVariable("BumpAnimFinished", true)
+                end
                 if BumpedState ~= nil and char.getCurrentState and char:getCurrentState() == BumpedState.instance() and ZombieIdleState ~= nil then
                     char:changeState(ZombieIdleState.instance())
                 end
             end)
         else
+            local bt = md.livingAttackBumpType or "ALifeAttackMelee"
             pcall(function()
+                if char.setMoving then char:setMoving(false) end
+                if char.setRunning then char:setRunning(false) end
                 if char.setBumpFall then char:setBumpFall(false) end
-                char:setVariable("BumpFall", false)
-                char:setVariable("ALifeActor", true)
+                if char.setBumpDone then char:setBumpDone(false) end
+                if char.setVariable then
+                    char:setVariable("ALifeActor", true)
+                    char:setVariable("ALifeCombatSpeed", tonumber(md.livingWeaponStance and md.livingWeaponStance.combatSpeed) or 1.0)
+                    char:setVariable("BumpFall", false)
+                    char:setVariable("BumpDone", false)
+                    char:setVariable("BumpAnimFinished", false)
+                    char:setVariable("bMoving", false)
+                    char:setVariable("bPathfind", false)
+                    char:setVariable("BumpType", bt)
+                end
+                if char.setBumpType then char:setBumpType(bt) end
+                if BumpedState ~= nil and char.changeState and char.getCurrentState
+                    and char:getCurrentState() ~= BumpedState.instance() then
+                    char:changeState(BumpedState.instance())
+                end
             end)
         end
     end
@@ -767,8 +800,8 @@ function ActorLib.getFurnitureFacingAndOffset(obj)
 
     if not facingStr then
         local props = sprite.getProperties and sprite:getProperties() or nil
-        if props then
-            local okVal, val = pcall(function() return props:Val("Facing") end)
+        if props and props.get then
+            local okVal, val = pcall(function() return props:get("Facing") end)
             if okVal and type(val) == "string" and DIR_DELTAS[val] then
                 facingStr = val
             end
@@ -976,7 +1009,7 @@ function ActorLib.enterGroundSit(char, x, y, z, dir)
     }) ~= nil
 end
 
-function ActorLib.enterRestAction(char, restAction, x, y, z, dir)
+function ActorLib.enterRestAction(char, restAction, x, y, z, dir, hideWeapon)
     if not char or not restAction or restAction == "" then return false end
     ActorLib.cancelMove(char)
     ActorLib.ensureHumanVariables(char)
@@ -994,7 +1027,7 @@ function ActorLib.enterRestAction(char, restAction, x, y, z, dir)
         forceNonCollidable = true,
         ignoreMovement = true,
         clearMoveVars = true,
-        hideWeapon = true,
+        hideWeapon = hideWeapon ~= false,
     }) ~= nil
 end
 

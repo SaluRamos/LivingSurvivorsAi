@@ -3,8 +3,8 @@
     <m_Name>ALifeRestSmoke</m_Name>
     <m_AnimName>Bob_IdleSmoke</m_AnimName>
     <m_DeferredBoneName></m_DeferredBoneName>
-    <m_Priority>95</m_Priority>
-    <m_ConditionPriority>95</m_ConditionPriority>
+    <m_Priority>105</m_Priority>
+    <m_ConditionPriority>105</m_ConditionPriority>
     <m_Looped>true</m_Looped>
     <m_BlendTime>0.30</m_BlendTime>
     <m_BlendOutTime>0.20</m_BlendOutTime>
@@ -20,4 +20,12 @@
         <m_Type>STRING</m_Type>
         <m_Value>smoke</m_Value>
     </m_Conditions>
+    <m_SubStateBoneWeights><boneName>Bip01_Spine</boneName><weight>0.25</weight><includeDescendants>false</includeDescendants></m_SubStateBoneWeights>
+    <m_SubStateBoneWeights><boneName>Bip01_Spine1</boneName><weight>0.50</weight><includeDescendants>false</includeDescendants></m_SubStateBoneWeights>
+    <m_SubStateBoneWeights><boneName>Bip01_L_Clavicle</boneName></m_SubStateBoneWeights>
+    <m_SubStateBoneWeights><boneName>Bip01_R_Clavicle</boneName><weight>0.00</weight><includeDescendants>false</includeDescendants></m_SubStateBoneWeights>
+    <m_SubStateBoneWeights><boneName>Bip01_Neck</boneName><includeDescendants>false</includeDescendants></m_SubStateBoneWeights>
+    <m_SubStateBoneWeights><boneName>Bip01_Head</boneName></m_SubStateBoneWeights>
+    <m_SubStateBoneWeights><boneName>Bip01_Prop2</boneName></m_SubStateBoneWeights>
+    <m_Events><m_EventName>PlaySound</m_EventName><m_TimePc>0.15</m_TimePc><m_ParameterValue>Smoke</m_ParameterValue></m_Events>
 </animNode>

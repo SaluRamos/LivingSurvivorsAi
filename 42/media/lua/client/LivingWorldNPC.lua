@@ -34,6 +34,7 @@ require "npc/LivingNpcHealth"
 require "npc/LivingNpcRest"
 require "npc/LivingNpcCombat"
 require "npc/LivingNpcActorLib"
+require "npc/LivingNpcActivities"
 require "npc/LivingNpcVehicle"
 require "npc/LivingNpcMovement"
 require "npc/LivingNpcSpawn"
@@ -52,6 +53,9 @@ LivingWorldNPC.DEFAULT_CHASE_SAFE_RADIUS = 16
 LivingWorldNPC.DEFAULT_IDLE_SAFE_RADIUS = 8
 LivingWorldNPC.DEFAULT_REST_RADIUS = 14
 LivingWorldNPC.DEFAULT_ZOMBIE_SWITCH_CHANCE = 0.5
+LivingWorldNPC.DEFAULT_ENGAGE_ZOMBIES_RADIUS_OUTNUMBERED = 3.0
+LivingWorldNPC.DEFAULT_MAP_RESOLUTION = 1024
+LivingWorldNPC.DEFAULT_MAP_RADIUS = 14
 LivingWorldNPC.LOS_GRACE_MS = 5000
 LivingWorldNPC.aiState = LivingWorldNPC.aiState or {}
 
@@ -77,6 +81,78 @@ function LivingWorldNPC.setZombieChangeTargetChance(survivorId, value)
     return num
 end
 
+function LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    local val = s and tonumber(s.engageZombiesRadiusWhenOutnumbered) or nil
+    if val == nil then return LivingWorldNPC.DEFAULT_ENGAGE_ZOMBIES_RADIUS_OUTNUMBERED end
+    return math.max(0.0, math.min(50.0, math.floor(val * 10 + 0.5) / 10))
+end
+
+function LivingWorldNPC.setEngageZombiesRadiusWhenOutnumbered(survivorId, value)
+    if not survivorId then return LivingWorldNPC.DEFAULT_ENGAGE_ZOMBIES_RADIUS_OUTNUMBERED end
+    local raw = tostring(value or tostring(LivingWorldNPC.DEFAULT_ENGAGE_ZOMBIES_RADIUS_OUTNUMBERED))
+    raw = string.gsub(raw, ",", ".")
+    local num = tonumber(raw)
+    if num == nil then num = LivingWorldNPC.DEFAULT_ENGAGE_ZOMBIES_RADIUS_OUTNUMBERED end
+    num = math.max(0.0, math.min(50.0, math.floor(num * 10 + 0.5) / 10))
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if s then
+        s.engageZombiesRadiusWhenOutnumbered = num
+        LivingSurvivorData.syncToSave(s)
+    end
+    return num
+end
+
+function LivingWorldNPC.getNpcMapResolution(survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    local val = s and tonumber(s.mapResolution) or nil
+    if val == nil then return LivingWorldNPC.DEFAULT_MAP_RESOLUTION end
+    return math.max(256, math.min(1920, math.floor(val + 0.5)))
+end
+
+function LivingWorldNPC.setNpcMapResolution(survivorId, value)
+    if not survivorId then return LivingWorldNPC.DEFAULT_MAP_RESOLUTION end
+    local num = tonumber(value)
+    if num == nil then num = LivingWorldNPC.DEFAULT_MAP_RESOLUTION end
+    num = math.max(256, math.min(1920, math.floor(num + 0.5)))
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if s then
+        s.mapResolution = num
+        LivingSurvivorData.syncToSave(s)
+    end
+    local ch = LivingWorldNPC.findExistingCompanion(survivorId)
+    if ch and type(ch.getModData) == "function" then
+        local md = ch:getModData()
+        if md then md.mapResolution = num end
+    end
+    return num
+end
+
+function LivingWorldNPC.getNpcMapRadius(survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    local val = s and tonumber(s.mapRadius) or nil
+    if val == nil then return LivingWorldNPC.DEFAULT_MAP_RADIUS end
+    return math.max(4, math.min(40, math.floor(val + 0.5)))
+end
+
+function LivingWorldNPC.setNpcMapRadius(survivorId, value)
+    if not survivorId then return LivingWorldNPC.DEFAULT_MAP_RADIUS end
+    local num = tonumber(value)
+    if num == nil then num = LivingWorldNPC.DEFAULT_MAP_RADIUS end
+    num = math.max(4, math.min(40, math.floor(num + 0.5)))
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if s then
+        s.mapRadius = num
+        LivingSurvivorData.syncToSave(s)
+    end
+    local ch = LivingWorldNPC.findExistingCompanion(survivorId)
+    if ch and type(ch.getModData) == "function" then
+        local md = ch:getModData()
+        if md then md.mapRadius = num end
+    end
+    return num
+end
+
 function LivingWorldNPC.resetNpcState(survivorId)
     if not survivorId then return false end
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
@@ -85,6 +161,8 @@ function LivingWorldNPC.resetNpcState(survivorId)
 
     if s then
         s.resting = false
+        s.smokingActive = false
+        s.readingActive = false
     end
     if st then
         st.mode = "normal"
@@ -226,6 +304,252 @@ function LivingWorldNPC.resetNpcState(survivorId)
         LivingNpcDetailsUI.refreshIfOpen(survivorId)
     end
     LivingWorldNPC.sayNpcOverhead(survivorId, "Estado resetado!")
+    return true
+end
+
+local function removeDeadBodyFromWorld(body)
+    if not body then return end
+    pcall(function()
+        local bSq = type(body.getSquare) == "function" and body:getSquare() or nil
+        if bSq and type(bSq.removeCorpse) == "function" then
+            bSq:removeCorpse(body, false)
+        end
+    end)
+    pcall(function() if type(body.removeFromSquare) == "function" then body:removeFromSquare() end end)
+    pcall(function() if type(body.removeFromWorld) == "function" then body:removeFromWorld() end end)
+end
+
+local function sweepAreaDeadBodies(cell, cx, cy, cz, survivorId, preExistingSet)
+    if not cell or type(cell.getGridSquare) ~= "function" then return end
+    local bx = math.floor(tonumber(cx) or 0)
+    local by = math.floor(tonumber(cy) or 0)
+    local bz = math.floor(tonumber(cz) or 0)
+    local sidStr = tostring(survivorId or "")
+    for dx = -2, 2 do
+        for dy = -2, 2 do
+            local sq = cell:getGridSquare(bx + dx, by + dy, bz)
+            local list = sq and type(sq.getDeadBodys) == "function" and sq:getDeadBodys() or nil
+            if list and type(list.size) == "function" and type(list.get) == "function" then
+                for i = list:size() - 1, 0, -1 do
+                    local body = list:get(i)
+                    if body then
+                        local bodyMd = type(body.getModData) == "function" and body:getModData() or nil
+                        local matchesNpc = bodyMd and (
+                            tostring(bodyMd.livingSurvivorId or "") == sidStr
+                            or bodyMd.livingResetKill == true
+                        )
+                        if matchesNpc or (preExistingSet and not preExistingSet[body]) then
+                            removeDeadBodyFromWorld(body)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function snapshotAreaDeadBodies(cell, cx, cy, cz)
+    local seen = {}
+    if not cell or type(cell.getGridSquare) ~= "function" then return seen end
+    local bx = math.floor(tonumber(cx) or 0)
+    local by = math.floor(tonumber(cy) or 0)
+    local bz = math.floor(tonumber(cz) or 0)
+    for dx = -2, 2 do
+        for dy = -2, 2 do
+            local sq = cell:getGridSquare(bx + dx, by + dy, bz)
+            local list = sq and type(sq.getDeadBodys) == "function" and sq:getDeadBodys() or nil
+            if list and type(list.size) == "function" and type(list.get) == "function" then
+                for i = 0, list:size() - 1 do
+                    local b = list:get(i)
+                    if b then seen[b] = true end
+                end
+            end
+        end
+    end
+    return seen
+end
+
+-- Mata o NPC atual, limpa qualquer corpo/entidade anterior do chao e spawna um novo vivo no mesmo local.
+function LivingWorldNPC.replaceNpcAtCurrentLocation(survivorId)
+    if not survivorId then return false, "ID do NPC invalido" end
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if not s then return false, "Dados do NPC indisponiveis" end
+
+    local cell = type(getCell) == "function" and getCell() or nil
+    if not cell then return false, "Celula do mundo indisponivel" end
+
+    local sidStr = tostring(survivorId)
+    local ch = LivingWorldNPC.findExistingCompanion(survivorId)
+    local strayShells = {}
+    local zList = type(cell.getZombieList) == "function" and cell:getZombieList() or nil
+    if zList and type(zList.size) == "function" and type(zList.get) == "function" then
+        for i = zList:size() - 1, 0, -1 do
+            local z = zList:get(i)
+            local zMd = z and type(z.getModData) == "function" and z:getModData() or nil
+            if zMd and tostring(zMd.livingSurvivorId or "") == sidStr then
+                table.insert(strayShells, z)
+                if not ch then ch = z end
+            end
+        end
+    end
+
+    local savedPos = type(s.worldPos) == "table" and s.worldPos or nil
+    local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+        or (type(getPlayer) == "function" and getPlayer() or nil)
+
+    local x, y, z
+    if ch then
+        x = tonumber(ch:getX())
+        y = tonumber(ch:getY())
+        z = tonumber(ch:getZ())
+    end
+    if not x and savedPos and savedPos.x then
+        x = tonumber(savedPos.x)
+        y = tonumber(savedPos.y)
+        z = tonumber(savedPos.z) or 0
+    end
+    if not x and player then
+        x = tonumber(player:getX())
+        y = tonumber(player:getY())
+        z = tonumber(player:getZ()) or 0
+    end
+    if not x or not y then return false, "Posicao do NPC indisponivel" end
+    z = z or 0
+
+    local origGX, origGY, origGZ = math.floor(x), math.floor(y), math.floor(z)
+    local square = type(cell.getGridSquare) == "function" and cell:getGridSquare(origGX, origGY, origGZ) or nil
+    if (not square or (type(LivingWorldNPC.isStandableSquare) == "function" and not LivingWorldNPC.isStandableSquare(square)))
+        and type(LivingWorldNPC.findSafeSquareNear) == "function" then
+        square = LivingWorldNPC.findSafeSquareNear(x, y, z) or square
+    end
+    if not square then return false, "Quadrado atual do NPC indisponivel" end
+    local exactTileMatch = (square:getX() == origGX and square:getY() == origGY and square:getZ() == origGZ)
+
+    local wasDeadBefore = (s.isDead == true)
+    local prevOrder = (not wasDeadBefore and s.order == "Seguindo") and "Seguindo" or "Aguardando"
+
+    -- Consolida todas as referencias antigas (ch + duplicadas) para matar e limpar uma unica vez
+    local allOldShells = {}
+    local seenShells = {}
+    local function pushOldShell(ent)
+        if ent and not seenShells[ent] then
+            seenShells[ent] = true
+            table.insert(allOldShells, ent)
+        end
+    end
+    pushOldShell(ch)
+    for _, z in ipairs(strayShells) do
+        pushOldShell(z)
+    end
+
+    -- Libera travas/veiculos/poses e preserva o inventario antes de matar e limpar
+    local ActorLib = LivingWorldNPC.ActorLib
+    if ch and not ch:isDead() and type(LivingWorldNPC.saveNpcInventory) == "function" then
+        LivingWorldNPC.saveNpcInventory(ch, survivorId)
+    end
+    for _, oldChar in ipairs(allOldShells) do
+        pcall(function()
+            local veh = type(oldChar.getVehicle) == "function" and oldChar:getVehicle() or nil
+            if veh and type(veh.exit) == "function" then pcall(veh.exit, veh, oldChar) end
+            if ActorLib then
+                if type(ActorLib.clearPoseLock) == "function" then ActorLib.clearPoseLock(oldChar) end
+                if type(ActorLib.exitActionStateToIdle) == "function" then ActorLib.exitActionStateToIdle(oldChar) end
+            end
+            if type(oldChar.setPrimaryHandItem) == "function" then oldChar:setPrimaryHandItem(nil) end
+            if type(oldChar.setSecondaryHandItem) == "function" then oldChar:setSecondaryHandItem(nil) end
+            if type(oldChar.clearWornItems) == "function" then oldChar:clearWornItems() end
+            local inv = type(oldChar.getInventory) == "function" and oldChar:getInventory() or nil
+            if inv then
+                if type(inv.removeAllItems) == "function" then inv:removeAllItems() end
+                if type(inv.getItems) == "function" then
+                    local items = inv:getItems()
+                    for i = items:size() - 1, 0, -1 do
+                        inv:Remove(items:get(i))
+                    end
+                end
+            end
+        end)
+    end
+
+    if LivingWorldNPC._pendingCorpseLoot then
+        LivingWorldNPC._pendingCorpseLoot[survivorId] = nil
+    end
+    if LivingWorldNPC._pendingZombify then
+        LivingWorldNPC._pendingZombify[survivorId] = nil
+    end
+    LivingWorldNPC._pendingResetCorpseClear = LivingWorldNPC._pendingResetCorpseClear or {}
+    LivingWorldNPC._pendingResetCorpseClear[survivorId] = (getNowMs and getNowMs() or 0) + 8000
+
+    -- Remove qualquer cadaver pre-existente do NPC (caso ja estivesse morto) e registra cadaveres anteriores
+    sweepAreaDeadBodies(cell, x, y, z, survivorId, nil)
+    local oldBodies = snapshotAreaDeadBodies(cell, x, y, z)
+
+    -- Mata o NPC antigo e garante que o corpo nao permaneca no chao
+    for _, oldChar in ipairs(allOldShells) do
+        pcall(function()
+            local md = type(oldChar.getModData) == "function" and oldChar:getModData() or nil
+            if md then
+                md.livingImmortal = false
+                md.livingAllowDeath = false
+                md.livingResetKill = true
+            end
+            if type(oldChar.setInvulnerable) == "function" then oldChar:setInvulnerable(false) end
+            if type(oldChar.setNoDamage) == "function" then oldChar:setNoDamage(false) end
+            if not oldChar:isDead() then
+                if type(oldChar.setHealth) == "function" then oldChar:setHealth(0.0) end
+                if type(oldChar.Kill) == "function" then oldChar:Kill(nil) elseif type(oldChar.die) == "function" then oldChar:die() end
+            end
+        end)
+    end
+
+    sweepAreaDeadBodies(cell, x, y, z, survivorId, oldBodies)
+    for _, oldChar in ipairs(allOldShells) do
+        pcall(function() if type(oldChar.removeFromSquare) == "function" then oldChar:removeFromSquare() end end)
+        pcall(function() if type(oldChar.removeFromWorld) == "function" then oldChar:removeFromWorld() end end)
+    end
+
+    LivingWorldNPC.companions[survivorId] = nil
+    if LivingWorldNPC.immortalState then
+        LivingWorldNPC.immortalState[survivorId] = nil
+    end
+
+    local spawnX = exactTileMatch and x or (square:getX() + 0.5)
+    local spawnY = exactTileMatch and y or (square:getY() + 0.5)
+    local spawnZ = exactTileMatch and z or square:getZ()
+
+    s.isDead = false
+    s.resting = false
+    s.order = prevOrder
+    s.health = { hp = 100, knoxInfected = false, infectionProgress = 0, lastAttackKind = "", wounds = {} }
+    s.worldPos = { x = spawnX, y = spawnY, z = math.floor(spawnZ + 0.5), active = true }
+    LivingSurvivorData.syncToSave(s)
+
+    local replacement, err = LivingWorldNPC.instantiateNpcAtSquare(survivorId, square, nil, prevOrder ~= "Seguindo")
+    if not replacement then return false, err or "Falha ao recriar NPC" end
+
+    if exactTileMatch and type(LivingWorldNPC.moveCharacterInstant) == "function" then
+        LivingWorldNPC.moveCharacterInstant(replacement, spawnX, spawnY, spawnZ)
+        local repMd = type(replacement.getModData) == "function" and replacement:getModData() or nil
+        if repMd and prevOrder ~= "Seguindo" then
+            repMd.anchorX = spawnX
+            repMd.anchorY = spawnY
+            repMd.anchorZ = spawnZ
+        end
+        s.worldPos = { x = spawnX, y = spawnY, z = math.floor(spawnZ + 0.5), active = true }
+        LivingSurvivorData.syncToSave(s)
+    end
+
+    if type(LivingWorldNPC.restoreNpcInventory) == "function" then
+        LivingWorldNPC.restoreNpcInventory(replacement, survivorId)
+    end
+    if type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
+        LivingWorldNPC.syncWornClothesFromInventory(replacement, false)
+    end
+    if type(LivingWorldNPC.healNpc) == "function" then LivingWorldNPC.healNpc(survivorId) end
+    if type(LivingWorldNPC.applyImmortalShield) == "function" then
+        LivingWorldNPC.applyImmortalShield(replacement, true)
+    end
+    LivingWorldNPC.resetNpcState(survivorId)
     return true
 end
 
@@ -605,6 +929,9 @@ end
 function LivingWorldNPC.onTick()
     local p = type(getPlayer) == "function" and getPlayer() or nil
     if not p or p:isDead() then return end
+    if type(LivingWorldNPC.recordPlayerFollowTrail) == "function" then
+        LivingWorldNPC.recordPlayerFollowTrail(p)
+    end
 
     LivingWorldNPC.tickCounter = LivingWorldNPC.tickCounter + 1
     if LivingWorldNPC.tickCounter < LivingWorldNPC.followCheckInterval then
@@ -631,6 +958,9 @@ function LivingWorldNPC.onTick()
     for idx, npc in ipairs(LivingRoster.getNpcs(false)) do
         local char = LivingWorldNPC.findExistingCompanion(npc.id)
         if char and not char:isDead() then
+            if type(LivingWorldNPC.updateNpcGrapple) == "function" then
+                LivingWorldNPC.updateNpcGrapple(char)
+            end
             local s = LivingSurvivorData.getOrCreateSurvivor(npc.id)
             local order = (s and s.order) or "Aguardando"
             local cX, cY, cZ = char:getX(), char:getY(), char:getZ()
@@ -643,9 +973,9 @@ function LivingWorldNPC.onTick()
 
             -- Estilo Project Crossed: se esta caida/levantando, nao interfere no estado para o PZ
             -- permitir pisao (Espaco/Alt) e executar o levantar nativo sem travar no chao.
-            local busyFallingOrGettingUp = false
+            local busyFallingOrGettingUp = md and md.livingNpcGrappleUntilMs ~= nil
             pcall(function()
-                busyFallingOrGettingUp = char:isOnFloor()
+                busyFallingOrGettingUp = busyFallingOrGettingUp or char:isOnFloor()
                     or char:isKnockedDown()
                     or (type(char.isGettingUp) == "function" and char:isGettingUp())
                     or (type(char.isStaggerBack) == "function" and char:isStaggerBack())
@@ -661,7 +991,15 @@ function LivingWorldNPC.onTick()
             elseif not busyFallingOrGettingUp then
 
             if immortal then
-                LivingWorldNPC.attractNearbyZombiesToNpc(char, 18.0)
+                local attractR = 18.0
+                if type(LivingWorldNPC.getNpcMovementModifiers) == "function" then
+                    local mods = LivingWorldNPC.getNpcMovementModifiers(npc.id)
+                    if mods then
+                        local crouched = (md and md.isCrouching == true)
+                        attractR = crouched and mods.crouchAttractRadius or mods.standAttractRadius
+                    end
+                end
+                LivingWorldNPC.attractNearbyZombiesToNpc(char, attractR)
             end
             local restLock = LivingWorldNPC.ActorLib and LivingWorldNPC.ActorLib.getPoseLock and LivingWorldNPC.ActorLib.getPoseLock(char) or nil
             local inRestActionNow = (st.restActionName ~= nil) or (restLock and restLock.mode == "rest_action")
@@ -720,12 +1058,17 @@ function LivingWorldNPC.onTick()
                 st.hostileAttackCooldown = st.hostileAttackCooldown - 1
             end
 
-            -- Se um zumbi alcancar o NPC (<= 1.35m), aplica ataque/ferimento e rola infeccao Knox (se canBeInfected = true)
-            if threat.nearestDist <= 1.35 and (st.attackCooldown or 0) <= 0 then
-                st.attackCooldown = 40 -- ~2s (onTick roda a cada 3 ticks)
-                LivingWorldNPC.simulateZombieAttackOnNpc(char, npc.id)
+            -- So aplica ataque de zumbi quando houver um zumbi de pe, NAO atordoado/staggered e em alcance real de agarramento
+            if threat.nearestDist <= 1.10 and (st.attackCooldown or 0) <= 0
+                and type(LivingWorldNPC.canZombieAttackNpcNow) == "function" then
+                local canAttack, attacker, attackerCount = LivingWorldNPC.canZombieAttackNpcNow(char, npc.id, st)
+                if canAttack then
+                    st.attackCooldown = 40 -- ~2s (onTick roda a cada 3 ticks)
+                    LivingWorldNPC.simulateZombieAttackOnNpc(char, npc.id, attacker, attackerCount)
+                end
             end
 
+            if not (md and md.livingNpcGrappleUntilMs) then
             -- Progressao suave da infeccao Knox (se infectado)
             local healthRec = ensureHealthRecord(s)
             if healthRec and healthRec.knoxInfected and healthRec.infectionProgress < 100 then
@@ -749,42 +1092,51 @@ function LivingWorldNPC.onTick()
             -- Combate contra zumbis inicia se switch ligado E (jogador entrou em combate OU zumbis em 3m < npcs + player)
             local shouldFlee = threat.threatened or (st.mode == "fleeing" and not threat.shouldStopFlee)
             local combatEnabled = (type(LivingWorldNPC.isNpcCombatEnabled) == "function") and LivingWorldNPC.isNpcCombatEnabled(npc.id)
+            local aggressiveZombies = (type(LivingWorldNPC.isNpcAggressiveToZombies) == "function")
+                and LivingWorldNPC.isNpcAggressiveToZombies(npc.id) or false
             local playerInCombat = (type(LivingWorldNPC.isPlayerInCombat) == "function") and LivingWorldNPC.isPlayerInCombat(p) or false
+            local engageRadius = LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(npc.id)
             local combatAdv = combatEnabled
                 and (type(LivingWorldNPC.getCombatAdvantageState) == "function")
-                and LivingWorldNPC.getCombatAdvantageState(char, p, 3.0)
+                and LivingWorldNPC.getCombatAdvantageState(char, p, engageRadius)
                 or nil
             local hasAdvantage = (combatAdv and combatAdv.hasAdvantage == true) or false
             local overcrowdedNoPlayer = (not playerInCombat) and (combatAdv and combatAdv.outnumberedOrEven == true)
             local continueExistingFight = (st.mode == "combat")
                 and (not overcrowdedNoPlayer)
                 and (threat.chased or threat.nearestDist <= 5.5)
-            local wantsCombat = combatEnabled and (playerInCombat or hasAdvantage or continueExistingFight) and (
+            local wantsCombat = threat.threatened and (aggressiveZombies or (combatEnabled and (playerInCombat or hasAdvantage or continueExistingFight) and (
                 hasAdvantage
                 or threat.chased
                 or (threat.nearestDist <= 6.5)
                 or (playerInCombat and threat.nearestDist <= 8.5)
                 or (st.mode == "combat" and threat.nearestDist <= 10.0)
-            )
+            )))
 
             local trustScore = (s and tonumber(s.trustScore)) or 0.5
             local forceHostile = LivingWorldNPC.isNpcForceHostile(npc.id)
             local isMigrating = (st.mode == "migrating" and st.migrationTargetX and st.migrationTargetY)
             local isHostileToPlayer = (not isMigrating) and (forceHostile or (trustScore < 0.20))
 
+            local wasInCombat = st.mode == "combat"
             local inActiveCombat = false
-            if (not isMigrating) and (not isHostileToPlayer) and wantsCombat and type(LivingWorldNPC.stepZombieCombat) == "function" then
-                clearNpcRestState(st, char)
-                if type(LivingWorldNPC.abortNpcEatToCure) == "function" then
-                    LivingWorldNPC.abortNpcEatToCure(char, npc.id)
-                end
+            if not isMigrating and not isHostileToPlayer and wantsCombat then
                 inActiveCombat = LivingWorldNPC.stepZombieCombat(char, npc.id, p, st, threat, order, followDist, dist)
             end
+            if wasInCombat and not inActiveCombat then
+                LivingWorldNPC.finishZombieCombat(char, st)
+            end
 
+            local manualRestActivityRequested = s and (s.smokingActive == true or s.readingActive == true) or false
+            local configuredActivityRequested = type(LivingWorldNPC.hasEnabledNpcActivity) == "function"
+                and LivingWorldNPC.hasEnabledNpcActivity(npc.id) or false
+            local manualActivityRequested = manualRestActivityRequested or configuredActivityRequested
             local isBusyForEating = isMigrating
                 or isHostileToPlayer
                 or inActiveCombat
-                or (shouldFlee and not combatEnabled)
+                or manualRestActivityRequested
+                or (st.npcActivityId ~= nil)
+                or shouldFlee
                 or (order == "Seguindo" and dist > 10.0)
                 or (type(LivingWorldNPC.isTraversingFenceOrWindow) == "function" and LivingWorldNPC.isTraversingFenceOrWindow(char))
 
@@ -793,6 +1145,34 @@ function LivingWorldNPC.onTick()
                 isEatingToCure = LivingWorldNPC.stepNpcEatToCure(char, npc.id, st, isBusyForEating)
                 if isEatingToCure then
                     clearNpcRestState(st, char)
+                end
+            end
+
+            local manualActivityBlocked = isMigrating
+                or isHostileToPlayer
+                or inActiveCombat
+                or isEatingToCure
+                or shouldFlee
+                or (order == "Seguindo" and dist > 10.0)
+                or (type(LivingWorldNPC.isTraversingFenceOrWindow) == "function" and LivingWorldNPC.isTraversingFenceOrWindow(char))
+            local isManualActivity = manualActivityRequested and not manualActivityBlocked
+            if manualActivityBlocked then
+                if st.npcActivityId and type(LivingWorldNPC.stopNpcActivity) == "function" then
+                    LivingWorldNPC.stopNpcActivity(npc.id, st)
+                end
+                if manualRestActivityRequested and (st.manualRestAction or st.restActionName == "smoke" or st.restActionName == "read_book") then
+                    clearNpcRestState(st, char)
+                end
+            elseif isManualActivity then
+                if manualRestActivityRequested and type(LivingWorldNPC.stepNpcManualActivity) == "function" then
+                    if st.npcActivityId and type(LivingWorldNPC.stopNpcActivity) == "function" then
+                        LivingWorldNPC.stopNpcActivity(npc.id, st)
+                    end
+                    isManualActivity = LivingWorldNPC.stepNpcManualActivity(char, npc.id, s, st) == true
+                elseif type(LivingWorldNPC.stepNpcActivities) == "function" then
+                    isManualActivity = LivingWorldNPC.stepNpcActivities(char, npc.id, s, st) == true
+                else
+                    isManualActivity = false
                 end
             end
 
@@ -832,7 +1212,13 @@ function LivingWorldNPC.onTick()
                 st.fleeTargetY = nil
                 st.fleeTargetZ = nil
                 if md then md.isCrouching = false end
-                isRunningNow = true
+                isRunningNow = false
+            elseif isManualActivity then
+                st.mode = "activity"
+                st.fleeTargetX = nil
+                st.fleeTargetY = nil
+                st.fleeTargetZ = nil
+                isRunningNow = false
             elseif isEatingToCure then
                 st.mode = "eating"
                 st.fleeTargetX = nil
@@ -1053,21 +1439,27 @@ function LivingWorldNPC.onTick()
             end)
 
             local isMovingNow = (st.mode ~= "eating") and (
-                (md and md.isMoving == true) or st.mode == "hostile" or st.mode == "combat" or st.mode == "fleeing" or st.mode == "returning" or st.mode == "wandering" or (order == "Seguindo" and dist > followDist)
+                (md and md.isMoving == true) or st.mode == "hostile" or st.mode == "fleeing" or st.mode == "returning" or st.mode == "wandering" or (order == "Seguindo" and dist > followDist)
             )
+            if inActiveCombat then isMovingNow = md and md.isMoving == true end
             local canRun = (not legState.limping) and (not tempInfo.speedPenalty)
             local runNow = canRun and (
                 (st.mode == "hostile")
-                or (st.mode == "combat")
                 or ((st.mode == "fleeing") and isRunningNow)
                 or (isMovingNow and st.mode == "normal" and (isRunningNow or dist > 6.0 or p:isRunning() or p:isSprinting()))
             )
             if not (md and md.livingVisuallyResting) and not (LivingWorldNPC.ActorLib and LivingWorldNPC.ActorLib.isPoseLocked(char)) then
                 LivingWorldNPC.maintainHumanPosture(char, isMovingNow, runNow)
+                local crouchingNow = (md and md.isCrouching == true) or false
+                local walkingQuietNow = isMovingNow and (not runNow) and (not crouchingNow)
+                if type(LivingWorldNPC.stepNpcMovementSkillXp) == "function" then
+                    LivingWorldNPC.stepNpcMovementSkillXp(char, npc.id, st, isMovingNow and runNow, walkingQuietNow, crouchingNow, cX, cY, cZ)
+                end
             end
             if type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
                 LivingWorldNPC.syncWornClothesFromInventory(char, false)
             end
+            end -- sem agarrão iniciado neste tick
             end
 
             if s then

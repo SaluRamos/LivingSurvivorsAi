@@ -171,7 +171,26 @@ local function copySkillXp(skills, savedXp)
         if savedVal == nil then
             out[k] = floorXp
         else
-            out[k] = math.max(floorXp, math.min(maxXp, math.floor(savedVal + 0.5)))
+            out[k] = math.max(floorXp, math.min(maxXp, math.floor(savedVal * 100 + 0.5) / 100))
+        end
+    end
+    return out
+end
+
+local function copyNpcActivities(source)
+    local out = {}
+    if type(source) ~= "table" then return out end
+    for activityId, record in pairs(source) do
+        if type(activityId) == "string" and type(record) == "table" then
+            local params = {}
+            if type(record.params) == "table" then
+                for key, value in pairs(record.params) do
+                    if type(key) == "string" and (type(value) == "number" or type(value) == "string" or type(value) == "boolean") then
+                        params[key] = value
+                    end
+                end
+            end
+            out[activityId] = { enabled = record.enabled == true, params = params }
         end
     end
     return out
@@ -192,10 +211,14 @@ function LivingSurvivorData.syncToSave(survivor)
     rec.order = (survivor.order == "Seguindo") and "Seguindo" or "Aguardando"
     rec.immortal = (survivor.immortal ~= false)
     rec.combatEnabled = (survivor.combatEnabled ~= false)
+    rec.aggressiveZombies = (survivor.aggressiveZombies == true)
     rec.eatToCure = (survivor.eatToCure ~= false)
     rec.forceHostile = (survivor.forceHostile == true)
     rec.resting = (survivor.resting == true)
     rec.canBeInfected = (survivor.canBeInfected == true)
+    rec.smokingActive = (survivor.smokingActive == true)
+    rec.readingActive = (survivor.readingActive == true and not rec.smokingActive)
+    rec.npcActivities = copyNpcActivities(survivor.npcActivities)
     rec.skills = copyDefaultSkills(survivor.skills)
     rec.skillXp = copySkillXp(rec.skills, survivor.skillXp)
     rec.panic = math.max(0.0, math.min(100.0, tonumber(survivor.panic) or 0.0))
@@ -204,6 +227,9 @@ function LivingSurvivorData.syncToSave(survivor)
     end
     if type(survivor.health) == "table" then
         local woundsCopy = {}
+        local bodyPartDamageCopy = {}
+        local bodyPartInfectedCopy = {}
+        local bodyPartFakeInfectedCopy = {}
         if type(survivor.health.wounds) == "table" then
             for _, w in ipairs(survivor.health.wounds) do
                 if type(w) == "table" then
@@ -212,9 +238,26 @@ function LivingSurvivorData.syncToSave(survivor)
                         kind = tostring(w.kind or "Arranhão"),
                         chance = tonumber(w.chance) or 7,
                         causedInfection = (w.causedInfection == true),
+                        fakeInfection = (w.fakeInfection == true),
+                        bodyPartIndex = tonumber(w.bodyPartIndex),
                         dmg = tonumber(w.dmg) or 0
                     })
                 end
+            end
+        end
+        if type(survivor.health.bodyPartDamage) == "table" then
+            for i = 1, 17 do
+                bodyPartDamageCopy[i] = math.max(0, math.min(100, tonumber(survivor.health.bodyPartDamage[i]) or 0))
+            end
+        end
+        if type(survivor.health.bodyPartInfected) == "table" then
+            for i = 1, 17 do
+                bodyPartInfectedCopy[i] = survivor.health.bodyPartInfected[i] == true
+            end
+        end
+        if type(survivor.health.bodyPartFakeInfected) == "table" then
+            for i = 1, 17 do
+                bodyPartFakeInfectedCopy[i] = survivor.health.bodyPartFakeInfected[i] == true
             end
         end
         rec.health = {
@@ -222,7 +265,10 @@ function LivingSurvivorData.syncToSave(survivor)
             knoxInfected = (survivor.health.knoxInfected == true),
             infectionProgress = math.max(0, math.min(100, tonumber(survivor.health.infectionProgress) or 0)),
             lastAttackKind = tostring(survivor.health.lastAttackKind or ""),
-            wounds = woundsCopy
+            wounds = woundsCopy,
+            bodyPartDamage = bodyPartDamageCopy,
+            bodyPartInfected = bodyPartInfectedCopy,
+            bodyPartFakeInfected = bodyPartFakeInfectedCopy
         }
     end
     local wr = tonumber(survivor.wanderRadius)
@@ -244,6 +290,18 @@ function LivingSurvivorData.syncToSave(survivor)
     local zc = tonumber(survivor.zombieChangeTargetChanceWhenProvocated)
     if zc ~= nil then
         rec.zombieChangeTargetChanceWhenProvocated = math.max(0.0, math.min(1.0, zc))
+    end
+    local er = tonumber(survivor.engageZombiesRadiusWhenOutnumbered)
+    if er ~= nil then
+        rec.engageZombiesRadiusWhenOutnumbered = math.max(0.0, math.min(50.0, math.floor(er * 10 + 0.5) / 10))
+    end
+    local mr = tonumber(survivor.mapResolution)
+    if mr ~= nil then
+        rec.mapResolution = math.max(256, math.min(1920, math.floor(mr + 0.5)))
+    end
+    local mrad = tonumber(survivor.mapRadius)
+    if mrad ~= nil then
+        rec.mapRadius = math.max(4, math.min(40, math.floor(mrad + 0.5)))
     end
     if type(survivor.aiState) == "table" then
         rec.aiState = {
@@ -305,10 +363,14 @@ local function buildFromRoster(npc, fallbackId)
         order = (saved and saved.order == "Seguindo") and "Seguindo" or "Aguardando",
         immortal = (saved == nil or saved.immortal ~= false),
         combatEnabled = (saved == nil or saved.combatEnabled ~= false),
+        aggressiveZombies = (saved and saved.aggressiveZombies == true) or false,
         eatToCure = (saved == nil or saved.eatToCure ~= false),
         forceHostile = (saved and saved.forceHostile == true) or false,
         resting = (saved and saved.resting == true) or false,
         canBeInfected = (saved and saved.canBeInfected == true) or false,
+        smokingActive = (saved and saved.smokingActive == true) or false,
+        readingActive = (saved and saved.readingActive == true and not (saved and saved.smokingActive == true)) or false,
+        npcActivities = copyNpcActivities(saved and saved.npcActivities),
         skills = copyDefaultSkills(saved and saved.skills),
         skillXp = copySkillXp(copyDefaultSkills(saved and saved.skills), saved and saved.skillXp),
         panic = math.max(0.0, math.min(100.0, tonumber(saved and saved.panic) or 0.0)),
@@ -318,13 +380,19 @@ local function buildFromRoster(npc, fallbackId)
             knoxInfected = (saved.health.knoxInfected == true),
             infectionProgress = math.max(0, math.min(100, tonumber(saved.health.infectionProgress) or 0)),
             lastAttackKind = tostring(saved.health.lastAttackKind or ""),
-            wounds = (type(saved.health.wounds) == "table") and saved.health.wounds or {}
+            wounds = (type(saved.health.wounds) == "table") and saved.health.wounds or {},
+            bodyPartDamage = (type(saved.health.bodyPartDamage) == "table") and saved.health.bodyPartDamage or {},
+            bodyPartInfected = (type(saved.health.bodyPartInfected) == "table") and saved.health.bodyPartInfected or {},
+            bodyPartFakeInfected = (type(saved.health.bodyPartFakeInfected) == "table") and saved.health.bodyPartFakeInfected or {}
         } or {
             hp = 100,
             knoxInfected = false,
             infectionProgress = 0,
             lastAttackKind = "",
-            wounds = {}
+            wounds = {},
+            bodyPartDamage = {},
+            bodyPartInfected = {},
+            bodyPartFakeInfected = {}
         },
         wanderRadius = (saved and tonumber(saved.wanderRadius) and tonumber(saved.wanderRadius) > 0)
             and math.max(5, math.min(1000, math.floor(tonumber(saved.wanderRadius) + 0.5)))
@@ -341,6 +409,15 @@ local function buildFromRoster(npc, fallbackId)
         zombieChangeTargetChanceWhenProvocated = (saved and tonumber(saved.zombieChangeTargetChanceWhenProvocated) ~= nil)
             and math.max(0.0, math.min(1.0, tonumber(saved.zombieChangeTargetChanceWhenProvocated)))
             or 0.5,
+        engageZombiesRadiusWhenOutnumbered = (saved and tonumber(saved.engageZombiesRadiusWhenOutnumbered) ~= nil)
+            and math.max(0.0, math.min(50.0, tonumber(saved.engageZombiesRadiusWhenOutnumbered)))
+            or 3.0,
+        mapResolution = (saved and tonumber(saved.mapResolution) ~= nil)
+            and math.max(256, math.min(1920, math.floor(tonumber(saved.mapResolution) + 0.5)))
+            or 1024,
+        mapRadius = (saved and tonumber(saved.mapRadius) ~= nil)
+            and math.max(4, math.min(40, math.floor(tonumber(saved.mapRadius) + 0.5)))
+            or 14,
         aiState = (saved and type(saved.aiState) == "table") and {
             mode = tostring(saved.aiState.mode or "normal"),
             lastSeenPlayerX = tonumber(saved.aiState.lastSeenPlayerX),

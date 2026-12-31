@@ -68,8 +68,7 @@ local function findNpcIdByScreenPick(playerNum, playerObj)
     return bestId
 end
 
-function LivingContextMenu.onFillWorldObjectContextMenu(playerNum, context, worldobjects, test)
-    if test then return true end
+function LivingContextMenu.onPreFillWorldObjectContextMenu(playerNum, context, worldobjects, test)
     local playerObj = getSpecificPlayer(playerNum)
     if not playerObj then return end
 
@@ -116,13 +115,20 @@ function LivingContextMenu.onFillWorldObjectContextMenu(playerNum, context, worl
 
     if not npcId then return end
 
+    if test then
+        if ISWorldObjectContextMenu and type(ISWorldObjectContextMenu.setTest) == "function" then
+            return ISWorldObjectContextMenu.setTest()
+        end
+        return true
+    end
+
     context:addOption("Inspecionar NPC", playerObj, function()
         LivingNpcDetailsUI.open(npcId)
     end)
 end
 
-if Events.OnFillWorldObjectContextMenu then
-    Events.OnFillWorldObjectContextMenu.Add(LivingContextMenu.onFillWorldObjectContextMenu)
+if Events.OnPreFillWorldObjectContextMenu then
+    Events.OnPreFillWorldObjectContextMenu.Add(LivingContextMenu.onPreFillWorldObjectContextMenu)
 end
 
 return LivingContextMenu

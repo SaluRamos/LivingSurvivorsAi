@@ -1,10 +1,11 @@
 --[[
     Living Survivors AI (Fork) - Project Zomboid Build 42
     Arquivo: 42/media/lua/client/LivingNpcDetailsUI.lua
-    Descricao: Janela "Inspecionar NPC" no estilo Character Info do PZ com 3 abas:
-      - Informacoes: relacionamento, switches (Seguir, Imortalidade, canBeInfected) e raios customizaveis;
+    Descricao: Janela "Inspecionar NPC" no estilo Character Info do PZ:
+      - Informacoes: relacionamento, switches (Seguir e Imortalidade) e raios customizaveis;
       - Habilidades: categorias estilo PZ com barra de 10 blocos dourados (Forca=5, Aptidao Fisica=5, demais=0);
-      - Saude: barra vertical de vida (apenas nesta aba), estado geral, 16 partes do corpo e Curar Tudo.
+      - Saude: barra vertical de vida, estado geral, partes feridas e Curar Tudo.
+      - Protecao: defesa contra mordidas e arranhoes por parte do corpo.
     Nota: o inventario do NPC e acessado por proximidade no painel nativo de Loot do PZ.
 --]]
 
@@ -15,6 +16,8 @@ require "ISUI/ISTickBox"
 require "ISUI/ISTextEntryBox"
 require "ISUI/ISButton"
 require "ISUI/ISLabel"
+require "ISUI/ISToolTip"
+require "ISUI/ISPanelJoypad"
 require "LivingRoster"
 require "LivingRelationshipEnums"
 require "LivingSurvivorData"
@@ -66,16 +69,45 @@ function MapCanvasPanel:new(x, y, width, height)
     return o
 end
 
+function MapCanvasPanel:getDisplaySide()
+    if not self.scene then
+        return math.min(self.width or 460, self.height or 460)
+    end
+    local resPx = self.scene.resPx or self.width or 1024
+    if self.zoomFactor and self.zoomFactor > 0 then
+        return math.max(128, math.floor(resPx * self.zoomFactor + 0.5))
+    end
+    return math.max(128, math.min(self.width or resPx, self.height or resPx))
+end
+
 function MapCanvasPanel:clampPan()
     if not self.scene then
         self.panX, self.panY = 0, 0
         return
     end
-    local resPx = self.scene.resPx or self.width
-    local maxPanX = math.max(0, resPx - self.width)
-    local maxPanY = math.max(0, resPx - self.height)
+    local viewSide = self:getDisplaySide()
+    local maxPanX = math.max(0, viewSide - self.width)
+    local maxPanY = math.max(0, viewSide - self.height)
     self.panX = math.max(0, math.min(maxPanX, self.panX or 0))
     self.panY = math.max(0, math.min(maxPanY, self.panY or 0))
+end
+
+function MapCanvasPanel:onMouseWheel(del)
+    if not self.scene then return true end
+    local resPx = self.scene.resPx or 1024
+    local fitSide = math.max(128, math.min(self.width or resPx, self.height or resPx))
+    local fitScale = fitSide / math.max(1, resPx)
+    local curScale = (self.zoomFactor and self.zoomFactor > 0) and self.zoomFactor or fitScale
+    local step = (del < 0) and 1.18 or (1.0 / 1.18)
+    local nextScale = math.max(math.min(0.45, fitScale), math.min(2.5, curScale * step))
+    if math.abs(nextScale - fitScale) < 0.04 and del > 0 then
+        self.zoomFactor = nil
+        self.panX, self.panY = 0, 0
+    else
+        self.zoomFactor = nextScale
+        self:clampPan()
+    end
+    return true
 end
 
 function MapCanvasPanel:resetPan()
@@ -122,12 +154,12 @@ function MapCanvasPanel:render()
     self:setStencilRect(0, 0, self.width, self.height)
     if self.scene and LivingNpcMapPrint and type(LivingNpcMapPrint.renderSceneInPanel) == "function" then
         self:clampPan()
-        local resPx = self.scene.resPx or self.width
-        local ox = (resPx <= self.width) and math.floor((self.width - resPx) * 0.5) or (-self.panX)
-        local oy = (resPx <= self.height) and math.floor((self.height - resPx) * 0.5) or (-self.panY)
-        LivingNpcMapPrint.renderSceneInPanel(self, self.scene, ox, oy, self.mapMode)
+        local viewSide = self:getDisplaySide()
+        local ox = (viewSide <= self.width) and math.floor((self.width - viewSide) * 0.5) or (-self.panX)
+        local oy = (viewSide <= self.height) and math.floor((self.height - viewSide) * 0.5) or (-self.panY)
+        LivingNpcMapPrint.renderSceneInPanel(self, self.scene, ox, oy, self.mapMode, viewSide)
     else
-        self:drawTextCentre("Sem print capturada. Clique em 'Tirar Print' abaixo.", math.floor(self.width / 2), math.floor(self.height / 2) - 8, 0.72, 0.78, 0.86, 0.95, UIFont.Small)
+        self:drawTextCentre("Sem print capturada. Clique em 'Tirar Print' acima.", math.floor(self.width / 2), math.floor(self.height / 2) - 8, 0.72, 0.78, 0.86, 0.95, UIFont.Small)
     end
     self:clearStencilRect()
     self:drawRectBorder(0, 0, self.width, self.height, 0.75, 0.38, 0.44, 0.54)
@@ -279,6 +311,23 @@ function DetailsWindow:refreshPanicWidgets()
     end
 end
 
+local function formatSkillXpValue(val)
+    local rounded = math.floor((tonumber(val) or 0) * 10 + 0.5) / 10
+    if math.abs(rounded - math.floor(rounded)) < 0.01 then
+        return tostring(math.floor(rounded))
+    end
+    return string.format("%.1f", rounded)
+end
+
+local function formatRadiusNumber(val)
+    local num = tonumber(val) or 0
+    local rounded = math.floor(num * 10 + 0.5) / 10
+    if rounded == math.floor(rounded) then
+        return tostring(math.floor(rounded))
+    end
+    return string.format("%.1f", rounded)
+end
+
 local function buildNpcInfoHeaderText(s, maxW)
     if not s then return "Sobrevivente" end
     local age = tonumber(s.age) or 30
@@ -338,17 +387,39 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels)
     if self.combatBox then
         self.combatBox:setSelected(1, LivingWorldNPC.isNpcCombatEnabled(self.npcId))
     end
+    if self.aggressiveZombiesBox then
+        self.aggressiveZombiesBox:setSelected(1, LivingWorldNPC.isNpcAggressiveToZombies(self.npcId))
+    end
     if self.hostileBox then
         self.hostileBox:setSelected(1, LivingWorldNPC.isNpcForceHostile(self.npcId))
     end
     if self.restBox then
         self.restBox:setSelected(1, LivingWorldNPC.isNpcResting(self.npcId))
     end
-    if self.infectBox then
-        self.infectBox:setSelected(1, LivingWorldNPC.isNpcCanBeInfected(self.npcId))
-    end
     if self.eatToCureBox then
         self.eatToCureBox:setSelected(1, LivingWorldNPC.isNpcEatToCureEnabled(self.npcId))
+    end
+    if self.smokeBox then self.smokeBox:setSelected(1, s.smokingActive == true) end
+    if self.readBookBox then self.readBookBox:setSelected(1, s.readingActive == true) end
+    for activityId, controls in pairs(self.activityControls or {}) do
+        local config = LivingWorldNPC.getNpcActivityConfig(self.npcId, activityId)
+        if config then
+            if controls.box then controls.box:setSelected(1, config.enabled == true) end
+            if controls.exerciseOptions then
+                local exerciseType = tostring(config.params and config.params.exerciseType or "squats")
+                for _, option in ipairs(controls.exerciseOptions) do
+                    if option.box then option.box:setSelected(1, exerciseType == option.type) end
+                end
+            end
+            for key, entry in pairs(controls.params or {}) do
+                local focused = false
+                pcall(function()
+                    if entry.isFocused then focused = entry:isFocused() == true end
+                    if not focused and entry.getIsFocused then focused = entry:getIsFocused() == true end
+                end)
+                if not focused then entry:setText(tostring(config.params[key] or "")) end
+            end
+        end
     end
     if self.chaseRadiusEntry then
         self.chaseRadiusEntry:setText(tostring(LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)))
@@ -364,6 +435,15 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels)
     end
     if self.zombieSwitchEntry then
         self.zombieSwitchEntry:setText(string.format("%.2f", LivingWorldNPC.getZombieChangeTargetChance(self.npcId)))
+    end
+    if self.engageRadiusEntry then
+        self.engageRadiusEntry:setText(formatRadiusNumber(LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(self.npcId)))
+    end
+    if self.mapResEntry and type(LivingWorldNPC.getNpcMapResolution) == "function" then
+        self.mapResEntry:setText(tostring(LivingWorldNPC.getNpcMapResolution(self.npcId)))
+    end
+    if self.mapRadiusEntry and type(LivingWorldNPC.getNpcMapRadius) == "function" then
+        self.mapRadiusEntry:setText(tostring(LivingWorldNPC.getNpcMapRadius(self.npcId)))
     end
 
     self:refreshHealthTab()
@@ -441,11 +521,11 @@ function DetailsWindow:layoutBottomButtons(targetW, targetH)
         end
     end
 
-    if self.closeBtn then
-        self.closeBtn:setX(w - pad - btnW)
-        self.closeBtn:setY(btnY)
-        self.closeBtn:setWidth(btnW)
-        self.closeBtn:setHeight(btnH)
+    if self.skillEditorBtn then
+        self.skillEditorBtn:setX(w - pad - 160)
+        self.skillEditorBtn:setY(btnY)
+        self.skillEditorBtn:setWidth(160)
+        self.skillEditorBtn:setHeight(btnH)
     end
     if self.healBtn then
         self.healBtn:setX(pad)
@@ -453,19 +533,17 @@ function DetailsWindow:layoutBottomButtons(targetW, targetH)
         self.healBtn:setWidth(120)
         self.healBtn:setHeight(btnH)
     end
-    if self.mapCaptureBtn then
-        self.mapCaptureBtn:setX(pad)
-        self.mapCaptureBtn:setY(btnY)
-        self.mapCaptureBtn:setWidth(120)
-        self.mapCaptureBtn:setHeight(btnH)
-    end
 end
 
 function DetailsWindow:getConfiguredMapOptions()
-    local defRes = (LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RESOLUTION) or 560
+    local defRes = (self.npcId and type(LivingWorldNPC.getNpcMapResolution) == "function")
+        and LivingWorldNPC.getNpcMapResolution(self.npcId)
+        or ((LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RESOLUTION) or 1024)
     local minRes = (LivingNpcMapPrint and LivingNpcMapPrint.MIN_RESOLUTION) or 256
     local maxRes = (LivingNpcMapPrint and LivingNpcMapPrint.MAX_RESOLUTION) or 1920
-    local defRad = (LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RADIUS) or 14
+    local defRad = (self.npcId and type(LivingWorldNPC.getNpcMapRadius) == "function")
+        and LivingWorldNPC.getNpcMapRadius(self.npcId)
+        or ((LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RADIUS) or 14)
     local minRad = (LivingNpcMapPrint and LivingNpcMapPrint.MIN_RADIUS) or 4
     local maxRad = (LivingNpcMapPrint and LivingNpcMapPrint.MAX_RADIUS) or 40
 
@@ -509,27 +587,39 @@ function DetailsWindow:layoutMapControls(targetW, targetH, viewSide)
     end
 
     local cfgY = contentTop + 28
+    local tm = getTextManager and getTextManager() or nil
+    local function measLabelW(text)
+        if tm and type(tm.MeasureStringX) == "function" then
+            return tm:MeasureStringX(UIFont.Small, tostring(text or ""))
+        end
+        return string.len(tostring(text or "")) * 7
+    end
+    local curX = pad
     if self.mapResLbl then
-        self.mapResLbl:setX(pad)
+        self.mapResLbl:setX(curX)
         self.mapResLbl:setY(cfgY + 3)
+        curX = curX + measLabelW("Resolucao:") + 6
     end
     if self.mapResEntry then
-        self.mapResEntry:setX(pad + 96)
+        self.mapResEntry:setX(curX)
         self.mapResEntry:setY(cfgY)
+        curX = curX + (self.mapResEntry:getWidth() or 54) + 14
     end
     if self.mapRadiusLbl then
-        self.mapRadiusLbl:setX(pad + 168)
+        self.mapRadiusLbl:setX(curX)
         self.mapRadiusLbl:setY(cfgY + 3)
+        curX = curX + measLabelW("Raio (blocos):") + 6
     end
     if self.mapRadiusEntry then
-        self.mapRadiusEntry:setX(pad + 260)
+        self.mapRadiusEntry:setX(curX)
         self.mapRadiusEntry:setY(cfgY)
     end
-    if self.mapResetPanBtn then
-        self.mapResetPanBtn:setX(targetW - pad - 96)
-        self.mapResetPanBtn:setY(cfgY)
+    if self.mapCaptureBtn then
+        self.mapCaptureBtn:setX(targetW - pad - 120)
+        self.mapCaptureBtn:setY(cfgY)
+        self.mapCaptureBtn:setWidth(120)
+        self.mapCaptureBtn:setHeight(22)
     end
-
     local canvasY = cfgY + 28
     local side = tonumber(viewSide) or 460
     local canvasX = math.floor((targetW - side) * 0.5)
@@ -541,38 +631,50 @@ function DetailsWindow:layoutMapControls(targetW, targetH, viewSide)
         self.mapCanvas:clampPan()
     end
 
-    local infoY = canvasY + side + 6
-    if self.mapMetaLbl then
-        self.mapMetaLbl:setX(pad)
-        self.mapMetaLbl:setY(infoY)
+end
+
+function DetailsWindow:getInfoContentBottom()
+    local bottom = tonumber(self.infoContentBottom) or 0
+    for _, widget in ipairs(self.infoScrollControls or {}) do
+        local baseY = tonumber(widget._livingInfoBaseY) or widget:getY()
+        bottom = math.max(bottom, baseY + (widget:getHeight() or 0))
     end
-    if self.mapFileLbl then
-        self.mapFileLbl:setX(pad)
-        self.mapFileLbl:setY(infoY + 17)
+    return bottom
+end
+
+function DetailsWindow:layoutInfoControls()
+    if not self.infoScrollControls then return end
+    local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
+    local contentTop = tbh + 2 + 24 + 10
+    local footerTop = self:getHeight() - 46
+    local maxOffset = math.max(0, self:getInfoContentBottom() - footerTop)
+    self.infoScrollOffset = math.max(0, math.min(maxOffset, tonumber(self.infoScrollOffset) or 0))
+    for _, widget in ipairs(self.infoScrollControls) do
+        local baseY = tonumber(widget._livingInfoBaseY) or widget:getY()
+        local y = baseY - self.infoScrollOffset
+        widget:setY(y)
+        local bottom = y + (widget:getHeight() or 0)
+        local fullyVisible = y >= contentTop and bottom <= footerTop
+        widget:setVisible(self.activeTab == "info" and fullyVisible)
     end
-    if self.mapLegendLbl then
-        self.mapLegendLbl:setX(pad)
-        self.mapLegendLbl:setY(infoY + 34)
-    end
+end
+
+function DetailsWindow:onMouseWheel(del)
+    if self.activeTab ~= "info" or not self.infoScrollControls then return false end
+    local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
+    local contentTop = tbh + 2 + 24 + 10
+    local footerTop = self:getHeight() - 46
+    local maxOffset = math.max(0, self:getInfoContentBottom() - footerTop)
+    if maxOffset <= 0 or self:getMouseY() < contentTop or self:getMouseY() > footerTop then return false end
+    self.infoScrollOffset = math.max(0, math.min(maxOffset, (tonumber(self.infoScrollOffset) or 0) + (tonumber(del) or 0) * 42))
+    self:layoutInfoControls()
+    return true
 end
 
 function DetailsWindow:applyWindowSizeForTab(tabName)
     local sw = (type(getCore) == "function" and getCore() and getCore():getScreenWidth()) or 1280
     local sh = (type(getCore) == "function" and getCore() and getCore():getScreenHeight()) or 720
-    local targetW = 580
-    local targetH = 612
-    local viewSide = 460
-
-    if tabName == "skills" then
-        targetH = math.min(680, math.max(460, sh - 80))
-    elseif tabName == "map" then
-        local resPx = self:getConfiguredMapOptions()
-        local maxViewW = math.max(380, sw - 72)
-        local maxViewH = math.max(320, sh - 246)
-        viewSide = math.max(360, math.min(resPx, maxViewW, maxViewH))
-        targetW = math.max(580, viewSide + 32)
-        targetH = math.min(sh - 28, viewSide + 206)
-    end
+    local targetW, targetH, viewSide = math.min(820, math.max(580, sw - 20)), math.min(636, math.max(460, sh - 20)), 460
 
     self:setWidth(targetW)
     self:setHeight(targetH)
@@ -583,7 +685,7 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
         self:setY(math.max(10, sh - targetH - 10))
     end
 
-    local tabW = math.floor((targetW - 4) / 5)
+    local tabW = math.floor((targetW - 4) / 6)
     if self.tabInfoBtn then
         self.tabInfoBtn:setX(2)
         self.tabInfoBtn:setWidth(tabW)
@@ -596,26 +698,40 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
         self.tabHealthBtn:setX(2 + tabW * 2)
         self.tabHealthBtn:setWidth(tabW)
     end
+    if self.tabProtectionBtn then
+        self.tabProtectionBtn:setX(2 + tabW * 3)
+        self.tabProtectionBtn:setWidth(tabW)
+    end
     if self.tabTempBtn then
-        self.tabTempBtn:setX(2 + tabW * 3)
+        self.tabTempBtn:setX(2 + tabW * 4)
         self.tabTempBtn:setWidth(tabW)
     end
     if self.tabMapBtn then
-        self.tabMapBtn:setX(2 + tabW * 4)
-        self.tabMapBtn:setWidth(targetW - 4 - tabW * 4)
+        self.tabMapBtn:setX(2 + tabW * 5)
+        self.tabMapBtn:setWidth(targetW - 4 - tabW * 5)
     end
 
     local pad = 16
     local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
     local contentTop = tbh + 2 + 24 + 10
     if self.skList then
+        self.skList:setY(contentTop)
         self.skList:setWidth(targetW - pad * 2)
         self.skList:setHeight(targetH - contentTop - 44)
+        -- ISScrollBar caches its Lua-side geometry when instantiated. Keep it in sync
+        -- after the skill list is resized or its stencil clips the rows at the old edge.
+        local vscroll = self.skList.vscroll
+        if vscroll then
+            vscroll:setX(self.skList:getWidth() - vscroll:getWidth())
+            vscroll:setY(0)
+            vscroll:setHeight(self.skList:getHeight())
+        end
     end
     if tabName == "map" then
         self:layoutMapControls(targetW, targetH, viewSide)
     end
     self:layoutBottomButtons(targetW, targetH)
+    if tabName == "info" then self:layoutInfoControls() end
 end
 
 function DetailsWindow:rebuildSkillList()
@@ -633,14 +749,92 @@ function DetailsWindow:rebuildSkillList()
     end
 end
 
+function DetailsWindow:hideSkillTooltip()
+    if self.skillTooltip then
+        pcall(function()
+            self.skillTooltip:setVisible(false)
+            self.skillTooltip:removeFromUIManager()
+        end)
+        self.skillTooltip = nil
+    end
+    self._hoverSkillName = nil
+end
+
+function DetailsWindow:updateSkillTooltipAtMouse()
+    local skList = self.skList
+    if self.activeTab ~= "skills" or not skList or not skList:isReallyVisible() or not skList:isMouseOver() then
+        self:hideSkillTooltip()
+        return
+    end
+    if type(skList.isMouseOverScrollBar) == "function" and skList:isMouseOverScrollBar() then
+        self:hideSkillTooltip()
+        return
+    end
+    local mx = skList:getMouseX()
+    local my = skList:getMouseY()
+    local rowIdx = skList:rowAt(mx, my)
+    local item = (rowIdx and rowIdx >= 1 and skList.items) and skList.items[rowIdx] or nil
+    if not item or not item.item or item.item.isHeader or not item.item.skill then
+        self:hideSkillTooltip()
+        return
+    end
+
+    local skillName = item.item.skill
+    local tipData = (type(LivingWorldNPC.getNpcSkillTooltip) == "function")
+        and LivingWorldNPC.getNpcSkillTooltip(self.npcId, skillName)
+        or nil
+    if not tipData then
+        self:hideSkillTooltip()
+        return
+    end
+
+    if not self.skillTooltip then
+        local tt = ISToolTip:new()
+        tt:initialise()
+        tt:addToUIManager()
+        tt:setOwner(skList)
+        tt.followMouse = true
+        tt.maxLineWidth = 340
+        tt.backgroundColor = { r = 0.05, g = 0.06, b = 0.08, a = 0.94 }
+        tt.borderColor = { r = 0.45, g = 0.52, b = 0.65, a = 0.95 }
+        self.skillTooltip = tt
+    end
+
+    local tt = self.skillTooltip
+    if self._hoverSkillName ~= skillName or tt.description ~= tipData.description then
+        self._hoverSkillName = skillName
+        tt:setName(tipData.title)
+        tt:setDescription(tipData.description)
+        tt:doLayout()
+    end
+
+    local core = type(getCore) == "function" and getCore() or nil
+    local sw = (core and core:getScreenWidth()) or 1280
+    local sh = (core and core:getScreenHeight()) or 720
+    local rawX = (type(getMouseX) == "function" and getMouseX() or 0) + 18
+    local rawY = (type(getMouseY) == "function" and getMouseY() or 0) + 14
+    local tw = tonumber(tt:getWidth()) or 260
+    local th = tonumber(tt:getHeight()) or 120
+    tt:setDesiredPosition(
+        math.max(8, math.min(sw - tw - 8, rawX)),
+        math.max(8, math.min(sh - th - 8, rawY))
+    )
+    tt:setVisible(true)
+    tt:bringToTop()
+end
+
 function DetailsWindow:switchTab(tabName)
     self.activeTab = tabName
+    if tabName ~= "skills" then
+        self:hideSkillTooltip()
+    end
     self:applyWindowSizeForTab(tabName)
 
     local map = {
         info = self.infoControls,
         skills = self.skillControls,
         health = self.healthControls,
+        protection = self.protectionControls,
         temp = self.tempControls,
         map = self.mapControls
     }
@@ -655,6 +849,7 @@ function DetailsWindow:switchTab(tabName)
         info = self.tabInfoBtn,
         skills = self.tabSkillsBtn,
         health = self.tabHealthBtn,
+        protection = self.tabProtectionBtn,
         temp = self.tabTempBtn,
         map = self.tabMapBtn
     }
@@ -670,10 +865,14 @@ function DetailsWindow:switchTab(tabName)
         end
     end
 
+    if tabName == "info" then self:layoutInfoControls() end
+
     if tabName == "health" then
         self:refreshHealthTab()
     elseif tabName == "skills" then
         self:rebuildSkillList()
+    elseif tabName == "protection" then
+        self:refreshProtectionTab()
     elseif tabName == "temp" then
         self:refreshTempTab()
     elseif tabName == "map" then
@@ -694,6 +893,14 @@ end
 
 function DetailsWindow:refreshMapTab(captureNew)
     local resPx, radius = self:getConfiguredMapOptions()
+    if self.npcId then
+        if type(LivingWorldNPC.setNpcMapResolution) == "function" then
+            resPx = LivingWorldNPC.setNpcMapResolution(self.npcId, resPx)
+        end
+        if type(LivingWorldNPC.setNpcMapRadius) == "function" then
+            radius = LivingWorldNPC.setNpcMapRadius(self.npcId, radius)
+        end
+    end
     if self.mapResEntry then self.mapResEntry:setText(tostring(resPx)) end
     if self.mapRadiusEntry then self.mapRadiusEntry:setText(tostring(radius)) end
 
@@ -712,6 +919,7 @@ function DetailsWindow:refreshMapTab(captureNew)
         if self.mapCanvas then
             self.mapCanvas.scene = cap and cap.scene or nil
             self.mapCanvas.mapMode = self.mapMode or "combined"
+            self.mapCanvas.zoomFactor = nil
             self.mapCanvas:resetPan()
         end
     elseif not cap and LivingNpcMapPrint and type(LivingNpcMapPrint.getLastCapture) == "function" then
@@ -720,6 +928,7 @@ function DetailsWindow:refreshMapTab(captureNew)
         if self.mapCanvas then
             self.mapCanvas.scene = cap and cap.scene or nil
             self.mapCanvas.mapMode = self.mapMode or "combined"
+            self.mapCanvas.zoomFactor = nil
             self.mapCanvas:resetPan()
         end
     elseif self.mapCanvas then
@@ -727,59 +936,6 @@ function DetailsWindow:refreshMapTab(captureNew)
         self.mapCanvas.mapMode = self.mapMode or "combined"
     end
 
-    local maxTextW = math.max(300, (self.width or 580) - 32)
-    local mode = self.mapMode or "combined"
-    local modeLabels = {
-        combined = "Combinado (Mundo + Zumbis + Itens)",
-        render   = "Renderizacao (Graficos reais do mundo, sem teto)",
-        zombies  = "Mapa de Zumbis (Ameacas, perseguicao e anel 3m)",
-        items    = "Mapa de Itens (Icones no chao e em containers)",
-    }
-
-    if self.mapMetaLbl then
-        if cap and cap.scene then
-            local sc = cap.scene
-            local c = sc.counts or {}
-            local metaStr = string.format(
-                "Pos (%d,%d,Z=%d) | Zumbis=%d (%d perseg.) | Itens=%d chao / %d cont. | Carros=%d",
-                math.floor(sc.npcX), math.floor(sc.npcY), sc.floorZ,
-                c.zombies or 0, c.chasingZombies or 0,
-                c.worldItems or 0, c.containerItems or 0,
-                c.vehicles or 0
-            )
-            self.mapMetaLbl:setName(trimTextToWidth(metaStr, UIFont.Small, maxTextW))
-            self.mapMetaLbl:setColor(0.88, 0.92, 0.98, 1.0)
-        elseif cap and cap.error then
-            self.mapMetaLbl:setName(trimTextToWidth("Falha na captura: " .. tostring(cap.error), UIFont.Small, maxTextW))
-            self.mapMetaLbl:setColor(0.98, 0.50, 0.45, 1.0)
-        else
-            self.mapMetaLbl:setName(trimTextToWidth("Clique em 'Tirar Print' para renderizar em memoria.", UIFont.Small, maxTextW))
-            self.mapMetaLbl:setColor(0.76, 0.80, 0.88, 1.0)
-        end
-    end
-
-    if self.mapFileLbl then
-        local sc = cap and cap.scene or nil
-        local shownRes = (sc and sc.resPx) or resPx
-        local shownRad = (sc and sc.radius) or radius
-        local detailStr = string.format(
-            "%s | %dx%dpx | Raio: %d blocos (em memoria)",
-            modeLabels[mode] or mode, shownRes, shownRes, shownRad
-        )
-        self.mapFileLbl:setName(trimTextToWidth(detailStr, UIFont.Small, maxTextW))
-        self.mapFileLbl:setColor(0.56, 0.88, 0.98, 1.0)
-    end
-
-    if self.mapLegendLbl then
-        local legendByMode = {
-            combined = "Alvo=Ciano | Player=Amarelo | Aliado=Verde | Zumbi=Caveira | Itens no chao e carros em 3D",
-            render   = "Renderizacao limpa dos sprites isometricos do andar atual (telhados ignorados, + = centro NPC)",
-            zombies  = "Caveira Vermelha=Zumbi | Laranja+Linha=Perseguindo | Anel=3m combate | NPCs/Player destacados",
-            items    = "Borda Azul=Item no chao | Borda Dourada=Container/Corpo/Carro (+N = itens extras)",
-        }
-        self.mapLegendLbl:setName(trimTextToWidth(legendByMode[mode] or "", UIFont.Small, maxTextW))
-        self.mapLegendLbl:setColor(0.66, 0.70, 0.78, 1.0)
-    end
 end
 
 function DetailsWindow:refreshTempTab()
@@ -823,6 +979,31 @@ local PART_TO_TEXTURE = {
     ["Pe Dir."] = "feet_right"
 }
 
+local BODY_SILHOUETTE_X = 8
+local BODY_SILHOUETTE_Y_OFFSET = 30
+local BODY_SILHOUETTE_WIDTH = 128
+local BODY_SILHOUETTE_HEIGHT = 286
+
+local PROTECTION_PARTS = {
+    "Mao Esquerda",
+    "Mao Direita",
+    "Antebraco Esquerdo",
+    "Antebraco Direito",
+    "Braco Esquerdo",
+    "Braco Direito",
+    "Torax",
+    "Abdomen",
+    "Cabeça",
+    "Pescoço",
+    "Virilha",
+    "Coxa Esquerda",
+    "Coxa Direita",
+    "Canela Esquerda",
+    "Canela Direita",
+    "Pe Esquerdo",
+    "Pe Direito"
+}
+
 local function getWoundTint(w)
     if w and w.causedInfection then
         return 1.0, 0.22, 0.22
@@ -836,6 +1017,30 @@ local function getWoundTint(w)
     return 0.98, 0.80, 0.28
 end
 
+function DetailsWindow:refreshProtectionTab()
+    if not self.protectionRows then return end
+    local char = LivingWorldNPC.findExistingCompanion(self.npcId)
+
+    for _, row in ipairs(self.protectionRows) do
+        local bite, scratch = 0, 0
+        if char and type(char.getBodyPartClothingDefense) == "function" then
+            pcall(function()
+                bite = tonumber(char:getBodyPartClothingDefense(row.index, true, false)) or 0
+                scratch = tonumber(char:getBodyPartClothingDefense(row.index, false, false)) or 0
+            end)
+        end
+        bite = math.max(0, math.min(100, math.floor(bite + 0.5)))
+        scratch = math.max(0, math.min(100, math.floor(scratch + 0.5)))
+        row.bite:setName(tostring(bite) .. "%")
+        row.scratch:setName(tostring(scratch) .. "%")
+
+        local biteRatio = bite / 100
+        local scratchRatio = scratch / 100
+        row.bite:setColor(1.0 - biteRatio, biteRatio, 0.0, 1.0)
+        row.scratch:setColor(1.0 - scratchRatio, scratchRatio, 0.0, 1.0)
+    end
+end
+
 function DetailsWindow:prerender()
     ISCollapsableWindow.prerender(self)
 
@@ -843,13 +1048,23 @@ function DetailsWindow:prerender()
     if self.activeTab == "health" then
         local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
         local sex = (s and s.isFemale) and "female" or "male"
-        local topY = self:titleBarHeight() + 34
+        local bodyY = self:titleBarHeight() + BODY_SILHOUETTE_Y_OFFSET
         local h = LivingWorldNPC.getNpcHealth(self.npcId) or { hp = 100, knoxInfected = false, wounds = {} }
 
         if type(getTexture) == "function" then
             local bodyTex = getTexture("media/ui/defense/" .. sex .. "_base.png")
             if bodyTex and type(self.drawTextureScaledAspect) == "function" then
-                self:drawTextureScaledAspect(bodyTex, 8, topY - 4, 128, 286, 0.95, 0.92, 0.92, 0.95)
+                self:drawTextureScaledAspect(
+                    bodyTex,
+                    BODY_SILHOUETTE_X,
+                    bodyY,
+                    BODY_SILHOUETTE_WIDTH,
+                    BODY_SILHOUETTE_HEIGHT,
+                    0.95,
+                    1.0,
+                    1.0,
+                    1.0
+                )
             end
             -- Sobrepoe as texturas das partes do corpo feridas com cor conforme gravidade
             local drawnPart = {}
@@ -861,15 +1076,39 @@ function DetailsWindow:prerender()
                         local partTex = getTexture("media/ui/defense/" .. sex .. "_" .. suffix .. ".png")
                         if partTex and type(self.drawTextureScaledAspect) == "function" then
                             local tr, tg, tb = getWoundTint(w)
-                            self:drawTextureScaledAspect(partTex, 8, topY - 4, 128, 286, 0.88, tr, tg, tb)
+                            self:drawTextureScaledAspect(
+                                partTex,
+                                BODY_SILHOUETTE_X,
+                                bodyY,
+                                BODY_SILHOUETTE_WIDTH,
+                                BODY_SILHOUETTE_HEIGHT,
+                                0.88,
+                                tr,
+                                tg,
+                                tb
+                            )
                         end
                     end
                 end
             end
+            local outlineTex = getTexture("media/ui/BodyParts/bps_" .. sex .. "_outlines")
+            if outlineTex and type(self.drawTextureScaledAspect) == "function" then
+                self:drawTextureScaledAspect(
+                    outlineTex,
+                    BODY_SILHOUETTE_X,
+                    bodyY,
+                    BODY_SILHOUETTE_WIDTH,
+                    BODY_SILHOUETTE_HEIGHT,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0
+                )
+            end
         end
 
         local hp = math.max(0, math.min(100, tonumber(h.hp) or 100))
-        local vx, vy, vw, vh = 148, topY + 2, 18, 250
+        local vx, vy, vw, vh = BODY_SILHOUETTE_X + BODY_SILHOUETTE_WIDTH + 12, bodyY + 6, 18, 250
         self:drawRect(vx, vy, vw, vh, 0.95, 0.08, 0.08, 0.10)
         local fillH = math.floor((vh - 2) * (hp / 100.0))
         local r, g, b = 0.92, 0.92, 0.92
@@ -888,24 +1127,117 @@ function DetailsWindow:prerender()
         self:drawTextCentre(hpTxt, vx + math.floor(vw / 2), vy + vh + 6, 0.94, 0.94, 0.96, 1.0, UIFont.Small)
     end
 
-    -- Silhueta colorida termicamente na aba Temperatura
+    -- Silhueta termica usa as mesmas dimensoes e coordenadas da aba Saude
     if self.activeTab == "temp" then
         local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
         local sex = (s and s.isFemale) and "female" or "male"
         local ch = LivingWorldNPC.findExistingCompanion(self.npcId)
         local info = LivingWorldNPC.getNpcTemperatureInfo(self.npcId, ch)
-        local topY = self:titleBarHeight() + 34
+        local bodyY = self:titleBarHeight() + BODY_SILHOUETTE_Y_OFFSET
         if type(getTexture) == "function" then
             local bodyTex = getTexture("media/ui/defense/" .. sex .. "_base.png")
             if bodyTex and type(self.drawTextureScaledAspect) == "function" then
-                self:drawTextureScaledAspect(bodyTex, 14, topY - 4, 134, 290, 0.92, info.tint[1], info.tint[2], info.tint[3])
+                self:drawTextureScaledAspect(
+                    bodyTex,
+                    BODY_SILHOUETTE_X,
+                    bodyY,
+                    BODY_SILHOUETTE_WIDTH,
+                    BODY_SILHOUETTE_HEIGHT,
+                    0.92,
+                    info.tint[1],
+                    info.tint[2],
+                    info.tint[3]
+                )
             end
+            local outlineTex = getTexture("media/ui/BodyParts/bps_" .. sex .. "_outlines")
+            if outlineTex and type(self.drawTextureScaledAspect) == "function" then
+                self:drawTextureScaledAspect(
+                    outlineTex,
+                    BODY_SILHOUETTE_X,
+                    bodyY,
+                    BODY_SILHOUETTE_WIDTH,
+                    BODY_SILHOUETTE_HEIGHT,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0
+                )
+            end
+        end
+    end
+
+    if self.activeTab == "protection" then
+        local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+        local sex = (s and s.isFemale) and "female" or "male"
+        local bodyY = self:titleBarHeight() + BODY_SILHOUETTE_Y_OFFSET
+        if type(getTexture) == "function" then
+            local bodyTex = getTexture("media/ui/defense/" .. sex .. "_base.png")
+            local outlineTex = getTexture("media/ui/BodyParts/bps_" .. sex .. "_outlines")
+            if bodyTex and type(self.drawTextureScaledAspect) == "function" then
+                self:drawTextureScaledAspect(
+                    bodyTex,
+                    BODY_SILHOUETTE_X,
+                    bodyY,
+                    BODY_SILHOUETTE_WIDTH,
+                    BODY_SILHOUETTE_HEIGHT,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0
+                )
+            end
+            if outlineTex and type(self.drawTextureScaledAspect) == "function" then
+                self:drawTextureScaledAspect(
+                    outlineTex,
+                    BODY_SILHOUETTE_X,
+                    bodyY,
+                    BODY_SILHOUETTE_WIDTH,
+                    BODY_SILHOUETTE_HEIGHT,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0
+                )
+            end
+        end
+    end
+
+    if self.activeTab == "protection" then
+        local now = nil
+        if type(getTimestampMs) == "function" then
+            local ok, value = pcall(getTimestampMs)
+            if ok then now = tonumber(value) end
+        end
+        now = now or ((os.time and os.time() or 0) * 1000)
+        if now - (tonumber(self.protectionRefreshAtMs) or 0) >= 1000 then
+            self.protectionRefreshAtMs = now
+            self:refreshProtectionTab()
+        end
+    end
+
+    if self.activeTab == "info" and self.infoScrollControls then
+        local topY = self:titleBarHeight() + 2 + 24 + 10
+        local bottomY = self:getHeight() - 46
+        local viewH = math.max(1, bottomY - topY)
+        local contentH = math.max(viewH, self:getInfoContentBottom() - topY)
+        if contentH > viewH then
+            local trackW = 6
+            local trackX = self:getWidth() - trackW - 4
+            local thumbH = math.max(34, math.floor(viewH * viewH / contentH))
+            local maxY = math.max(0, viewH - thumbH)
+            local maxOffset = math.max(1, contentH - viewH)
+            local thumbY = topY + math.floor(maxY * (self.infoScrollOffset or 0) / maxOffset)
+            self:drawRect(trackX, topY, trackW, viewH, 0.58, 0.14, 0.16, 0.20)
+            self:drawRect(trackX, thumbY, trackW, thumbH, 0.92, 0.62, 0.69, 0.78)
         end
     end
 end
 
 function DetailsWindow:createChildren()
     ISCollapsableWindow.createChildren(self)
+    self.pin = true
+    if self.pinButton then self.pinButton:setVisible(false) end
+    if self.collapseButton then self.collapseButton:setVisible(false) end
 
     local pad = 16
     local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
@@ -924,13 +1256,15 @@ function DetailsWindow:createChildren()
     local age = tonumber(s.age) or 30
     self.infoControls = {}
     self.skillControls = {}
+    self.skillEditor = false
     self.healthControls = {}
+    self.protectionControls = {}
     self.tempControls = {}
     self.mapControls = {}
     self.bodyPartLabels = {}
 
     -- Barra de abas posicionada abaixo da barra de titulo (sem invadir o titulo)
-    local tabW = math.floor((self.width - 4) / 5)
+    local tabW = math.floor((self.width - 4) / 6)
     local function makeTab(idx, label, tabKey)
         local btn = ISButton:new(2 + (idx - 1) * tabW, tabY, tabW, tabH, label, self, function()
             self:switchTab(tabKey)
@@ -944,15 +1278,31 @@ function DetailsWindow:createChildren()
     self.tabInfoBtn = makeTab(1, "Informacoes", "info")
     self.tabSkillsBtn = makeTab(2, "Habilidades", "skills")
     self.tabHealthBtn = makeTab(3, "Saude", "health")
-    self.tabTempBtn = makeTab(4, "Temperatura", "temp")
-    self.tabMapBtn = makeTab(5, "Mapa", "map")
+    self.tabProtectionBtn = makeTab(4, "Protecao", "protection")
+    self.tabTempBtn = makeTab(5, "Temperatura", "temp")
+    self.tabMapBtn = makeTab(6, "Mapa", "map")
 
     -- ===== ABA INFORMACOES =====
     local iy = contentTop
     local function addInfo(widget)
         self:addChild(widget)
         table.insert(self.infoControls, widget)
+        widget._livingInfoBaseY = widget:getY()
+        table.insert(self.infoScrollControls, widget)
+        local previousWheelHandler = widget.onMouseWheel
+        widget.onMouseWheel = function(widgetSelf, del)
+            if type(previousWheelHandler) == "function" then
+                local ok, handled = pcall(previousWheelHandler, widgetSelf, del)
+                if ok and handled then return true end
+            end
+            return self:onMouseWheel(del)
+        end
     end
+    local function addFixedInfo(widget)
+        self:addChild(widget)
+        table.insert(self.infoControls, widget)
+    end
+    self.infoScrollControls = {}
 
     local maxHeaderW = self.width - pad * 2
     local rawTitle = buildNpcInfoHeaderText(s, maxHeaderW)
@@ -1068,14 +1418,21 @@ function DetailsWindow:createChildren()
     self.combatBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onCombatToggle)
     self.combatBox:initialise()
     self.combatBox:instantiate()
-    self.combatBox:addOption("Combate (atacar zumbis)")
+    self.combatBox:addOption("Permitir combate com zumbis")
     addInfo(self.combatBox)
+    iy = iy + 22
+
+    self.aggressiveZombiesBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onAggressiveZombiesToggle)
+    self.aggressiveZombiesBox:initialise()
+    self.aggressiveZombiesBox:instantiate()
+    self.aggressiveZombiesBox:addOption("Agressivo (atacar ativamente todos os zumbis visiveis)")
+    addInfo(self.aggressiveZombiesBox)
     iy = iy + 22
 
     self.hostileBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onHostileToggle)
     self.hostileBox:initialise()
     self.hostileBox:instantiate()
-    self.hostileBox:addOption("Agressivo (atacar jogador)")
+    self.hostileBox:addOption("Agressivo (atacar ativamente o jogador)")
     addInfo(self.hostileBox)
     iy = iy + 22
 
@@ -1086,19 +1443,145 @@ function DetailsWindow:createChildren()
     addInfo(self.restBox)
     iy = iy + 22
 
-    self.infectBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onInfectToggle)
-    self.infectBox:initialise()
-    self.infectBox:instantiate()
-    self.infectBox:addOption("Pode ser infectado (canBeInfected)")
-    addInfo(self.infectBox)
-    iy = iy + 22
-
     self.eatToCureBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onEatToCureToggle)
     self.eatToCureBox:initialise()
     self.eatToCureBox:instantiate()
     self.eatToCureBox:addOption("eatToCure (250 kcal = 10% vida)")
     addInfo(self.eatToCureBox)
+    iy = iy + 22
+
+    self.smokeBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onSmokeToggle)
+    self.smokeBox:initialise()
+    self.smokeBox:instantiate()
+    self.smokeBox:addOption("Fumar")
+    addInfo(self.smokeBox)
+    iy = iy + 22
+
+    self.readBookBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onReadBookToggle)
+    self.readBookBox:initialise()
+    self.readBookBox:instantiate()
+    self.readBookBox:addOption("Ler livro")
+    addInfo(self.readBookBox)
     iy = iy + 26
+
+    self.activityControls = {}
+    if type(LivingWorldNPC.getNpcActivityDefinitions) == "function" then
+        for _, definition in ipairs(LivingWorldNPC.getNpcActivityDefinitions()) do
+            local config = LivingWorldNPC.getNpcActivityConfig(self.npcId, definition.id)
+            local activityId = definition.id
+            local box = ISTickBox:new(
+                pad,
+                iy,
+                self.width - pad * 2 - 12,
+                22,
+                "",
+                self,
+                self.onNpcActivityToggle,
+                activityId
+            )
+            box:initialise()
+            box:instantiate()
+            box:addOption(definition.label)
+            if type(box.setTooltip) == "function" then box:setTooltip(definition.conditionText or "") end
+            addInfo(box)
+
+            local params = {}
+            local exerciseOptionControls = nil
+            local isExercise = activityId == "exercise"
+            local paramStartY = iy + 22
+            if isExercise then
+                local exerciseOptions = {
+                    { type = "squats", label = "Agachamentos" },
+                    { type = "pushups", label = "Flexões" },
+                    { type = "situp", label = "Abdominais" },
+                    { type = "burpees", label = "Burpees" }
+                }
+                exerciseOptionControls = {}
+                for optionIndex, option in ipairs(exerciseOptions) do
+                    local optionBox = ISTickBox:new(
+                        pad + 8,
+                        iy + 22 + ((optionIndex - 1) * 22),
+                        self.width - pad * 2 - 24,
+                        22,
+                        "",
+                        self,
+                        self.onExerciseOptionToggle,
+                        option.type
+                    )
+                    optionBox:initialise()
+                    optionBox:instantiate()
+                    optionBox:addOption(option.label)
+                    if type(optionBox.setTooltip) == "function" then
+                        optionBox:setTooltip("Seleciona este exercício e inicia a atividade.")
+                    end
+                    addInfo(optionBox)
+                    exerciseOptionControls[#exerciseOptionControls + 1] = {
+                        type = option.type,
+                        box = optionBox
+                    }
+                end
+                paramStartY = paramStartY + (#exerciseOptions * 22)
+            end
+
+            local paramLabels = { durationSec = "Dur. (s)", searchRadius = "Raio", exerciseType = "Exercício" }
+            local paramLabelWidths = { durationSec = 58, searchRadius = 40, exerciseType = 62 }
+            local paramKeys = {}
+            for key in pairs(definition.defaultParams or {}) do
+                if not (isExercise and key == "exerciseType") then table.insert(paramKeys, key) end
+            end
+            table.sort(paramKeys, function(a, b)
+                if a == "durationSec" then return b ~= "durationSec" end
+                if b == "durationSec" then return false end
+                if a == "searchRadius" then return b ~= "searchRadius" end
+                if b == "searchRadius" then return false end
+                return a < b
+            end)
+            local paramX, paramY = pad + 2, paramStartY
+            local paramRows = (#paramKeys > 0) and 1 or 0
+            local paramRight = self.width - pad - 2
+            for _, key in ipairs(paramKeys) do
+                local defaultValue = definition.defaultParams[key]
+                local label = paramLabels[key] or string.gsub(key, "([a-z])([A-Z])", "%1 %2")
+                local labelWidth = paramLabelWidths[key] or 72
+                local textManager = type(getTextManager) == "function" and getTextManager() or nil
+                if textManager and type(textManager.MeasureStringX) == "function" then
+                    labelWidth = math.max(labelWidth, textManager:MeasureStringX(UIFont.Small, label) + 8)
+                end
+                local entryWidth = type(defaultValue) == "string" and 82 or 52
+                local groupWidth = labelWidth + entryWidth + 10
+                if paramX + groupWidth > paramRight and paramX > pad + 2 then
+                    paramX = pad + 2
+                    paramY = paramY + 24
+                    paramRows = paramRows + 1
+                end
+
+                local labelControl = ISLabel:new(paramX, paramY + 3, 18, label, 0.70, 0.74, 0.80, 1.0, UIFont.Small, true)
+                addInfo(labelControl)
+                local configuredValue = config and config.params and config.params[key]
+                local entry = ISTextEntryBox:new(
+                    tostring(configuredValue ~= nil and configuredValue or defaultValue),
+                    paramX + labelWidth,
+                    paramY,
+                    entryWidth,
+                    21
+                )
+                entry:initialise()
+                entry:instantiate()
+                if type(defaultValue) == "number" then entry:setOnlyNumbers(true) end
+                addInfo(entry)
+                params[key] = entry
+                paramX = paramX + groupWidth
+            end
+
+            self.activityControls[activityId] = {
+                box = box,
+                params = params,
+                exerciseOptions = exerciseOptionControls
+            }
+            local optionRows = exerciseOptionControls and #exerciseOptionControls or 0
+            iy = iy + math.max(50, 22 + (optionRows * 22) + (paramRows * 24) + 6)
+        end
+    end
 
     local inputW = 72
     local inputX = self.width - pad - inputW
@@ -1150,11 +1633,21 @@ function DetailsWindow:createChildren()
     self.zombieSwitchEntry:initialise()
     self.zombieSwitchEntry:instantiate()
     addInfo(self.zombieSwitchEntry)
-    iy = iy + 30
+    iy = iy + 26
+
+    local engageRadLbl = ISLabel:new(pad, iy + 3, 18, "engageZombiesRadiusWhenOutnumbered (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    engageRadLbl:initialise()
+    addInfo(engageRadLbl)
+    self.engageRadiusEntry = ISTextEntryBox:new(formatRadiusNumber(LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(self.npcId)), inputX, iy, inputW, 22)
+    self.engageRadiusEntry:initialise()
+    self.engageRadiusEntry:instantiate()
+    addInfo(self.engageRadiusEntry)
+    iy = iy + 28
 
     local micHint = ISLabel:new(pad, iy, 16, "PTT: segure [V] perto do NPC | Loot: aproxime-se.", 0.65, 0.72, 0.80, 1.0, UIFont.Small, true)
     micHint:initialise()
     addInfo(micHint)
+    self.infoContentBottom = iy + 18
 
     self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 96, 24, "Salvar", self, function()
         self:onSaveAll()
@@ -1163,17 +1656,26 @@ function DetailsWindow:createChildren()
     self.saveRadiusBtn:instantiate()
     self.saveRadiusBtn.backgroundColor = { r = 0.12, g = 0.34, b = 0.56, a = 0.96 }
     self.saveRadiusBtn.borderColor = { r = 0.38, g = 0.74, b = 0.98, a = 1.0 }
-    addInfo(self.saveRadiusBtn)
+    addFixedInfo(self.saveRadiusBtn)
 
     self.resetBtn = ISButton:new(pad + 108, self.height - 36, 96, 24, "Resetar", self, function()
-        LivingWorldNPC.resetNpcState(self.npcId)
+        local ok, err = LivingWorldNPC.replaceNpcAtCurrentLocation(self.npcId)
+        if not ok then
+            local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+                or (type(getPlayer) == "function" and getPlayer() or nil)
+            if player and type(player.Say) == "function" then
+                pcall(player.Say, player, "Falha ao resetar NPC: " .. tostring(err or "erro desconhecido"))
+            end
+        end
+        if type(self.refreshHealthTab) == "function" then self:refreshHealthTab() end
+        if type(self.refreshTempTab) == "function" then self:refreshTempTab() end
         self:refreshStatusLabels()
     end)
     self.resetBtn:initialise()
     self.resetBtn:instantiate()
     self.resetBtn.backgroundColor = { r = 0.52, g = 0.34, b = 0.10, a = 0.96 }
     self.resetBtn.borderColor = { r = 0.94, g = 0.70, b = 0.28, a = 1.0 }
-    addInfo(self.resetBtn)
+    addFixedInfo(self.resetBtn)
 
     self.killBtn = ISButton:new(pad + 216, self.height - 36, 96, 24, "Matar NPC", self, function()
         LivingWorldNPC.killNpc(self.npcId)
@@ -1182,7 +1684,7 @@ function DetailsWindow:createChildren()
     self.killBtn:instantiate()
     self.killBtn.backgroundColor = { r = 0.48, g = 0.12, b = 0.12, a = 0.96 }
     self.killBtn.borderColor = { r = 0.85, g = 0.30, b = 0.30, a = 1.0 }
-    addInfo(self.killBtn)
+    addFixedInfo(self.killBtn)
 
     self.zombifyBtn = ISButton:new(pad + 324, self.height - 36, 96, 24, "Zumbificar", self, function()
         LivingWorldNPC.zombifyNpc(self.npcId)
@@ -1191,7 +1693,7 @@ function DetailsWindow:createChildren()
     self.zombifyBtn:instantiate()
     self.zombifyBtn.backgroundColor = { r = 0.24, g = 0.42, b = 0.16, a = 0.96 }
     self.zombifyBtn.borderColor = { r = 0.56, g = 0.88, b = 0.36, a = 1.0 }
-    addInfo(self.zombifyBtn)
+    addFixedInfo(self.zombifyBtn)
 
     -- ===== ABA HABILIDADES (fundo preto, colapsavel, quadrados alinhados a direita, estilo PZ) =====
     self.collapsedGroups = self.collapsedGroups or {}
@@ -1248,7 +1750,7 @@ function DetailsWindow:createChildren()
             local rightMargin = 20
             local barX = listSelf:getWidth() - rightMargin - totalW
             if prog then
-                local xpTxt = prog.isMax and "MAX" or (tostring(prog.xp) .. "/" .. tostring(prog.nextLevelXp) .. " XP")
+                local xpTxt = prog.isMax and "MAX" or (formatSkillXpValue(prog.xp) .. "/" .. tostring(prog.nextLevelXp) .. " XP")
                 local xr = prog.isMax and 0.45 or 0.68
                 local xg = prog.isMax and 0.92 or 0.74
                 local xb = prog.isMax and 0.60 or 0.82
@@ -1269,6 +1771,27 @@ function DetailsWindow:createChildren()
         end
         return y + rowH
     end
+    skList.prerender = function(listSelf)
+        ISScrollingListBox.prerender(listSelf)
+        if not listSelf:isMouseOver() then
+            winRef:hideSkillTooltip()
+        else
+            winRef:updateSkillTooltipAtMouse()
+        end
+    end
+    skList.onMouseMove = function(listSelf, dx, dy)
+        ISScrollingListBox.onMouseMove(listSelf, dx, dy)
+        winRef:updateSkillTooltipAtMouse()
+    end
+    skList.onMouseMoveOutside = function(listSelf, dx, dy)
+        ISScrollingListBox.onMouseMoveOutside(listSelf, dx, dy)
+        winRef:hideSkillTooltip()
+    end
+    skList.onMouseWheel = function(listSelf, del)
+        local r = ISScrollingListBox.onMouseWheel(listSelf, del)
+        winRef:updateSkillTooltipAtMouse()
+        return r
+    end
     skList.onMouseUp = function(listSelf, x, y)
         ISScrollingListBox.onMouseUp(listSelf, x, y)
         local rowIdx = listSelf:rowAt(x, y)
@@ -1277,12 +1800,52 @@ function DetailsWindow:createChildren()
             local hdr = item.item.label
             winRef.collapsedGroups[hdr] = not (winRef.collapsedGroups[hdr] == true)
             winRef:rebuildSkillList()
+        elseif winRef.skillEditor and item and item.item and item.item.skill then
+            local boxSize = 14
+            local gap = 3
+            local totalW = 10 * boxSize + 9 * gap
+            local barX = listSelf:getWidth() - 20 - totalW
+            local barEnd = barX + totalW
+            if x >= barX and x < barEnd then
+                local boxIndex = math.floor((x - barX) / (boxSize + gap)) + 1
+                boxIndex = math.max(1, math.min(10, boxIndex))
+                local current = tonumber((LivingWorldNPC.getNpcSkills(winRef.npcId) or {})[item.item.skill]) or 0
+                local targetLevel = boxIndex
+                if boxIndex == 1 and current == 1 then
+                    targetLevel = 0
+                end
+                if type(LivingWorldNPC.setNpcSkillLevel) == "function" then
+                    LivingWorldNPC.setNpcSkillLevel(winRef.npcId, item.item.skill, targetLevel)
+                    winRef:hideSkillTooltip()
+                end
+            end
         end
+        winRef:updateSkillTooltipAtMouse()
     end
     self.skList = skList
     self:rebuildSkillList()
     self:addChild(skList)
     table.insert(self.skillControls, skList)
+
+    self.skillEditorBtn = ISButton:new(self.width - pad - 160, self.height - 36, 160, 24, "Modo editor: desligado", self, function(btn)
+        winRef.skillEditor = not winRef.skillEditor
+        if winRef.skillEditor then
+            btn:setTitle("Modo editor: ligado")
+            btn.backgroundColor = { r = 0.38, g = 0.27, b = 0.08, a = 0.98 }
+            btn.borderColor = { r = 0.96, g = 0.76, b = 0.28, a = 1.0 }
+        else
+            btn:setTitle("Modo editor: desligado")
+            btn.backgroundColor = { r = 0.16, g = 0.18, b = 0.22, a = 0.96 }
+            btn.borderColor = { r = 0.48, g = 0.52, b = 0.60, a = 1.0 }
+        end
+        winRef:hideSkillTooltip()
+    end)
+    self.skillEditorBtn:initialise()
+    self.skillEditorBtn:instantiate()
+    self.skillEditorBtn.backgroundColor = { r = 0.16, g = 0.18, b = 0.22, a = 0.96 }
+    self.skillEditorBtn.borderColor = { r = 0.48, g = 0.52, b = 0.60, a = 1.0 }
+    self:addChild(self.skillEditorBtn)
+    table.insert(self.skillControls, self.skillEditorBtn)
 
     -- ===== ABA SAUDE (silhueta PZ + barra vertical + apenas partes feridas empilhadas) =====
     local function addHealth(widget)
@@ -1339,6 +1902,48 @@ function DetailsWindow:createChildren()
     self.healBtn.backgroundColor = { r = 0.14, g = 0.44, b = 0.24, a = 0.96 }
     self.healBtn.borderColor = { r = 0.42, g = 0.88, b = 0.54, a = 1.0 }
     addHealth(self.healBtn)
+
+    -- ===== ABA PROTECAO =====
+    local function addProtection(widget)
+        self:addChild(widget)
+        table.insert(self.protectionControls, widget)
+    end
+    self.protectionRows = {}
+    local protectionPartX = 150
+    local protectionBiteX = 510
+    local protectionScratchX = 650
+    local protectionHeaderY = contentTop + 8
+
+    local protectionPartHeader = ISLabel:new(protectionPartX, protectionHeaderY, 18, "Parte", 1.0, 1.0, 1.0, 1.0, UIFont.Small, true)
+    protectionPartHeader:initialise()
+    addProtection(protectionPartHeader)
+    local protectionBiteHeader = ISLabel:new(protectionBiteX, protectionHeaderY, 18, "Mordida", 1.0, 1.0, 1.0, 1.0, UIFont.Small, true)
+    protectionBiteHeader:initialise()
+    addProtection(protectionBiteHeader)
+    local protectionScratchHeader = ISLabel:new(protectionScratchX, protectionHeaderY, 18, "Arranhao", 1.0, 1.0, 1.0, 1.0, UIFont.Small, true)
+    protectionScratchHeader:initialise()
+    addProtection(protectionScratchHeader)
+
+    for index, partName in ipairs(PROTECTION_PARTS) do
+        local rowY = protectionHeaderY + 26 + ((index - 1) * 21)
+        local partLabel = ISLabel:new(protectionPartX, rowY, 18, partName, 1.0, 1.0, 1.0, 1.0, UIFont.Small, true)
+        partLabel:initialise()
+        addProtection(partLabel)
+
+        local biteLabel = ISLabel:new(protectionBiteX, rowY, 18, "0%", 1.0, 0.12, 0.12, 1.0, UIFont.Small, true)
+        biteLabel:initialise()
+        addProtection(biteLabel)
+
+        local scratchLabel = ISLabel:new(protectionScratchX, rowY, 18, "0%", 1.0, 0.12, 0.12, 1.0, UIFont.Small, true)
+        scratchLabel:initialise()
+        addProtection(scratchLabel)
+
+        self.protectionRows[#self.protectionRows + 1] = {
+            index = index - 1,
+            bite = biteLabel,
+            scratch = scratchLabel
+        }
+    end
 
     -- ===== ABA TEMPERATURA =====
     local function addTemp(widget)
@@ -1405,14 +2010,18 @@ function DetailsWindow:createChildren()
         self.mapModeButtons[mId] = mBtn
     end
 
-    local defRes = (LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RESOLUTION) or 560
-    local defRad = (LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RADIUS) or 14
+    local defRes = (self.npcId and type(LivingWorldNPC.getNpcMapResolution) == "function")
+        and LivingWorldNPC.getNpcMapResolution(self.npcId)
+        or ((LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RESOLUTION) or 1024)
+    local defRad = (self.npcId and type(LivingWorldNPC.getNpcMapRadius) == "function")
+        and LivingWorldNPC.getNpcMapRadius(self.npcId)
+        or ((LivingNpcMapPrint and LivingNpcMapPrint.DEFAULT_RADIUS) or 14)
 
-    self.mapResLbl = ISLabel:new(pad, contentTop + 31, 18, "Resolucao (px):", 0.86, 0.90, 0.96, 1.0, UIFont.Small, true)
+    self.mapResLbl = ISLabel:new(pad, contentTop + 31, 18, "Resolucao:", 0.86, 0.90, 0.96, 1.0, UIFont.Small, true)
     self.mapResLbl:initialise()
     addMapCtrl(self.mapResLbl)
 
-    self.mapResEntry = ISTextEntryBox:new(tostring(defRes), pad + 96, contentTop + 28, 60, 22)
+    self.mapResEntry = ISTextEntryBox:new(tostring(defRes), pad + 78, contentTop + 28, 54, 22)
     self.mapResEntry:initialise()
     self.mapResEntry:instantiate()
     self.mapResEntry:setOnlyNumbers(true)
@@ -1421,11 +2030,11 @@ function DetailsWindow:createChildren()
     end
     addMapCtrl(self.mapResEntry)
 
-    self.mapRadiusLbl = ISLabel:new(pad + 168, contentTop + 31, 18, "Raio (blocos):", 0.86, 0.90, 0.96, 1.0, UIFont.Small, true)
+    self.mapRadiusLbl = ISLabel:new(pad + 146, contentTop + 31, 18, "Raio (blocos):", 0.86, 0.90, 0.96, 1.0, UIFont.Small, true)
     self.mapRadiusLbl:initialise()
     addMapCtrl(self.mapRadiusLbl)
 
-    self.mapRadiusEntry = ISTextEntryBox:new(tostring(defRad), pad + 260, contentTop + 28, 48, 22)
+    self.mapRadiusEntry = ISTextEntryBox:new(tostring(defRad), pad + 244, contentTop + 28, 46, 22)
     self.mapRadiusEntry:initialise()
     self.mapRadiusEntry:instantiate()
     self.mapRadiusEntry:setOnlyNumbers(true)
@@ -1434,35 +2043,12 @@ function DetailsWindow:createChildren()
     end
     addMapCtrl(self.mapRadiusEntry)
 
-    self.mapResetPanBtn = ISButton:new(self.width - pad - 96, contentTop + 28, 96, 22, "Centralizar", self, function()
-        if self.mapCanvas then
-            self.mapCanvas:resetPan()
-        end
-    end)
-    self.mapResetPanBtn:initialise()
-    self.mapResetPanBtn:instantiate()
-    self.mapResetPanBtn.backgroundColor = { r = 0.14, g = 0.18, b = 0.24, a = 0.96 }
-    self.mapResetPanBtn.borderColor = { r = 0.40, g = 0.48, b = 0.58, a = 0.95 }
-    addMapCtrl(self.mapResetPanBtn)
-
     self.mapCanvas = MapCanvasPanel:new(pad, contentTop + 56, 460, 460)
     self.mapCanvas:initialise()
     self.mapCanvas:instantiate()
     addMapCtrl(self.mapCanvas)
 
-    self.mapMetaLbl = ISLabel:new(pad, self.height - 88, 16, "", 0.88, 0.92, 0.98, 1.0, UIFont.Small, true)
-    self.mapMetaLbl:initialise()
-    addMapCtrl(self.mapMetaLbl)
-
-    self.mapFileLbl = ISLabel:new(pad, self.height - 71, 16, "", 0.56, 0.88, 0.98, 1.0, UIFont.Small, true)
-    self.mapFileLbl:initialise()
-    addMapCtrl(self.mapFileLbl)
-
-    self.mapLegendLbl = ISLabel:new(pad, self.height - 54, 14, "", 0.66, 0.70, 0.78, 1.0, UIFont.Small, true)
-    self.mapLegendLbl:initialise()
-    addMapCtrl(self.mapLegendLbl)
-
-    self.mapCaptureBtn = ISButton:new(pad, self.height - 36, 120, 24, "Tirar Print", self, function()
+    self.mapCaptureBtn = ISButton:new(self.width - pad - 120, contentTop + 28, 120, 22, "Tirar Print", self, function()
         self:refreshMapTab(true)
     end)
     self.mapCaptureBtn:initialise()
@@ -1470,16 +2056,6 @@ function DetailsWindow:createChildren()
     self.mapCaptureBtn.backgroundColor = { r = 0.12, g = 0.36, b = 0.58, a = 0.96 }
     self.mapCaptureBtn.borderColor = { r = 0.42, g = 0.78, b = 0.98, a = 1.0 }
     addMapCtrl(self.mapCaptureBtn)
-
-    -- Botao fechar comum
-    self.closeBtn = ISButton:new(self.width - pad - 96, self.height - 36, 96, 24, "Fechar", self, function()
-        self:close()
-    end)
-    self.closeBtn:initialise()
-    self.closeBtn:instantiate()
-    self.closeBtn.backgroundColor = { r = 0.18, g = 0.20, b = 0.25, a = 0.96 }
-    self.closeBtn.borderColor = { r = 0.52, g = 0.56, b = 0.64, a = 1.0 }
-    self:addChild(self.closeBtn)
 
     self:layoutBottomButtons(self.width, self.height)
     self:refreshStatusLabels()
@@ -1498,6 +2074,10 @@ function DetailsWindow:onCombatToggle(index, selected)
     LivingWorldNPC.setNpcCombatEnabled(self.npcId, selected == true)
 end
 
+function DetailsWindow:onAggressiveZombiesToggle(index, selected)
+    LivingWorldNPC.setNpcAggressiveToZombies(self.npcId, selected == true)
+end
+
 function DetailsWindow:onHostileToggle(index, selected)
     LivingWorldNPC.setNpcForceHostile(self.npcId, selected == true)
 end
@@ -1506,12 +2086,59 @@ function DetailsWindow:onRestToggle(index, selected)
     LivingWorldNPC.setNpcResting(self.npcId, selected == true)
 end
 
-function DetailsWindow:onInfectToggle(index, selected)
-    LivingWorldNPC.setNpcCanBeInfected(self.npcId, selected == true)
-end
-
 function DetailsWindow:onEatToCureToggle(index, selected)
     LivingWorldNPC.setNpcEatToCureEnabled(self.npcId, selected == true)
+end
+
+function DetailsWindow:onSmokeToggle(index, selected)
+    if type(LivingWorldNPC.setNpcRestActivity) == "function" then
+        LivingWorldNPC.setNpcRestActivity(self.npcId, "smoke", selected == true)
+    end
+    self:refreshStatusLabels()
+end
+
+function DetailsWindow:onReadBookToggle(index, selected)
+    if type(LivingWorldNPC.setNpcRestActivity) == "function" then
+        LivingWorldNPC.setNpcRestActivity(self.npcId, "read_book", selected == true)
+    end
+    self:refreshStatusLabels()
+end
+
+function DetailsWindow:onNpcActivityToggle(index, selected, activityId)
+    if type(activityId) == "string" and type(LivingWorldNPC.setNpcActivityEnabled) == "function" then
+        local controls = self.activityControls and self.activityControls[activityId] or nil
+        local params = {}
+        for key, entry in pairs((controls and controls.params) or {}) do
+            params[key] = entry and entry:getText() or nil
+        end
+        if type(LivingWorldNPC.setNpcActivityParams) == "function" then
+            LivingWorldNPC.setNpcActivityParams(self.npcId, activityId, params)
+        end
+        LivingWorldNPC.setNpcActivityEnabled(self.npcId, activityId, selected == true)
+    end
+    self:refreshStatusLabels()
+end
+
+function DetailsWindow:onExerciseOptionToggle(index, selected, exerciseType)
+    if type(exerciseType) ~= "string" then return end
+    if type(LivingWorldNPC.setNpcActivityParams) ~= "function"
+        or type(LivingWorldNPC.setNpcActivityEnabled) ~= "function" then
+        return
+    end
+
+    local config = LivingWorldNPC.getNpcActivityConfig(self.npcId, "exercise")
+    local currentExerciseType = tostring(config and config.params and config.params.exerciseType or "squats")
+    local wasEnabled = config and config.enabled == true
+    if selected == true then
+        if wasEnabled and currentExerciseType ~= exerciseType then
+            LivingWorldNPC.setNpcActivityEnabled(self.npcId, "exercise", false)
+        end
+        LivingWorldNPC.setNpcActivityParams(self.npcId, "exercise", { exerciseType = exerciseType })
+        LivingWorldNPC.setNpcActivityEnabled(self.npcId, "exercise", true)
+    elseif wasEnabled and currentExerciseType == exerciseType then
+        LivingWorldNPC.setNpcActivityEnabled(self.npcId, "exercise", false)
+    end
+    self:refreshStatusLabels()
 end
 
 function DetailsWindow:onSaveAll()
@@ -1520,6 +2147,13 @@ function DetailsWindow:onSaveAll()
     local wander = self.wanderRadiusEntry and LivingWorldNPC.setNpcWanderRadius(self.npcId, self.wanderRadiusEntry:getText()) or LivingWorldNPC.getNpcWanderRadius(self.npcId)
     local restR = self.restRadiusEntry and LivingWorldNPC.setNpcRestRadius(self.npcId, self.restRadiusEntry:getText()) or LivingWorldNPC.getNpcRestRadius(self.npcId)
     local zChance = self.zombieSwitchEntry and LivingWorldNPC.setZombieChangeTargetChance(self.npcId, self.zombieSwitchEntry:getText()) or LivingWorldNPC.getZombieChangeTargetChance(self.npcId)
+    local engageR = self.engageRadiusEntry and LivingWorldNPC.setEngageZombiesRadiusWhenOutnumbered(self.npcId, self.engageRadiusEntry:getText()) or LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(self.npcId)
+    if self.mapResEntry and type(LivingWorldNPC.setNpcMapResolution) == "function" then
+        LivingWorldNPC.setNpcMapResolution(self.npcId, self.mapResEntry:getText())
+    end
+    if self.mapRadiusEntry and type(LivingWorldNPC.setNpcMapRadius) == "function" then
+        LivingWorldNPC.setNpcMapRadius(self.npcId, self.mapRadiusEntry:getText())
+    end
 
     local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
     if s then
@@ -1540,10 +2174,42 @@ function DetailsWindow:onSaveAll()
             LivingWorldNPC.immortalState[self.npcId] = s.immortal
         end
         if self.combatBox then s.combatEnabled = (self.combatBox:isSelected(1) == true) end
+        if self.aggressiveZombiesBox then
+            s.aggressiveZombies = (self.aggressiveZombiesBox:isSelected(1) == true)
+        end
         if self.hostileBox then s.forceHostile = (self.hostileBox:isSelected(1) == true) end
         if self.restBox then s.resting = (self.restBox:isSelected(1) == true) end
-        if self.infectBox then s.canBeInfected = (self.infectBox:isSelected(1) == true) end
         if self.eatToCureBox then s.eatToCure = (self.eatToCureBox:isSelected(1) == true) end
+        local wantSmoke = self.smokeBox and (self.smokeBox:isSelected(1) == true) or false
+        local wantRead = (not wantSmoke) and (self.readBookBox and (self.readBookBox:isSelected(1) == true) or false)
+        if type(LivingWorldNPC.setNpcRestActivity) == "function" then
+            if wantSmoke then
+                LivingWorldNPC.setNpcRestActivity(self.npcId, "smoke", true)
+            elseif wantRead then
+                LivingWorldNPC.setNpcRestActivity(self.npcId, "read_book", true)
+            else
+                LivingWorldNPC.setNpcRestActivity(self.npcId, "smoke", false)
+                LivingWorldNPC.setNpcRestActivity(self.npcId, "read_book", false)
+            end
+        else
+            s.smokingActive = wantSmoke
+            s.readingActive = wantRead
+        end
+
+        if type(LivingWorldNPC.setNpcActivityEnabled) == "function" then
+            for activityId, controls in pairs(self.activityControls or {}) do
+                if controls.box then
+                    LivingWorldNPC.setNpcActivityEnabled(self.npcId, activityId, controls.box:isSelected(1) == true)
+                end
+                local params = {}
+                for key, entry in pairs(controls.params or {}) do
+                    params[key] = entry and entry:getText() or nil
+                end
+                if type(LivingWorldNPC.setNpcActivityParams) == "function" then
+                    LivingWorldNPC.setNpcActivityParams(self.npcId, activityId, params)
+                end
+            end
+        end
 
         local ch = LivingWorldNPC.findExistingCompanion(self.npcId)
         if ch and not ch:isDead() then
@@ -1569,7 +2235,7 @@ function DetailsWindow:onSaveAll()
     local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
         or (type(getPlayer) == "function" and getPlayer() or nil)
     if player and type(player.Say) == "function" then
-        pcall(player.Say, player, string.format("NPC salvo (fuga=%dm | calma=%dm | vagar=%dm | descanso=%dm | troca=%d%%).", chase, idle, wander, restR, math.floor(zChance * 100 + 0.5)))
+        pcall(player.Say, player, string.format("NPC salvo (fuga=%dm | calma=%dm | vagar=%dm | descanso=%dm | troca=%d%% | engaj=%sm).", chase, idle, wander, restR, math.floor(zChance * 100 + 0.5), formatRadiusNumber(engageR)))
     end
 end
 
@@ -1578,6 +2244,7 @@ function DetailsWindow:onSaveWanderRadius()
 end
 
 function DetailsWindow:close()
+    self:hideSkillTooltip()
     self:setVisible(false)
     self:removeFromUIManager()
     LivingNpcDetailsUI.windows = LivingNpcDetailsUI.windows or {}
@@ -1748,8 +2415,8 @@ function LivingNpcDetailsUI.open(npcId)
 
     local sw = getCore():getScreenWidth()
     local sh = getCore():getScreenHeight()
-    local w = 580
-    local h = 612
+    local w = math.min(820, math.max(580, sw - 20))
+    local h = math.min(636, math.max(460, sh - 20))
     local offset = (openCount % 6) * 28
     local x = math.max(10, math.min(sw - w - 10, math.floor((sw - w) / 2) + offset))
     local y = math.max(10, math.min(sh - h - 10, math.floor((sh - h) / 2) + offset))

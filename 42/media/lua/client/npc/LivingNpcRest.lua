@@ -41,6 +41,9 @@ function LivingWorldNPC.isNpcResting(survivorId)
 end
 
 function LivingWorldNPC.clearNpcRestState(st, char)
+    if st and st.restActionName and type(LivingWorldNPC._internal.endRestActionItem) == "function" then
+        LivingWorldNPC._internal.endRestActionItem(char, st)
+    end
     if st then
         st.restTargetX = nil
         st.restTargetY = nil
@@ -56,6 +59,7 @@ function LivingWorldNPC.clearNpcRestState(st, char)
         st.restActionName = nil
         st.restActionUntilMs = nil
         st.restActionNextMs = nil
+        st.manualRestAction = nil
     end
     if char and not char:isDead() then
         LivingWorldNPC._internal.stopNpcRestVisual(char)
@@ -144,16 +148,38 @@ function LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, player, selfChar)
     local px = player and tonumber(player:getX()) or cX
     local py = player and tonumber(player:getY()) or cY
 
-    local function spotValid(x, y)
+    local function isReachableFloorCandidate(fromSq, toSq)
+        if not fromSq or not toSq then return true end
+        if fromSq:getZ() ~= toSq:getZ() then return false end
+        local cell = type(getCell) == "function" and getCell() or nil
+        if cell and LosUtil and type(LosUtil.lineClear) == "function" and LosUtil.TestResults then
+            local okLos, res = pcall(LosUtil.lineClear, cell,
+                fromSq:getX(), fromSq:getY(), fromSq:getZ(),
+                toSq:getX(), toSq:getY(), toSq:getZ(), false)
+            if okLos and res then
+                if res ~= LosUtil.TestResults.Clear and res ~= LosUtil.TestResults.ClearThroughOpenDoor then
+                    return false
+                end
+            end
+        end
+        return true
+    end
+
+    local function spotValid(x, y, fromSq)
         local cell = type(getCell) == "function" and getCell() or nil
         if not cell then return true end
         local sq = cell:getGridSquare(math.floor(x), math.floor(y), floorZ)
         if not ActorLib.isSquareWalkable(sq) then return false end
+        if fromSq and not isReachableFloorCandidate(fromSq, sq) then return false end
         return not isRestSpotReservedByOthers(x, y, floorZ, x, y, selfChar, 2.2)
     end
 
+    local selfSq = (selfChar and type(selfChar.getCurrentSquare) == "function" and selfChar:getCurrentSquare())
+        or (type(getCell) == "function" and getCell() and getCell():getGridSquare(math.floor(cX), math.floor(cY), floorZ))
+        or nil
+
     -- Se a posicao atual do NPC ja e livre, walkable e longe o suficiente do player, fica nela
-    if spotValid(cX, cY) then
+    if spotValid(cX, cY, nil) then
         local sq = type(getCell) == "function" and getCell():getGridSquare(math.floor(cX), math.floor(cY), floorZ) or nil
         if sq then
             return sq:getX() + 0.5, sq:getY() + 0.5, sq:getZ()
@@ -161,7 +187,7 @@ function LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, player, selfChar)
         return cX, cY, floorZ
     end
 
-    -- Procura o quadrado walkable livre mais proximo entre 2.3 e 4.0 tiles ao redor do player
+    -- Procura o quadrado walkable livre mais proximo e visivel (sem atravessar paredes/janelas) ao redor do NPC/player
     local dx, dy = cX - px, cY - py
     local baseAng = (dx * dx + dy * dy >= 0.01) and math.atan2(dy, dx) or 0
     for r = 2.4, 4.2, 0.8 do
@@ -171,7 +197,7 @@ function LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, player, selfChar)
             local ty = py + math.sin(ang) * r
             local cell = type(getCell) == "function" and getCell() or nil
             local sq = cell and cell:getGridSquare(math.floor(tx), math.floor(ty), floorZ) or nil
-            if sq and ActorLib.isSquareWalkable(sq) then
+            if sq and ActorLib.isSquareWalkable(sq) and isReachableFloorCandidate(selfSq, sq) then
                 local sx, sy, sz = sq:getX() + 0.5, sq:getY() + 0.5, sq:getZ()
                 if not isRestSpotReservedByOthers(sx, sy, sz, sx, sy, selfChar, 2.2) then
                     return sx, sy, sz
@@ -180,9 +206,13 @@ function LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, player, selfChar)
         end
     end
 
+    if selfSq and ActorLib.isSquareWalkable(selfSq) then
+        return selfSq:getX() + 0.5, selfSq:getY() + 0.5, selfSq:getZ()
+    end
+
     local sqFallback = type(LivingWorldNPC.findSafeSquareNear) == "function"
         and LivingWorldNPC.findSafeSquareNear(cX, cY, floorZ) or nil
-    if sqFallback and ActorLib.isSquareWalkable(sqFallback) then
+    if sqFallback and ActorLib.isSquareWalkable(sqFallback) and isReachableFloorCandidate(selfSq, sqFallback) then
         return sqFallback:getX() + 0.5, sqFallback:getY() + 0.5, sqFallback:getZ()
     end
     return cX, cY, floorZ
@@ -208,6 +238,150 @@ local function classifyFurnitureLabel(obj)
     return "cadeira"
 end
 
+local function isLineOfSightClearWithoutWindow(cell, fromSq, toSq)
+    if not cell or not fromSq or not toSq then return false end
+    if fromSq:getZ() ~= toSq:getZ() then return false end
+    if fromSq == toSq then return true end
+    if not (LosUtil and type(LosUtil.lineClear) == "function" and LosUtil.TestResults) then
+        return true
+    end
+    local okLos, res = pcall(LosUtil.lineClear, cell,
+        fromSq:getX(), fromSq:getY(), fromSq:getZ(),
+        toSq:getX(), toSq:getY(), toSq:getZ(), false)
+    if not okLos or not res then
+        return false
+    end
+    return (res == LosUtil.TestResults.Clear or res == LosUtil.TestResults.ClearThroughOpenDoor)
+end
+
+local function isDoorUsableForRestEdge(door, sqA, sqB, allowClosedInteriorDoor)
+    if not door then return false end
+    local usable = false
+    pcall(function()
+        if type(door.isDestroyed) == "function" and door:isDestroyed() == true then return end
+        if type(door.isBarricaded) == "function" and door:isBarricaded() == true then return end
+        local locked = (type(door.isLocked) == "function" and door:isLocked() == true)
+            or (type(door.isLockedByKey) == "function" and door:isLockedByKey() == true)
+        if locked then return end
+        if type(door.IsOpen) == "function" and door:IsOpen() == true then
+            usable = true
+            return
+        end
+        if allowClosedInteriorDoor then
+            local bA = sqA and sqA.getBuilding and sqA:getBuilding() or nil
+            local bB = sqB and sqB.getBuilding and sqB:getBuilding() or nil
+            if bA ~= nil and bA == bB then
+                usable = true
+            end
+        end
+    end)
+    return usable
+end
+
+local function canReachRestSquareNoWindow(cell, startSq, targetSq, maxSteps)
+    if not cell or not startSq or not targetSq then return false end
+    if startSq:getZ() ~= targetSq:getZ() then return false end
+    if startSq == targetSq then return true end
+
+    local sx, sy, sz = startSq:getX(), startSq:getY(), startSq:getZ()
+    local tx, ty = targetSq:getX(), targetSq:getY()
+    if (math.abs(tx - sx) + math.abs(ty - sy)) > maxSteps then
+        return false
+    end
+
+    local dirs = IsoDirections and {
+        { dir = IsoDirections.N, dx = 0, dy = -1 },
+        { dir = IsoDirections.S, dx = 0, dy = 1 },
+        { dir = IsoDirections.W, dx = -1, dy = 0 },
+        { dir = IsoDirections.E, dx = 1, dy = 0 },
+    } or {
+        { dir = nil, dx = 0, dy = -1 },
+        { dir = nil, dx = 0, dy = 1 },
+        { dir = nil, dx = -1, dy = 0 },
+        { dir = nil, dx = 1, dy = 0 },
+    }
+
+    local visited = {}
+    local function keyOf(x, y) return tostring(x) .. ":" .. tostring(y) end
+    visited[keyOf(sx, sy)] = true
+
+    local queue = { { sq = startSq, steps = 0 } }
+    local head = 1
+    local visitCount = 0
+    local maxVisits = 240
+
+    while head <= #queue do
+        local cur = queue[head]
+        head = head + 1
+        local sqA = cur.sq
+        if cur.steps < maxSteps then
+            local ax, ay = sqA:getX(), sqA:getY()
+            for _, d in ipairs(dirs) do
+                local nx, ny = ax + d.dx, ay + d.dy
+                local nKey = keyOf(nx, ny)
+                if not visited[nKey] and math.abs(nx - sx) <= maxSteps and math.abs(ny - sy) <= maxSteps then
+                    local sqB = cell:getGridSquare(nx, ny, sz)
+                    if sqB and (sqB == targetSq or ActorLib.isSquareWalkable(sqB)) then
+                        if not ActorLib.hasWindowBetween(sqA, sqB) then
+                            local door = ActorLib.getDoorBetween(sqA, sqB)
+                            local canStep = false
+                            if door then
+                                canStep = isDoorUsableForRestEdge(door, sqA, sqB, true)
+                            elseif ActorLib.canStepBetween(sqA, sqB) then
+                                if not (d.dir and ActorLib.isLowFenceEdge(sqA, d.dir)) then
+                                    canStep = true
+                                end
+                            end
+                            if canStep then
+                                if sqB == targetSq then
+                                    return true
+                                end
+                                visited[nKey] = true
+                                visitCount = visitCount + 1
+                                if visitCount <= maxVisits then
+                                    table.insert(queue, { sq = sqB, steps = cur.steps + 1 })
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function isRestFurnitureVisibleAndReachable(char, cell, charSq, objSq, approachSq, maxSteps)
+    if not cell or not charSq or not objSq or not approachSq then return false end
+    -- Verifica primeiro se ha caminho real a pe sem atravessar janelas, cercas ou portas trancadas/externas
+    local reachableNoWindow = canReachRestSquareNoWindow(cell, charSq, approachSq, maxSteps)
+    if not reachableNoWindow then
+        return false
+    end
+
+    -- Se esta dentro da mesma sala ou no campo de visao direto (sem janela fechada/vidro nem parede no caminho), permite
+    local losApproach = isLineOfSightClearWithoutWindow(cell, charSq, approachSq)
+    local losObj = isLineOfSightClearWithoutWindow(cell, charSq, objSq)
+    if losApproach and (losObj or ActorLib.canStepBetween(approachSq, objSq)) then
+        return true
+    end
+
+    local okRoom, sameRoomOrBuilding = pcall(function()
+        local rChar = charSq.getRoom and charSq:getRoom() or nil
+        local rApproach = approachSq.getRoom and approachSq:getRoom() or nil
+        if rChar ~= nil and rApproach ~= nil and rChar == rApproach then
+            return true
+        end
+        local bChar = charSq.getBuilding and charSq:getBuilding() or nil
+        local bApproach = approachSq.getBuilding and approachSq:getBuilding() or nil
+        return (bChar ~= nil and bApproach ~= nil and bChar == bApproach)
+    end)
+    if okRoom and sameRoomOrBuilding then
+        return true
+    end
+    return false
+end
+
 -- Retorna: approachX, approachY, approachZ, matchedName, obj, seatPlan
 function LivingWorldNPC._internal.findNearbyRestFurniture(char, radius)
     if not char then return nil, nil, nil, nil, nil, nil end
@@ -216,7 +390,12 @@ function LivingWorldNPC._internal.findNearbyRestFurniture(char, radius)
 
     local cx, cy = math.floor(char:getX()), math.floor(char:getY())
     local cz = math.floor((char:getZ() or 0) + 0.5)
+    local charSq = (type(char.getCurrentSquare) == "function" and char:getCurrentSquare())
+        or cell:getGridSquare(cx, cy, cz)
+    if not charSq then return nil, nil, nil, nil, nil, nil end
+
     local r = radius or 14
+    local maxPathSteps = math.min(20, math.max(8, math.floor(r) + 4))
 
     local bestPlan = nil
     local bestLabel = nil
@@ -235,7 +414,7 @@ function LivingWorldNPC._internal.findNearbyRestFurniture(char, radius)
                             local plan = ActorLib.resolveFurnitureSeatPlan(char, obj, function(fx, fy, fz, sx, sy)
                                 return isRestSpotReservedByOthers(fx + 0.5, fy + 0.5, fz, sx, sy, char, 1.45)
                             end)
-                            if plan then
+                            if plan and isRestFurnitureVisibleAndReachable(char, cell, charSq, sq, plan.approachSq, maxPathSteps) then
                                 bestDistSq = dSq
                                 bestPlan = plan
                                 bestLabel = classifyFurnitureLabel(obj)
@@ -341,6 +520,362 @@ local function getRestFacingDir(sx, sy, player, char, plan)
     return dir
 end
 
+local function findRestActionItem(char, action)
+    local inv = char and type(char.getInventory) == "function" and char:getInventory() or nil
+    if not inv then return nil, false end
+    local items = type(inv.getItems) == "function" and inv:getItems() or nil
+    if items and type(items.size) == "function" and type(items.get) == "function" then
+        for i = 0, items:size() - 1 do
+            local item = items:get(i)
+            if item then
+                local fullType = type(item.getFullType) == "function" and tostring(item:getFullType() or "") or ""
+                local matches = false
+                if action == "smoke" then
+                    pcall(function()
+                        matches = (ItemTag and ItemTag.SMOKABLE and item:hasTag(ItemTag.SMOKABLE) == true)
+                            or string.find(string.lower(fullType), "cigarette", 1, true) ~= nil
+                            or string.find(string.lower(fullType), "cigar", 1, true) ~= nil
+                    end)
+                else
+                    pcall(function()
+                        matches = string.find(string.lower(fullType), "book", 1, true) ~= nil
+                    end)
+                end
+                if matches then return item, false end
+            end
+        end
+    end
+
+    local fullType = (action == "smoke") and "Base.CigaretteSingle" or "Base.Book"
+    local ok, item = pcall(function()
+        local created = InventoryItemFactory and InventoryItemFactory.CreateItem(fullType) or nil
+        if created and type(inv.AddItem) == "function" then
+            inv:AddItem(created)
+            return created
+        end
+        return nil
+    end)
+    if ok and item then return item, true end
+    return nil, false
+end
+
+local function setPublicJavaField(object, fieldName, value)
+    if not object or type(fieldName) ~= "string" or fieldName == "" then return false end
+    local ok = pcall(function() object[fieldName] = value end)
+    if not ok then return false end
+    local readOk, current = pcall(function() return object[fieldName] end)
+    if not readOk then return true end
+    return tostring(current or "") == tostring(value or "")
+end
+
+local function beginRestActionItem(char, st, action)
+    if not char or not st or (action ~= "smoke" and action ~= "read_book") then return end
+    if st.restActionHandsCaptured then return end
+    local item, temporary = findRestActionItem(char, action)
+    if not item then
+        st.restActionItemRetryAtMs = getNowMs() + 1000
+        return
+    end
+
+    local staticModel = nil
+    pcall(function()
+        if type(item.getStaticModel) == "function" then
+            staticModel = tostring(item:getStaticModel() or "")
+        end
+    end)
+    if not staticModel or staticModel == "" then
+        st.restActionItemRetryAtMs = getNowMs() + 1000
+        return
+    end
+
+    st.restActionItemRetryAtMs = nil
+    st.restActionOriginalPrimary = type(char.getPrimaryHandItem) == "function" and char:getPrimaryHandItem() or nil
+    st.restActionOriginalSecondary = type(char.getSecondaryHandItem) == "function" and char:getSecondaryHandItem() or nil
+    st.restActionHideHandFlagsCaptured = true
+    st.restActionOriginalHideHandL = type(char.isHideEquippedHandL) == "function" and char:isHideEquippedHandL() or false
+    st.restActionOriginalHideHandR = type(char.isHideEquippedHandR) == "function" and char:isHideEquippedHandR() or false
+    local gotOriginalOverride, originalOverride = pcall(function() return char.overrideSecondaryHandModel end)
+    st.restActionOriginalOverrideCaptured = gotOriginalOverride
+    st.restActionOriginalOverrideSecondaryModel = gotOriginalOverride and originalOverride or nil
+    st.restActionItem = item
+    st.restActionItemTemporary = temporary
+
+    local applied = pcall(function()
+        if type(char.setPrimaryHandItem) == "function" then char:setPrimaryHandItem(nil) end
+        -- ModelManager only renders generic food/literature hand items while an action
+        -- has overrideHandModels enabled. NPC activities have no BaseAction, so use the
+        -- IsoGameCharacter static-model override that ModelManager attaches to Prop2.
+        if type(char.setSecondaryHandItem) == "function" then char:setSecondaryHandItem(nil) end
+        if not setPublicJavaField(char, "overrideSecondaryHandModel", staticModel) then
+            if type(char.setSecondaryHandItem) == "function" then
+                char:setSecondaryHandItem(item)
+            else
+                error("Could not set the NPC secondary-hand model override")
+            end
+        end
+        -- Build 42 renders held items through the equipped-hand model slots.
+        -- Clear both independent hand masks in addition to hideWeaponModel.
+        if type(char.setHideEquippedHandL) == "function" then char:setHideEquippedHandL(false) end
+        if type(char.setHideEquippedHandR) == "function" then char:setHideEquippedHandR(false) end
+        -- Os NPCs usam as animacoes em camadas do AnimSet zombie/idle.
+        -- ALifeRestAction escolhe fumar/ler enquanto a postura sentada continua ativa.
+        char:setVariable("ALifeRestAction", action)
+        if type(char.setHideWeaponModel) == "function" then char:setHideWeaponModel(false) end
+        if type(char.resetEquippedHandsModels) == "function" then
+            char:resetEquippedHandsModels()
+        elseif type(char.resetModelNextFrame) == "function" then
+            char:resetModelNextFrame()
+        end
+    end)
+    if applied then
+        st.restActionHandsCaptured = true
+    else
+        pcall(function()
+            if type(char.setPrimaryHandItem) == "function" then char:setPrimaryHandItem(st.restActionOriginalPrimary) end
+            if type(char.setSecondaryHandItem) == "function" then char:setSecondaryHandItem(st.restActionOriginalSecondary) end
+            if gotOriginalOverride then setPublicJavaField(char, "overrideSecondaryHandModel", originalOverride) end
+            if type(char.setHideEquippedHandL) == "function" then char:setHideEquippedHandL(st.restActionOriginalHideHandL == true) end
+            if type(char.setHideEquippedHandR) == "function" then char:setHideEquippedHandR(st.restActionOriginalHideHandR == true) end
+            if type(char.resetEquippedHandsModels) == "function" then char:resetEquippedHandsModels() end
+        end)
+        st.restActionOriginalPrimary = nil
+        st.restActionOriginalSecondary = nil
+        st.restActionHideHandFlagsCaptured = nil
+        st.restActionOriginalHideHandL = nil
+        st.restActionOriginalHideHandR = nil
+        st.restActionOriginalOverrideCaptured = nil
+        st.restActionOriginalOverrideSecondaryModel = nil
+        st.restActionItem = nil
+        st.restActionItemTemporary = nil
+        st.restActionItemRetryAtMs = getNowMs() + 1000
+    end
+end
+
+local function stopManualRestActionBump(char, st)
+    if not st or st.restActionBumpActive ~= true then return end
+    st.restActionBumpActive = nil
+    if not char then return end
+    pcall(function()
+        if type(char.clearVariable) == "function" then
+            char:clearVariable("BumpType")
+        else
+            char:setVariable("BumpType", "")
+        end
+        if type(char.setBumpDone) == "function" then char:setBumpDone(true) end
+        if type(char.setBumpFall) == "function" then char:setBumpFall(false) end
+        char:setVariable("BumpDone", true)
+        char:setVariable("BumpFall", false)
+        char:setVariable("BumpAnimFinished", true)
+        if BumpedState ~= nil and ZombieIdleState ~= nil
+            and type(char.getCurrentState) == "function"
+            and char:getCurrentState() == BumpedState.instance()
+            and type(char.changeState) == "function" then
+            char:changeState(ZombieIdleState.instance())
+        end
+    end)
+end
+
+local function startManualRestActionBump(char, st, action)
+    local bumpType = action == "smoke" and "ALifeTobaccoBreak" or "ALifeReadBook"
+    pcall(function()
+        if type(char.setBumpFall) == "function" then char:setBumpFall(false) end
+        if type(char.setBumpDone) == "function" then char:setBumpDone(false) end
+        char:setVariable("ALifeActor", true)
+        char:setVariable("BumpFall", false)
+        char:setVariable("BumpDone", false)
+        char:setVariable("BumpAnimFinished", false)
+        char:setVariable("BumpType", bumpType)
+        if type(char.setBumpType) == "function" then char:setBumpType(bumpType) end
+        if BumpedState ~= nil and type(char.changeState) == "function"
+            and type(char.getCurrentState) == "function"
+            and char:getCurrentState() ~= BumpedState.instance() then
+            char:changeState(BumpedState.instance())
+        end
+        st.restActionBumpActive = true
+    end)
+end
+
+local function endRestActionItem(char, st)
+    if not st then return end
+    stopManualRestActionBump(char, st)
+    if char then
+        pcall(function()
+            if type(char.setEating) == "function" then char:setEating(false) end
+            if type(char.setReading) == "function" then char:setReading(false) end
+            if type(char.clearVariable) == "function" then
+                char:clearVariable("FoodType")
+                char:clearVariable("ReadType")
+                char:clearVariable("ALifeRestAction")
+            else
+                char:setVariable("FoodType", "")
+                char:setVariable("ReadType", "")
+                char:setVariable("ALifeRestAction", "")
+            end
+            if st.restActionHandsCaptured then
+                if type(char.setPrimaryHandItem) == "function" then char:setPrimaryHandItem(st.restActionOriginalPrimary) end
+                if type(char.setSecondaryHandItem) == "function" then char:setSecondaryHandItem(st.restActionOriginalSecondary) end
+            end
+            if st.restActionOriginalOverrideCaptured then
+                setPublicJavaField(char, "overrideSecondaryHandModel", st.restActionOriginalOverrideSecondaryModel)
+            end
+            if st.restActionHideHandFlagsCaptured then
+                if type(char.setHideEquippedHandL) == "function" then
+                    char:setHideEquippedHandL(st.restActionOriginalHideHandL == true)
+                end
+                if type(char.setHideEquippedHandR) == "function" then
+                    char:setHideEquippedHandR(st.restActionOriginalHideHandR == true)
+                end
+            end
+            if type(char.resetEquippedHandsModels) == "function" then
+                char:resetEquippedHandsModels()
+            elseif type(char.resetModelNextFrame) == "function" then
+                char:resetModelNextFrame()
+            end
+        end)
+        if st.restActionItemTemporary and st.restActionItem then
+            pcall(function()
+                local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+                if inv and type(inv.Remove) == "function" then inv:Remove(st.restActionItem) end
+            end)
+        end
+    end
+    st.restActionHandsCaptured = nil
+    st.restActionOriginalPrimary = nil
+    st.restActionOriginalSecondary = nil
+    st.restActionHideHandFlagsCaptured = nil
+    st.restActionOriginalHideHandL = nil
+    st.restActionOriginalHideHandR = nil
+    st.restActionOriginalOverrideCaptured = nil
+    st.restActionOriginalOverrideSecondaryModel = nil
+    st.restActionItem = nil
+    st.restActionItemTemporary = nil
+    st.restActionItemRetryAtMs = nil
+end
+LivingWorldNPC._internal.endRestActionItem = endRestActionItem
+local restoreRestingSitPose
+
+local function applyManualRestAction(char, st, action)
+    if not char or not st or not action then return false end
+    if type(LivingWorldNPC.stopMove) == "function" then LivingWorldNPC.stopMove(char) end
+    local lock = ActorLib.getPoseLock(char)
+    if lock and (lock.mode == "sit_ground" or lock.mode == "sit_furniture") then
+        stopManualRestActionBump(char, st)
+        lock.restAction = action
+        lock.hideWeapon = false
+        ActorLib.applyPoseLockFrame(char, lock)
+    else
+        if not lock or lock.mode ~= "rest_action" then
+            local dir = char.getDir and char:getDir() or (IsoDirections and IsoDirections.S)
+            if not ActorLib.enterRestAction(char, action, char:getX(), char:getY(), char:getZ(), dir, false) then
+                return false
+            end
+        else
+            lock.restAction = action
+            lock.hideWeapon = false
+            ActorLib.applyPoseLockFrame(char, lock)
+        end
+        lock = ActorLib.getPoseLock(char)
+        if lock then
+            lock.restAction = action
+            lock.hideWeapon = false
+            ActorLib.applyPoseLockFrame(char, lock)
+        end
+        startManualRestActionBump(char, st, action)
+    end
+    st.manualRestAction = action
+    st.restActionName = action
+    st.restActionUntilMs = nil
+    beginRestActionItem(char, st, action)
+    return true
+end
+
+function LivingWorldNPC.setNpcRestActivity(survivorId, action, enabled)
+    if not survivorId or (action ~= "smoke" and action ~= "read_book") then return false end
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    local st = LivingWorldNPC.getAiState(survivorId)
+    if not s or not st then return false end
+    local active = enabled == true
+
+    if action == "smoke" then
+        s.smokingActive = active
+        if active then s.readingActive = false end
+    else
+        s.readingActive = active
+        if active then s.smokingActive = false end
+    end
+    LivingSurvivorData.syncToSave(s)
+
+    local char = LivingWorldNPC.findExistingCompanion(survivorId)
+    if not char then
+        st.manualRestAction = active and action or nil
+        return true
+    end
+
+    if active then
+        if st.restActionName and st.restActionName ~= action then
+            endRestActionItem(char, st)
+            st.restActionName = nil
+        end
+        return applyManualRestAction(char, st, action)
+    end
+
+    if st.manualRestAction == action or st.restActionName == action then
+        endRestActionItem(char, st)
+        st.manualRestAction = nil
+        st.restActionName = nil
+        st.restActionUntilMs = nil
+        local lock = ActorLib.getPoseLock(char)
+        if lock and (lock.mode == "sit_ground" or lock.mode == "sit_furniture") then
+            lock.restAction = nil
+            lock.hideWeapon = false
+            ActorLib.applyPoseLockFrame(char, lock)
+            if s.resting == true then
+                restoreRestingSitPose(char, st, (type(getPlayer) == "function" and getPlayer()) or nil)
+            end
+        elseif lock and lock.mode == "rest_action" then
+            if type(ActorLib.clearPoseLock) == "function" then ActorLib.clearPoseLock(char) end
+            if type(LivingWorldNPC._internal.stopNpcRestVisual) == "function" then
+                LivingWorldNPC._internal.stopNpcRestVisual(char)
+            end
+        end
+    end
+    return true
+end
+
+function LivingWorldNPC.stepNpcManualActivity(char, survivorId, s, st)
+    if not char or not s or not st then return false end
+    local action = (s.readingActive == true and "read_book")
+        or (s.smokingActive == true and "smoke") or nil
+    if not action then return false end
+    if st.manualRestAction ~= action or st.restActionName ~= action then
+        if st.restActionName and st.restActionName ~= action then
+            endRestActionItem(char, st)
+            st.restActionName = nil
+        end
+        return applyManualRestAction(char, st, action)
+    end
+    local lock = ActorLib.getPoseLock(char)
+    if lock and (lock.mode == "sit_ground" or lock.mode == "sit_furniture") then
+        stopManualRestActionBump(char, st)
+        lock.restAction = action
+        lock.hideWeapon = false
+        ActorLib.applyPoseLockFrame(char, lock)
+    else
+        if not lock or lock.mode ~= "rest_action" then
+            return applyManualRestAction(char, st, action)
+        end
+        lock.restAction = action
+        lock.hideWeapon = false
+        ActorLib.applyPoseLockFrame(char, lock)
+        startManualRestActionBump(char, st, action)
+    end
+    local nowMs = getNowMs()
+    if not st.restActionHandsCaptured and nowMs >= (st.restActionItemRetryAtMs or 0) then
+        beginRestActionItem(char, st, action)
+    end
+    return true
+end
+
 local function pickNextRestAction(isGround, panic)
     local r = (ZombRand and ZombRand(100)) or math.random(0, 99)
     -- Com panico moderado+, NPC tende a fumar ou aquecer as maos para acalmar os nervos
@@ -369,7 +904,7 @@ local function pickNextRestAction(isGround, panic)
     end
 end
 
-local function restoreRestingSitPose(char, st, p)
+restoreRestingSitPose = function(char, st, p)
     if not char or not st then return end
     if st.restPlan and st.restPlan.obj and st.restFurnitureName ~= "chao" and st.restFurnitureName ~= "cama" then
         ActorLib.enterFurnitureSit(char, st.restPlan)
@@ -388,12 +923,13 @@ function LivingWorldNPC._internal.stepNpcRestAction(char, npc, s, st, p, nowMs)
 
     local isGround = (st.restFurnitureName == "chao" or not st.restPlan or not st.restPlan.obj)
     if not st.restActionNextMs then
-        st.restActionNextMs = nowMs + randRangeMs(4500, 9500)
+        st.restActionNextMs = nowMs + randRangeMs(1000, 2500)
         return
     end
 
     if st.restActionName then
         if nowMs >= (st.restActionUntilMs or 0) then
+            endRestActionItem(char, st)
             st.restActionName = nil
             st.restActionUntilMs = nil
             st.restActionNextMs = nowMs + randRangeMs(9000, 16500)
@@ -408,12 +944,19 @@ function LivingWorldNPC._internal.stepNpcRestAction(char, npc, s, st, p, nowMs)
 
     local panic = tonumber(s.panic) or 0
     local action, durMs = pickNextRestAction(isGround, panic)
+    -- Fumar/ler agora sao acoes explicitas da aba do NPC, nunca escolhidas aleatoriamente.
+    if action == "smoke" then
+        action, durMs = "warm_hands", randRangeMs(6500, 10000)
+    elseif action == "read_book" then
+        action, durMs = "yawn", 3400
+    end
     local lock = ActorLib.getPoseLock(char)
-    if isGround and (action == "doze" or action == "warm_hands") and lock and lock.mode == "sit_ground" then
+    if lock and (lock.mode == "sit_ground" or lock.mode == "sit_furniture") then
         lock.restAction = action
         lock.hideWeapon = true
         st.restActionName = action
         st.restActionUntilMs = nowMs + durMs
+        beginRestActionItem(char, st, action)
         return
     end
 
@@ -425,13 +968,7 @@ function LivingWorldNPC._internal.stepNpcRestAction(char, npc, s, st, p, nowMs)
     if ActorLib.enterRestAction(char, action, ax, ay, az, dir) then
         st.restActionName = action
         st.restActionUntilMs = nowMs + durMs
-        if action == "smoke" then
-            pcall(function()
-                if type(char.playSound) == "function" then
-                    char:playSound("Lighter")
-                end
-            end)
-        end
+        beginRestActionItem(char, st, action)
     else
         st.restActionNextMs = nowMs + 5000
     end
@@ -579,7 +1116,25 @@ function LivingWorldNPC.updateNpcRestBehavior(char, npc, s, st, p, order, cX, cY
     LivingWorldNPC.updatePendingCloseDoors(char, p)
     LivingWorldNPC.tryOpenDoorAhead(char, st.restTargetX, st.restTargetY, true)
     local isRun = (distRest > 2.2)
-    LivingWorldNPC.issueMove(char, st.restTargetX, st.restTargetY, st.restTargetZ or cZ, isRun)
+    local moveOk = LivingWorldNPC.issueMove(char, st.restTargetX, st.restTargetY, st.restTargetZ or cZ, isRun)
+    if moveOk == false and st.restFurnitureName ~= "chao" then
+        -- Caminho bloqueado por janela ou obstaculo nao autorizavel: desiste do movel na hora e senta no chao visivel
+        local gx, gy, gz = LivingWorldNPC.pickRestSpotAwayFromPlayer(cX, cY, cZ, p, char)
+        st.restTargetX = gx
+        st.restTargetY = gy
+        st.restTargetZ = gz
+        st.restFurnitureName = "chao"
+        st.restFurnitureObj = nil
+        st.restPlan = nil
+        st.restWalkStartMs = nowMs
+        st.restStuckSinceMs = nil
+        if ActorLib.dist2D(cX, cY, gx, gy) <= 1.1 then
+            st.restPhase = "sitting"
+            LivingWorldNPC.stopMove(char)
+            LivingWorldNPC._internal.applyNpcRestVisual(char, "chao", nil, cX, cY, cZ, nil)
+        end
+        return false
+    end
     return isRun
 end
 

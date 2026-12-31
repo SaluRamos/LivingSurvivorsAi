@@ -301,13 +301,31 @@ local function currentSquare(char)
     return getSquare(char:getX(), char:getY(), char:getZ())
 end
 
-local function startBumpAnimation(char, bumpType)
+local function startBumpAnimation(char, bumpType, hideWeapon)
     if not char or type(bumpType) ~= "string" or bumpType == "" then return end
+    local md = char.getModData and char:getModData() or nil
+    if md then
+        md.livingActivityBumpType = bumpType
+        md.livingActivityHideWeapon = (hideWeapon == true)
+    end
     pcall(function()
+        local bh = char.getPathFindBehavior2 and char:getPathFindBehavior2() or nil
+        if bh then pcall(function() bh:cancel() end) end
+        if char.setMoving then char:setMoving(false) end
+        if char.setRunning then char:setRunning(false) end
+        if char.setHideWeaponModel then char:setHideWeaponModel(hideWeapon == true) end
+        if char.setBumpFall then char:setBumpFall(false) end
+        if char.setBumpDone then char:setBumpDone(false) end
         char:setVariable("ALifeActor", true)
+        if hideWeapon == true then
+            char:setVariable("ALifeWeaponHeld", false)
+            char:setVariable("ALifeAimWalk", false)
+        end
         char:setVariable("BumpFall", false)
         char:setVariable("BumpDone", false)
         char:setVariable("BumpAnimFinished", false)
+        char:setVariable("bMoving", false)
+        char:setVariable("bPathfind", false)
         char:setVariable("BumpType", bumpType)
         if char.setBumpType then char:setBumpType(bumpType) end
         if BumpedState and char.changeState and char.getCurrentState
@@ -319,7 +337,13 @@ end
 
 local function stopBumpAnimation(char)
     if not char then return end
+    local md = char.getModData and char:getModData() or nil
+    if md then
+        md.livingActivityBumpType = nil
+        md.livingActivityHideWeapon = nil
+    end
     pcall(function()
+        if char.setHideWeaponModel then char:setHideWeaponModel(false) end
         if char.clearVariable then char:clearVariable("BumpType") else char:setVariable("BumpType", "") end
         char:setVariable("BumpDone", true)
         char:setVariable("BumpAnimFinished", true)
@@ -810,6 +834,11 @@ local function beginActivity(char, survivorId, survivor, state, definition, para
         state.npcActivitySeatPlan = seatPlan
     else
         state.npcActivitySeatPlan = nil
+        if type(LivingWorldNPC.stopMove) == "function" then
+            pcall(LivingWorldNPC.stopMove, char)
+        elseif ActorLib and type(ActorLib.cancelMove) == "function" then
+            pcall(ActorLib.cancelMove, char)
+        end
     end
 
     if type(definition.onStart) == "function" then
@@ -850,14 +879,14 @@ local function beginActivity(char, survivorId, survivor, state, definition, para
     state.npcActivityPhase = "running"
     state.mode = "activity"
     if state.npcActivityBumpType then
-        startBumpAnimation(char, state.npcActivityBumpType)
+        startBumpAnimation(char, state.npcActivityBumpType, definition.id == "exercise")
     end
     return true
 end
 
 local function maintainActivity(char, state, definition)
     if state.npcActivityBumpType then
-        startBumpAnimation(char, state.npcActivityBumpType)
+        startBumpAnimation(char, state.npcActivityBumpType, definition.id == "exercise")
     end
     if definition.id == "exercise" then
         pcall(function() char:setVariable("ExerciseEnded", false) end)

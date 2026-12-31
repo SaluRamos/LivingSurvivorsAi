@@ -695,6 +695,37 @@ function ActorLib.onZombieUpdate(char)
                 end
             end)
         end
+    elseif md and type(md.livingActivityBumpType) == "string" and md.livingActivityBumpType ~= "" then
+        -- Keep active manual NPC activity (e.g., exercise) locked cleanly in BumpedState at 60 FPS
+        local bt = md.livingActivityBumpType
+        local hideWeapon = (md.livingActivityHideWeapon == true)
+        pcall(function()
+            local bh = char.getPathFindBehavior2 and char:getPathFindBehavior2() or nil
+            if bh then pcall(function() bh:cancel() end) end
+            if char.setMoving then char:setMoving(false) end
+            if char.setRunning then char:setRunning(false) end
+            if char.setBumpFall then char:setBumpFall(false) end
+            if char.setBumpDone then char:setBumpDone(false) end
+            if char.setHideWeaponModel then char:setHideWeaponModel(hideWeapon) end
+            if char.setVariable then
+                char:setVariable("ALifeActor", true)
+                if hideWeapon then
+                    char:setVariable("ALifeWeaponHeld", false)
+                    char:setVariable("ALifeAimWalk", false)
+                end
+                char:setVariable("BumpFall", false)
+                char:setVariable("BumpDone", false)
+                char:setVariable("BumpAnimFinished", false)
+                char:setVariable("bMoving", false)
+                char:setVariable("bPathfind", false)
+                char:setVariable("BumpType", bt)
+            end
+            if char.setBumpType then char:setBumpType(bt) end
+            if BumpedState ~= nil and char.changeState and char.getCurrentState
+                and char:getCurrentState() ~= BumpedState.instance() then
+                char:changeState(BumpedState.instance())
+            end
+        end)
     end
 
     local lock = ActorLib.getPoseLock(char)

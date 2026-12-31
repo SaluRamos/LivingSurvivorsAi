@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animNode>
+	<m_Name>ALifeBackpedalRifle</m_Name>
+	<m_AnimName>Bob_WalkBwdAimRifle</m_AnimName>
+	<m_deferredBoneAxis>Y</m_deferredBoneAxis>
+	<m_Looped>true</m_Looped>
+	<m_BlendTime>0.12</m_BlendTime>
+	<m_BlendOutTime>0.12</m_BlendOutTime>
+	<m_SpeedScale>0.85</m_SpeedScale>
+	<m_ConditionPriority>61</m_ConditionPriority>
+	<m_Conditions><m_Name>ALifeActor</m_Name><m_Type>BOOL</m_Type><m_Value>true</m_Value></m_Conditions>
+	<m_Conditions><m_Name>ALifeBackpedal</m_Name><m_Type>BOOL</m_Type><m_Value>true</m_Value></m_Conditions>
+	<m_Conditions><m_Name>ALifeWeaponHeld</m_Name><m_Type>BOOL</m_Type><m_Value>true</m_Value></m_Conditions>
+	<m_Conditions><m_Name>ALifeArms</m_Name><m_Type>STRING</m_Type><m_Value>longarm</m_Value></m_Conditions>
+	<m_Events>
+		<m_EventName>Footstep</m_EventName>
+		<m_TimePc>0.15</m_TimePc>
+		<m_ParameterValue>strafe</m_ParameterValue>
+	</m_Events>
+	<m_Events>
+		<m_EventName>Footstep</m_EventName>
+		<m_TimePc>0.60</m_TimePc>
+		<m_ParameterValue>strafe</m_ParameterValue>
+	</m_Events>
+</animNode>

@@ -525,12 +525,26 @@ end
 
 local function getEntityForwardXY(ch)
     local fx, fy = 0, 1
-    local okF, fv = pcall(function() return ch:getForwardDirection() end)
-    if okF and fv then
-        local vx, vy = tonumber(fv:getX()), tonumber(fv:getY())
-        if vx and vy then
-            local len = math.sqrt(vx * vx + vy * vy)
-            if len > 0.01 then return vx / len, vy / len end
+    if not ch then return fx, fy end
+    if type(ch.getForwardDirection) == "function" then
+        local okF, fv = pcall(function() return ch:getForwardDirection() end)
+        if okF and fv then
+            local vx = type(fv.getX) == "function" and tonumber(fv:getX()) or tonumber(fv.x)
+            local vy = type(fv.getY) == "function" and tonumber(fv:getY()) or tonumber(fv.y)
+            if vx and vy then
+                local len = math.sqrt(vx * vx + vy * vy)
+                if len > 0.01 then return vx / len, vy / len end
+            end
+        end
+    elseif type(ch.getForwardVector) == "function" and Vector3f and type(Vector3f.new) == "function" then
+        local okV, fv = pcall(function() return ch:getForwardVector(Vector3f.new()) end)
+        if okV and fv then
+            local vx = type(fv.x) == "function" and tonumber(fv:x()) or tonumber(fv.x)
+            local vy = type(fv.z) == "function" and tonumber(fv:z()) or tonumber(fv.z)
+            if vx and vy then
+                local len = math.sqrt(vx * vx + vy * vy)
+                if len > 0.01 then return vx / len, vy / len end
+            end
         end
     end
     if type(ch.getDir) == "function" then

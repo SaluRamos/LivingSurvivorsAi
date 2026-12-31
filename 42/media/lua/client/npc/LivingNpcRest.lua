@@ -520,69 +520,113 @@ local function getRestFacingDir(sx, sy, player, char, plan)
     return dir
 end
 
-local function findRestActionItem(char, action)
+local REST_ACTION_DEFAULT_STATIC_MODELS = {
+    smoke = "Cigarette_Lit",
+    read_book = "Book"
+}
+
+local function createTemporaryRestItem(inv, fullType)
+    if not inv or not fullType or fullType == "" then return nil end
+    local created = nil
+    pcall(function()
+        if type(instanceItem) == "function" then
+            created = instanceItem(fullType)
+        end
+    end)
+    if not created then
+        pcall(function()
+            if InventoryItemFactory and type(InventoryItemFactory.CreateItem) == "function" then
+                created = InventoryItemFactory.CreateItem(fullType)
+            end
+        end)
+    end
+    if created and type(inv.AddItem) == "function" then
+        local okAdd = pcall(function() inv:AddItem(created) end)
+        if okAdd then return created end
+    end
+    local addedByStr = nil
+    pcall(function()
+        if type(inv.AddItem) == "function" then
+            addedByStr = inv:AddItem(fullType)
+        end
+    end)
+    return addedByStr
+end
+
+local function findRestActionItem(char, action, createIfMissing)
     local inv = char and type(char.getInventory) == "function" and char:getInventory() or nil
-    if not inv then return nil, false end
-    local items = type(inv.getItems) == "function" and inv:getItems() or nil
-    if items and type(items.size) == "function" and type(items.get) == "function" then
-        for i = 0, items:size() - 1 do
-            local item = items:get(i)
-            if item then
-                local fullType = type(item.getFullType) == "function" and tostring(item:getFullType() or "") or ""
-                local matches = false
-                if action == "smoke" then
-                    pcall(function()
-                        matches = (ItemTag and ItemTag.SMOKABLE and item:hasTag(ItemTag.SMOKABLE) == true)
-                            or string.find(string.lower(fullType), "cigarette", 1, true) ~= nil
-                            or string.find(string.lower(fullType), "cigar", 1, true) ~= nil
-                    end)
-                else
-                    pcall(function()
-                        matches = string.find(string.lower(fullType), "book", 1, true) ~= nil
-                    end)
+    if inv then
+        local items = type(inv.getItems) == "function" and inv:getItems() or nil
+        if items and type(items.size) == "function" and type(items.get) == "function" then
+            for i = 0, items:size() - 1 do
+                local item = items:get(i)
+                if item then
+                    local fullType = type(item.getFullType) == "function" and tostring(item:getFullType() or "") or ""
+                    local matches = false
+                    if action == "smoke" then
+                        pcall(function()
+                            matches = (ItemTag and ItemTag.SMOKABLE and item:hasTag(ItemTag.SMOKABLE) == true)
+                                or string.find(string.lower(fullType), "cigarette", 1, true) ~= nil
+                                or string.find(string.lower(fullType), "cigar", 1, true) ~= nil
+                        end)
+                    else
+                        pcall(function()
+                            matches = string.find(string.lower(fullType), "book", 1, true) ~= nil
+                        end)
+                    end
+                    if matches then return item, false end
                 end
-                if matches then return item, false end
             end
         end
     end
 
+    if not createIfMissing or not inv then
+        return nil, false
+    end
+
     local fullType = (action == "smoke") and "Base.CigaretteSingle" or "Base.Book"
-    local ok, item = pcall(function()
-        local created = InventoryItemFactory and InventoryItemFactory.CreateItem(fullType) or nil
-        if created and type(inv.AddItem) == "function" then
-            inv:AddItem(created)
-            return created
-        end
-        return nil
-    end)
-    if ok and item then return item, true end
+    local created = createTemporaryRestItem(inv, fullType)
+    if created then return created, true end
     return nil, false
 end
 
 local function setPublicJavaField(object, fieldName, value)
     if not object or type(fieldName) ~= "string" or fieldName == "" then return false end
-    local ok = pcall(function() object[fieldName] = value end)
-    if not ok then return false end
-    local readOk, current = pcall(function() return object[fieldName] end)
-    if not readOk then return true end
-    return tostring(current or "") == tostring(value or "")
+    if type(object) == "table" then
+        local ok = pcall(function() object[fieldName] = value end)
+        if not ok then return false end
+        local readOk, current = pcall(function() return object[fieldName] end)
+        if not readOk then return true end
+        return tostring(current or "") == tostring(value or "")
+    end
+    if fieldName == "overrideSecondaryHandModel" then
+        local vp = _G and _G["LivingViewpointTopDown"] or nil
+        if vp and type(vp.setOverrideSecondaryHandModel) == "function" then
+            local ok, applied = pcall(function()
+                return vp.setOverrideSecondaryHandModel(object, value ~= nil and tostring(value) or "")
+            end)
+            return ok and applied == true
+        end
+    end
+    return false
 end
 
 local function beginRestActionItem(char, st, action)
     if not char or not st or (action ~= "smoke" and action ~= "read_book") then return end
     if st.restActionHandsCaptured then return end
-    local item, temporary = findRestActionItem(char, action)
-    if not item then
-        st.restActionItemRetryAtMs = getNowMs() + 1000
-        return
-    end
+    local item, temporary = findRestActionItem(char, action, false)
 
     local staticModel = nil
-    pcall(function()
-        if type(item.getStaticModel) == "function" then
-            staticModel = tostring(item:getStaticModel() or "")
-        end
-    end)
+    if item then
+        pcall(function()
+            if type(item.getStaticModel) == "function" then
+                staticModel = tostring(item:getStaticModel() or "")
+            end
+        end)
+    end
+    if not staticModel or staticModel == "" then
+        staticModel = REST_ACTION_DEFAULT_STATIC_MODELS[action]
+    end
     if not staticModel or staticModel == "" then
         st.restActionItemRetryAtMs = getNowMs() + 1000
         return
@@ -594,9 +638,15 @@ local function beginRestActionItem(char, st, action)
     st.restActionHideHandFlagsCaptured = true
     st.restActionOriginalHideHandL = type(char.isHideEquippedHandL) == "function" and char:isHideEquippedHandL() or false
     st.restActionOriginalHideHandR = type(char.isHideEquippedHandR) == "function" and char:isHideEquippedHandR() or false
-    local gotOriginalOverride, originalOverride = pcall(function() return char.overrideSecondaryHandModel end)
+    local gotOriginalOverride = false
+    local originalOverride = nil
+    local vp = _G and _G["LivingViewpointTopDown"] or nil
+    if vp and type(vp.getOverrideSecondaryHandModel) == "function" then
+        gotOriginalOverride, originalOverride = pcall(function() return vp.getOverrideSecondaryHandModel(char) end)
+    end
     st.restActionOriginalOverrideCaptured = gotOriginalOverride
     st.restActionOriginalOverrideSecondaryModel = gotOriginalOverride and originalOverride or nil
+    st.restActionStaticModel = staticModel
     st.restActionItem = item
     st.restActionItemTemporary = temporary
 
@@ -607,7 +657,12 @@ local function beginRestActionItem(char, st, action)
         -- IsoGameCharacter static-model override that ModelManager attaches to Prop2.
         if type(char.setSecondaryHandItem) == "function" then char:setSecondaryHandItem(nil) end
         if not setPublicJavaField(char, "overrideSecondaryHandModel", staticModel) then
-            if type(char.setSecondaryHandItem) == "function" then
+            if not item then
+                item, temporary = findRestActionItem(char, action, true)
+                st.restActionItem = item
+                st.restActionItemTemporary = temporary
+            end
+            if item and type(char.setSecondaryHandItem) == "function" then
                 char:setSecondaryHandItem(item)
             else
                 error("Could not set the NPC secondary-hand model override")
@@ -645,6 +700,7 @@ local function beginRestActionItem(char, st, action)
         st.restActionOriginalHideHandR = nil
         st.restActionOriginalOverrideCaptured = nil
         st.restActionOriginalOverrideSecondaryModel = nil
+        st.restActionStaticModel = nil
         st.restActionItem = nil
         st.restActionItemTemporary = nil
         st.restActionItemRetryAtMs = getNowMs() + 1000
@@ -747,6 +803,7 @@ local function endRestActionItem(char, st)
     st.restActionOriginalHideHandR = nil
     st.restActionOriginalOverrideCaptured = nil
     st.restActionOriginalOverrideSecondaryModel = nil
+    st.restActionStaticModel = nil
     st.restActionItem = nil
     st.restActionItemTemporary = nil
     st.restActionItemRetryAtMs = nil
@@ -872,6 +929,25 @@ function LivingWorldNPC.stepNpcManualActivity(char, survivorId, s, st)
     local nowMs = getNowMs()
     if not st.restActionHandsCaptured and nowMs >= (st.restActionItemRetryAtMs or 0) then
         beginRestActionItem(char, st, action)
+    elseif st.restActionHandsCaptured and st.restActionStaticModel then
+        local vp = _G and _G["LivingViewpointTopDown"] or nil
+        if vp and type(vp.getOverrideSecondaryHandModel) == "function" then
+            local okCur, curModel = pcall(vp.getOverrideSecondaryHandModel, char)
+            if okCur and tostring(curModel or "") ~= tostring(st.restActionStaticModel) then
+                if setPublicJavaField(char, "overrideSecondaryHandModel", st.restActionStaticModel) then
+                    pcall(function()
+                        if type(char.setHideEquippedHandL) == "function" then char:setHideEquippedHandL(false) end
+                        if type(char.setHideEquippedHandR) == "function" then char:setHideEquippedHandR(false) end
+                        if type(char.setHideWeaponModel) == "function" then char:setHideWeaponModel(false) end
+                        if type(char.resetEquippedHandsModels) == "function" then
+                            char:resetEquippedHandsModels()
+                        elseif type(char.resetModelNextFrame) == "function" then
+                            char:resetModelNextFrame()
+                        end
+                    end)
+                end
+            end
+        end
     end
     return true
 end

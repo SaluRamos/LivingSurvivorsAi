@@ -58,6 +58,7 @@ LivingWorldNPC.DEFAULT_MAP_RESOLUTION = 1024
 LivingWorldNPC.DEFAULT_MAP_RADIUS = 14
 LivingWorldNPC.LOS_GRACE_MS = 5000
 LivingWorldNPC.aiState = LivingWorldNPC.aiState or {}
+LivingWorldNPC._activeZombieAttacks = LivingWorldNPC._activeZombieAttacks or {}
 
 function LivingWorldNPC.getZombieChangeTargetChance(survivorId)
     local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
@@ -204,6 +205,8 @@ function LivingWorldNPC.resetNpcState(survivorId)
             md.livingUnauthorizedWindowMs = nil
             md.livingDoorDetour = nil
             md.livingAttackAnimUntilMs = nil
+            md.livingActivityBumpType = nil
+            md.livingActivityHideWeapon = nil
             md.livingEatAction = nil
             md.livingVehicleState = nil
             md.livingVisuallyResting = nil
@@ -1004,7 +1007,8 @@ function LivingWorldNPC.onTick()
             local restLock = LivingWorldNPC.ActorLib and LivingWorldNPC.ActorLib.getPoseLock and LivingWorldNPC.ActorLib.getPoseLock(char) or nil
             local inRestActionNow = (st.restActionName ~= nil) or (restLock and restLock.mode == "rest_action")
             local inEatRightNow = md and type(md.livingEatAction) == "table" and getNowMs() < (md.livingEatAction.finishMs or 0)
-            if (not inEatRightNow) and (not inRestActionNow) then
+            local inActivityRightNow = (st.npcActivityId ~= nil) or (md and type(md.livingActivityBumpType) == "string" and md.livingActivityBumpType ~= "")
+            if (not inEatRightNow) and (not inRestActionNow) and (not inActivityRightNow) then
                 LivingWorldNPC.equipBestWeaponFromInventory(char, npc.id, 0, false)
             end
             if type(LivingWorldNPC.updateNpcPanicState) == "function" then
@@ -1058,13 +1062,20 @@ function LivingWorldNPC.onTick()
                 st.hostileAttackCooldown = st.hostileAttackCooldown - 1
             end
 
-            -- So aplica ataque de zumbi quando houver um zumbi de pe, NAO atordoado/staggered e em alcance real de agarramento
+            -- Inicia a animacao de ataque do zumbi e aplica o dano apenas quando o golpe conectar (ALifeBiteLanded)
             if threat.nearestDist <= 1.10 and (st.attackCooldown or 0) <= 0
                 and type(LivingWorldNPC.canZombieAttackNpcNow) == "function" then
                 local canAttack, attacker, attackerCount = LivingWorldNPC.canZombieAttackNpcNow(char, npc.id, st)
                 if canAttack then
-                    st.attackCooldown = 40 -- ~2s (onTick roda a cada 3 ticks)
-                    LivingWorldNPC.simulateZombieAttackOnNpc(char, npc.id, attacker, attackerCount)
+                    local started = false
+                    if type(LivingWorldNPC.startZombieAttackOnNpc) == "function" then
+                        started = LivingWorldNPC.startZombieAttackOnNpc(char, npc.id, attacker, attackerCount) == true
+                    else
+                        started = LivingWorldNPC.simulateZombieAttackOnNpc(char, npc.id, attacker, attackerCount) ~= false
+                    end
+                    if started then
+                        st.attackCooldown = 40 -- ~2s (onTick roda a cada 3 ticks)
+                    end
                 end
             end
 
@@ -1511,6 +1522,7 @@ function LivingWorldNPC.resetSessionState()
     LivingWorldNPC.aiState = {}
     LivingWorldNPC._zombieSwitchCooldowns = {}
     LivingWorldNPC._zombieCustomTarget = {}
+    LivingWorldNPC._activeZombieAttacks = {}
     LivingWorldNPC._lastPlayerFenceClimb = nil
     LivingWorldNPC._playerClimbHistory = {}
     LivingWorldNPC._nextClimbId = 0

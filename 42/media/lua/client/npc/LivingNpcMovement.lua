@@ -612,28 +612,44 @@ function LivingWorldNPC.maintainHumanPosture(shell, isMoving, isRunning)
         safeSetVar(shell, "ALifeWalkSpeed", walkStr)
         safeSetVar(shell, "ALifeRunSpeed", runStr)
         safeSetVar(shell, "ALifeSprintSpeed", runStr)
-        if ActorLib and ActorLib.applyWeaponStance then
+        local hideActivityWeapon = (md and md.livingActivityHideWeapon == true)
+        if hideActivityWeapon then
+            safeSetVar(shell, "ALifeWeaponHeld", false)
+            safeSetVar(shell, "ALifeAimWalk", false)
+            safeCall(shell, "setHideWeaponModel", true)
+        elseif ActorLib and ActorLib.applyWeaponStance then
             ActorLib.applyWeaponStance(shell, md and md.livingWeaponStance or nil)
         end
 
         local curState = type(shell.getCurrentState) == "function" and shell:getCurrentState() or nil
         local inAttackAnim = false
         local inEatAnim = false
+        local inActivityAnim = (md and type(md.livingActivityBumpType) == "string" and md.livingActivityBumpType ~= "")
         if md and md.livingAttackAnimUntilMs and getNowMs() < md.livingAttackAnimUntilMs then
             inAttackAnim = true
         elseif md and type(md.livingEatAction) == "table" and getNowMs() < (md.livingEatAction.finishMs or 0) then
             inEatAnim = true
-        elseif BumpedState ~= nil and curState == BumpedState.instance() then
+        elseif (not inActivityAnim) and BumpedState ~= nil and curState == BumpedState.instance() then
             inAttackAnim = true
         end
-        local inActionAnim = inAttackAnim or inEatAnim
+        local inActionAnim = inAttackAnim or inEatAnim or inActivityAnim
         if md and md.livingPathBlockedUntilMs and getNowMs() < md.livingPathBlockedUntilMs then
             isMoving = false
         end
 
-        safeSetVar(shell, "bPathfind", (not inActionAnim) and (isMoving == true))
-        safeSetVar(shell, "bMoving", (not inActionAnim) and (isMoving == true))
-        if inAttackAnim and md then
+        -- Backpedaling uses the idle animation's root motion. The walking states would turn the shell.
+        local pathMoving = not inActionAnim and isMoving == true and not shell:getVariableBoolean("ALifeBackpedal")
+        safeSetVar(shell, "bPathfind", pathMoving)
+        safeSetVar(shell, "bMoving", pathMoving)
+        if inActivityAnim and md then
+            local bt = md.livingActivityBumpType
+            safeCall(shell, "setBumpFall", false)
+            safeCall(shell, "setBumpDone", false)
+            safeSetVar(shell, "BumpDone", false)
+            safeSetVar(shell, "BumpAnimFinished", false)
+            safeSetVar(shell, "BumpType", bt)
+            safeCall(shell, "setBumpType", bt)
+        elseif inAttackAnim and md then
             local bt = md.livingAttackBumpType or "ALifeAttackMelee"
             safeCall(shell, "setBumpFall", false)
             safeCall(shell, "setBumpDone", false)
@@ -943,6 +959,8 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
     local behavior = shell:getPathFindBehavior2()
     if not behavior then return false end
 
+    if shell:getVariableBoolean("ALifeBackpedal") then LivingWorldNPC.stopMove(shell) end
+
     local md = mdPre
     local cX, cY, cZ = shell:getX(), shell:getY(), shell:getZ()
     local cFloorZ = math.floor((tonumber(cZ) or 0) + 0.5)
@@ -1090,6 +1108,7 @@ end
 function LivingWorldNPC.stopMove(shell)
     if not shell or shell:isDead() then return false end
     local ok = pcall(function()
+        safeSetVar(shell, "ALifeBackpedal", false)
         local behavior = type(shell.getPathFindBehavior2) == "function" and shell:getPathFindBehavior2() or nil
         if behavior then
             pcall(function() behavior:cancel() end)
@@ -1116,12 +1135,45 @@ function LivingWorldNPC.stopMove(shell)
             local nowStop = getNowMs()
             local inActionAnim = (md and md.livingAttackAnimUntilMs and nowStop < md.livingAttackAnimUntilMs)
                 or (md and type(md.livingEatAction) == "table" and nowStop < (md.livingEatAction.finishMs or 0))
+                or (md and type(md.livingActivityBumpType) == "string" and md.livingActivityBumpType ~= "")
             if (not inActionAnim) and ZombieIdleState ~= nil then
                 safeCall(shell, "changeState", ZombieIdleState.instance())
             end
         end
     end)
     return ok
+end
+
+function LivingWorldNPC.stepBackpedal(shell, target, spacing)
+    if ActorLib.isPoseLocked(shell) or LivingWorldNPC.isTraversingFenceOrWindow(shell) then return false end
+
+    local x, y, z = shell:getX(), shell:getY(), shell:getZ()
+    local dx, dy = target:getX() - x, target:getY() - y
+    local distance = math.sqrt(dx * dx + dy * dy)
+    local backingUp = shell:getVariableBoolean("ALifeBackpedal")
+    if distance <= 0.01 or distance >= spacing - (backingUp and 0 or 0.12) then return false end
+    dx, dy = dx / distance, dy / distance
+
+    -- Keep the step on this floor and leave obstacle collision to the engine.
+    local floorZ = math.floor(z + 0.5)
+    if math.floor(target:getZ() + 0.5) ~= floorZ then return false end
+    local fromX, fromY = math.floor(x), math.floor(y)
+    local toX, toY = math.floor(x - dx * 0.45), math.floor(y - dy * 0.45)
+    if fromX ~= toX or fromY ~= toY then
+        local cell = getCell()
+        local from = cell:getGridSquare(fromX, fromY, floorZ)
+        local to = cell:getGridSquare(toX, toY, floorZ)
+        if not from or not LivingWorldNPC.isStandableSquare(to)
+            or from:testCollideAdjacent(shell, toX - fromX, toY - fromY, 0) then
+            return false
+        end
+    end
+
+    if not backingUp then LivingWorldNPC.stopMove(shell) end
+    shell:setTargetAndCurrentDirection(dx, dy)
+    safeSetVar(shell, "ALifeBackpedal", true)
+    shell:getModData().isMoving = true
+    return true
 end
 
 -- =========================================================================

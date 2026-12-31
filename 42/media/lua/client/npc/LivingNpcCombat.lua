@@ -825,25 +825,30 @@ function LivingWorldNPC.installProtectionHooks()
                 if type(LivingWorldNPC.updateIsometricVisibility) == "function" then
                     LivingWorldNPC.updateIsometricVisibility(shell)
                 end
-            elseif LivingWorldNPC._zombieCustomTarget then
-                -- Mantem zumbis que escolheram um NPC perseguindo-o persistentemente a cada update,
-                -- sem cancelar stagger/hit-reaction quando o zumbi acabou de levar um golpe.
-                local zKey = tostring(shell)
-                local forcedTarget = LivingWorldNPC._zombieCustomTarget[zKey]
-                if forcedTarget then
-                    if shell:isDead() or forcedTarget:isDead() then
-                        LivingWorldNPC._zombieCustomTarget[zKey] = nil
-                    elseif LivingWorldNPC.isLivingSurvivorShell(forcedTarget) then
-                        local stunned = (type(shell.isStaggerBack) == "function" and shell:isStaggerBack())
-                            or (type(shell.isKnockedDown) == "function" and shell:isKnockedDown())
-                            or (type(shell.isOnFloor) == "function" and shell:isOnFloor())
-                        if not stunned then
-                            local curT = nil
-                            pcall(function()
-                                if type(shell.getTarget) == "function" then curT = shell:getTarget() end
-                            end)
-                            if curT ~= forcedTarget then
-                                driveZombieTowardNpc(shell, forcedTarget)
+            elseif not LivingWorldNPC.isLivingSurvivorShell(shell) then
+                local attackingNpc = (type(LivingWorldNPC.updateZombieAttackAnim) == "function")
+                    and (LivingWorldNPC.updateZombieAttackAnim(shell) == true)
+                    or false
+                if (not attackingNpc) and LivingWorldNPC._zombieCustomTarget then
+                    -- Mantem zumbis que escolheram um NPC perseguindo-o persistentemente a cada update,
+                    -- sem cancelar stagger/hit-reaction quando o zumbi acabou de levar um golpe.
+                    local zKey = tostring(shell)
+                    local forcedTarget = LivingWorldNPC._zombieCustomTarget[zKey]
+                    if forcedTarget then
+                        if shell:isDead() or forcedTarget:isDead() then
+                            LivingWorldNPC._zombieCustomTarget[zKey] = nil
+                        elseif LivingWorldNPC.isLivingSurvivorShell(forcedTarget) then
+                            local stunned = (type(shell.isStaggerBack) == "function" and shell:isStaggerBack())
+                                or (type(shell.isKnockedDown) == "function" and shell:isKnockedDown())
+                                or (type(shell.isOnFloor) == "function" and shell:isOnFloor())
+                            if not stunned then
+                                local curT = nil
+                                pcall(function()
+                                    if type(shell.getTarget) == "function" then curT = shell:getTarget() end
+                                end)
+                                if curT ~= forcedTarget then
+                                    driveZombieTowardNpc(shell, forcedTarget)
+                                end
                             end
                         end
                     end
@@ -897,6 +902,9 @@ function LivingWorldNPC.installProtectionHooks()
                         or (type(getPlayer) == "function" and getPlayer() or nil)
                     if p and character == p then
                         LivingWorldNPC.markPlayerEnteredCombat(p, 6000)
+                    end
+                    if type(LivingWorldNPC.cancelZombieAttackAnim) == "function" then
+                        LivingWorldNPC.cancelZombieAttackAnim(zombie, false)
                     end
                 end
             end)
@@ -1589,6 +1597,7 @@ end
 
 local function triggerAttackAnim(char, bumpType, durationMs)
     if not char or char:isDead() then return end
+    if char:getVariableBoolean("ALifeBackpedal") then LivingWorldNPC.stopMove(char) end
     local now = getNowMs()
     local md = char.getModData and char:getModData() or nil
     if md then
@@ -1762,7 +1771,13 @@ local function pickFloorAttackBumpType(loadout)
     return "ALifeAttackFloor"
 end
 
+local function isZombieInActiveNpcAttack(targetZ)
+    if not targetZ or not LivingWorldNPC._activeZombieAttacks then return false end
+    return LivingWorldNPC._activeZombieAttacks[tostring(targetZ)] ~= nil
+end
+
 local function isTargetInNativeAttackState(targetZ)
+    if isZombieInActiveNpcAttack(targetZ) then return true end
     local attacking = false
     pcall(function()
         local state = type(targetZ.getCurrentState) == "function" and targetZ:getCurrentState() or nil
@@ -1898,6 +1913,9 @@ local function hitZombieWithWeapon(char, targetZ, weapon, damageScale, isFirearm
     end
 
     -- O grafo de animacao do B42 consome wasHit e bStaggerBack juntos.
+    if hitOk and type(LivingWorldNPC.cancelZombieAttackAnim) == "function" then
+        LivingWorldNPC.cancelZombieAttackAnim(targetZ, false)
+    end
     if hitOk and not groundAttack and not targetZ:isDead() and not isZombieOnGround(targetZ) then
         local ok, err = pcall(function()
             targetZ:setHitForce(isTargetInNativeAttackState(targetZ) and 0.5 or (isFirearm and 0.35 or 0.45))
@@ -1956,16 +1974,32 @@ function LivingWorldNPC.applyNpcZombieAttackReaction(char, attacker, attackKind,
     else
         if attackKind == "Mordida" and attacker and not attacker:isDead() then
             local md = char:getModData()
-            local ok, err = pcall(function()
-                if not char:canBeGrappled() or attacker:isGrappling() or attacker:isCrawler() then return end
-                LivingWorldNPC.stopMove(char)
-                char:Grappled(attacker, getBareHandsWeapon(attacker), 1.0, "")
-                if char:isBeingGrappled() then
-                    md.livingAttackAnimUntilMs = nil
-                    md.livingNpcGrappleUntilMs = getNowMs() + 1000
-                end
-            end)
-            if not ok then print("[LivingNPC] Falha no agarrão: " .. tostring(err)) end
+            -- Native grapple APIs are player-specific in some B42 builds. NPCs
+            -- here are IsoZombie shells, so only call the native sequence when
+            -- both objects expose every method it needs.
+            local attackerHasCrawlerCheck = type(attacker.isCrawling) == "function" or type(attacker.isCrawler) == "function"
+            local canUseNativeGrapple = type(char.canBeGrappled) == "function"
+                and type(char.Grappled) == "function"
+                and type(char.isBeingGrappled) == "function"
+                and type(attacker.isGrappling) == "function"
+                and attackerHasCrawlerCheck
+            if canUseNativeGrapple then
+                local ok, err = pcall(function()
+                    local attackerCrawling = (type(attacker.isCrawling) == "function" and attacker:isCrawling() == true)
+                        or (type(attacker.isCrawler) == "function" and attacker:isCrawler() == true)
+                    if not char:canBeGrappled() or attacker:isGrappling() or attackerCrawling then return end
+                    if LivingWorldNPC and type(LivingWorldNPC.stopMove) == "function" then
+                        LivingWorldNPC.stopMove(char)
+                    end
+                    local bareHands = type(getBareHandsWeapon) == "function" and getBareHandsWeapon(attacker) or nil
+                    char:Grappled(attacker, bareHands, 1.0, "")
+                    if char:isBeingGrappled() then
+                        md.livingAttackAnimUntilMs = nil
+                        md.livingNpcGrappleUntilMs = getNowMs() + 1000
+                    end
+                end)
+                if not ok then print("[LivingNPC] Falha no agarrão: " .. tostring(err)) end
+            end
             if md.livingNpcGrappleUntilMs then return true end
         end
         if attackKind then triggerAttackAnim(char, "ALifeNpcBiteReaction", 620) end
@@ -2005,6 +2039,335 @@ function LivingWorldNPC.updateNpcGrapple(char, forceRelease)
     return false
 end
 
+local function stopZombieMovementForAttack(z)
+    pcall(function()
+        local bh = type(z.getPathFindBehavior2) == "function" and z:getPathFindBehavior2() or nil
+        if bh then pcall(function() bh:cancel() end) end
+        if type(z.setMoving) == "function" then z:setMoving(false) end
+        if type(z.setRunning) == "function" then z:setRunning(false) end
+        if type(z.setVariable) == "function" then
+            z:setVariable("bMoving", false)
+            z:setVariable("bPathfind", false)
+        end
+    end)
+end
+
+local function isZombieInterruptedDuringAttack(z, atk)
+    local interrupted = false
+    pcall(function()
+        if (type(z.isStaggerBack) == "function" and z:isStaggerBack())
+            or (type(z.isKnockedDown) == "function" and z:isKnockedDown())
+            or ((not atk.isCrawler) and type(z.isOnFloor) == "function" and z:isOnFloor()) then
+            interrupted = true
+            return
+        end
+        local curState = type(z.getCurrentState) == "function" and z:getCurrentState() or nil
+        if curState then
+            if (StaggerBackState ~= nil and curState == StaggerBackState.instance())
+                or (ZombieFallDownState ~= nil and curState == ZombieFallDownState.instance())
+                or (ZombieOnGroundState ~= nil and curState == ZombieOnGroundState.instance())
+                or (ZombieGetUpState ~= nil and curState == ZombieGetUpState.instance())
+                or (ClimbOverFenceState ~= nil and curState == ClimbOverFenceState.instance())
+                or (ClimbThroughWindowState ~= nil and curState == ClimbThroughWindowState.instance()) then
+                interrupted = true
+                return
+            end
+            if atk.mode == "bumped" and ZombieHitReactionState ~= nil and curState == ZombieHitReactionState.instance() then
+                interrupted = true
+                return
+            end
+        end
+        if atk.mode == "bumped" then
+            local curBump = type(z.getBumpType) == "function" and tostring(z:getBumpType() or "") or ""
+            if curBump ~= "" and curBump ~= atk.bumpType then
+                interrupted = true
+                return
+            end
+        elseif atk.mode == "crawler_hitreact" then
+            local curHr = type(z.getHitReaction) == "function" and tostring(z:getHitReaction() or "") or ""
+            if curHr ~= "" and curHr ~= atk.hitReaction then
+                interrupted = true
+                return
+            end
+        end
+    end)
+    return interrupted
+end
+
+local function isZombieInAttackReachAndUnblocked(z, npcChar, isCrawler)
+    if not z or not npcChar or z:isDead() or npcChar:isDead() then return false end
+    local inVehicle = (type(npcChar.getVehicle) == "function") and (npcChar:getVehicle() ~= nil)
+    if inVehicle then return false end
+    local cX, cY, cZ = tonumber(npcChar:getX()) or 0, tonumber(npcChar:getY()) or 0, tonumber(npcChar:getZ()) or 0
+    local zX, zY, zZ = tonumber(z:getX()) or 0, tonumber(z:getY()) or 0, tonumber(z:getZ()) or 0
+    if math.abs(zZ - cZ) >= 0.7 then return false end
+    local dx, dy = cX - zX, cY - zY
+    local maxReach = isCrawler and 1.15 or 1.35
+    if (dx * dx + dy * dy) > (maxReach * maxReach) then return false end
+
+    local cell = type(getCell) == "function" and getCell() or nil
+    if cell and type(cell.getGridSquare) == "function" then
+        local mySq = cell:getGridSquare(math.floor(cX), math.floor(cY), math.floor(cZ + 0.5))
+        local zSq = cell:getGridSquare(math.floor(zX), math.floor(zY), math.floor(zZ + 0.5))
+        if mySq and zSq and mySq ~= zSq and type(mySq.isBlockedTo) == "function" and mySq:isBlockedTo(zSq) then
+            return false
+        end
+    end
+    return true
+end
+
+function LivingWorldNPC.cancelZombieAttackAnim(z, clearState)
+    if not z then return end
+    local attacks = LivingWorldNPC._activeZombieAttacks
+    local zKey = tostring(z)
+    local atk = attacks and attacks[zKey] or nil
+    if attacks then
+        attacks[zKey] = nil
+    end
+    pcall(function()
+        if type(z.clearVariable) == "function" then
+            z:clearVariable("ALifeBiteLanded")
+            z:clearVariable("ALifeBiteDone")
+        end
+        if type(z.setVariable) == "function" then
+            z:setVariable("ALifeBiteLanded", false)
+            z:setVariable("ALifeBiteDone", false)
+        end
+        if clearState then
+            if (not atk) or atk.mode == "bumped" then
+                if type(z.clearVariable) == "function" then z:clearVariable("BumpType") end
+                if type(z.setBumpType) == "function" then z:setBumpType("") end
+                if type(z.setBumpDone) == "function" then z:setBumpDone(true) end
+                if type(z.setVariable) == "function" then
+                    z:setVariable("BumpDone", true)
+                    z:setVariable("BumpAnimFinished", true)
+                end
+                if BumpedState ~= nil and ZombieIdleState ~= nil and type(z.getCurrentState) == "function"
+                    and z:getCurrentState() == BumpedState.instance() and type(z.changeState) == "function" then
+                    z:changeState(ZombieIdleState.instance())
+                end
+            elseif atk.mode == "crawler_hitreact" then
+                if type(z.setHitReaction) == "function" then z:setHitReaction("") end
+                if ZombieHitReactionState ~= nil and ZombieIdleState ~= nil and type(z.getCurrentState) == "function"
+                    and z:getCurrentState() == ZombieHitReactionState.instance() and type(z.changeState) == "function" then
+                    z:changeState(ZombieIdleState.instance())
+                end
+            end
+        end
+    end)
+end
+
+function LivingWorldNPC.startZombieAttackOnNpc(char, survivorId, attacker, attackerCount)
+    if not char or char:isDead() or not attacker or attacker:isDead() then return false end
+    if LivingWorldNPC.isLivingSurvivorShell(attacker) then return false end
+    if (type(char.getVehicle) == "function") and (char:getVehicle() ~= nil) then return false end
+
+    LivingWorldNPC._activeZombieAttacks = LivingWorldNPC._activeZombieAttacks or {}
+    local zKey = tostring(attacker)
+    if LivingWorldNPC._activeZombieAttacks[zKey] then return false end
+
+    local isCrawler = (type(attacker.isCrawling) == "function" and attacker:isCrawling() == true)
+        or (type(attacker.isCrawler) == "function" and attacker:isCrawler() == true)
+
+    local now = getNowMs()
+    stopZombieMovementForAttack(attacker)
+    pcall(function()
+        if type(attacker.faceThisObject) == "function" then
+            attacker:faceThisObject(char)
+        end
+        if type(attacker.clearVariable) == "function" then
+            attacker:clearVariable("ALifeBiteLanded")
+            attacker:clearVariable("ALifeBiteDone")
+        end
+        if type(attacker.setVariable) == "function" then
+            attacker:setVariable("ALifeBiteLanded", false)
+            attacker:setVariable("ALifeBiteDone", false)
+        end
+    end)
+
+    if isCrawler then
+        local hitReaction = "ALifeCrawlerBite"
+        local applied = false
+        pcall(function()
+            if type(attacker.setStaggerBack) == "function" then attacker:setStaggerBack(false) end
+            if type(attacker.setKnockedDown) == "function" then attacker:setKnockedDown(false) end
+            if type(attacker.setHitReaction) == "function" then attacker:setHitReaction(hitReaction) end
+            if ZombieHitReactionState ~= nil and type(attacker.changeState) == "function" then
+                attacker:changeState(ZombieHitReactionState.instance())
+                applied = true
+            end
+        end)
+        if not applied then return false end
+        LivingWorldNPC._activeZombieAttacks[zKey] = {
+            zombie = attacker,
+            targetChar = char,
+            targetNpcId = survivorId,
+            attackerCount = attackerCount or 1,
+            mode = "crawler_hitreact",
+            hitReaction = hitReaction,
+            isCrawler = true,
+            startedMs = now,
+            landFallbackMs = now + 480,
+            untilMs = now + 1200,
+            hitApplied = false,
+            missed = false
+        }
+        return true
+    end
+
+    local npcOnGround = false
+    pcall(function()
+        npcOnGround = (type(char.isOnFloor) == "function" and char:isOnFloor())
+            or (type(char.isSitOnGround) == "function" and char:isSitOnGround())
+    end)
+    local bumpType = "ALifeGnawUpright"
+    if npcOnGround then
+        bumpType = "ALifeGnawDowned"
+    else
+        local roll = (type(ZombRand) == "function" and ZombRand(100)) or math.random(0, 99)
+        if roll < 30 then
+            bumpType = "ALifeClawUpright"
+        end
+    end
+
+    local applied = false
+    pcall(function()
+        -- BumpedState.enter() faz cast de IsoPlayer quando BumpFall == true
+        if type(attacker.setBumpFall) == "function" then attacker:setBumpFall(false) end
+        if type(attacker.setBumpDone) == "function" then attacker:setBumpDone(false) end
+        if type(attacker.setVariable) == "function" then
+            attacker:setVariable("BumpFall", false)
+            attacker:setVariable("BumpDone", false)
+            attacker:setVariable("BumpAnimFinished", false)
+            attacker:setVariable("BumpType", bumpType)
+        end
+        if type(attacker.setBumpType) == "function" then attacker:setBumpType(bumpType) end
+        if BumpedState ~= nil and type(attacker.changeState) == "function" then
+            attacker:changeState(BumpedState.instance())
+            applied = true
+        end
+    end)
+    if not applied then return false end
+
+    LivingWorldNPC._activeZombieAttacks[zKey] = {
+        zombie = attacker,
+        targetChar = char,
+        targetNpcId = survivorId,
+        attackerCount = attackerCount or 1,
+        mode = "bumped",
+        bumpType = bumpType,
+        isCrawler = false,
+        startedMs = now,
+        landFallbackMs = now + 450,
+        untilMs = now + 1250,
+        hitApplied = false,
+        missed = false
+    }
+    return true
+end
+
+function LivingWorldNPC.updateZombieAttackAnim(z)
+    if not z or not LivingWorldNPC._activeZombieAttacks then return false end
+    local zKey = tostring(z)
+    local atk = LivingWorldNPC._activeZombieAttacks[zKey]
+    if not atk then return false end
+
+    if z:isDead() or not atk.targetChar or atk.targetChar:isDead() then
+        LivingWorldNPC.cancelZombieAttackAnim(z, not z:isDead())
+        return false
+    end
+
+    if isZombieInterruptedDuringAttack(z, atk) then
+        LivingWorldNPC.cancelZombieAttackAnim(z, false)
+        return false
+    end
+
+    local now = getNowMs()
+    local curState = type(z.getCurrentState) == "function" and z:getCurrentState() or nil
+    local inExpectedState = false
+    if atk.mode == "bumped" then
+        inExpectedState = (BumpedState ~= nil and curState == BumpedState.instance())
+    elseif atk.mode == "crawler_hitreact" then
+        inExpectedState = (ZombieHitReactionState ~= nil and curState == ZombieHitReactionState.instance())
+    end
+
+    if (not atk.hitApplied) and (not atk.missed) then
+        local landed = false
+        pcall(function()
+            if type(z.getVariableBoolean) == "function" then
+                landed = (z:getVariableBoolean("ALifeBiteLanded") == true)
+            end
+        end)
+        if (not landed) and inExpectedState and now >= (atk.landFallbackMs or 0) then
+            landed = true
+        end
+        if landed then
+            if isZombieInAttackReachAndUnblocked(z, atk.targetChar, atk.isCrawler) then
+                atk.hitApplied = true
+                LivingWorldNPC.simulateZombieAttackOnNpc(atk.targetChar, atk.targetNpcId, z, atk.attackerCount)
+            else
+                atk.missed = true
+            end
+        end
+    end
+
+    local done = now >= (atk.untilMs or 0)
+    if not done then
+        pcall(function()
+            if type(z.getVariableBoolean) == "function" then
+                if z:getVariableBoolean("ALifeBiteDone") == true then
+                    done = true
+                elseif atk.mode == "bumped" and (now - (atk.startedMs or now)) >= 180
+                    and z:getVariableBoolean("BumpAnimFinished") == true then
+                    done = true
+                end
+            end
+        end)
+    end
+    if (not done) and atk.mode == "crawler_hitreact" and (now - (atk.startedMs or now)) >= 250 and not inExpectedState then
+        done = true
+    end
+
+    if done then
+        LivingWorldNPC.cancelZombieAttackAnim(z, true)
+        return false
+    end
+
+    stopZombieMovementForAttack(z)
+    if not atk.hitApplied then
+        pcall(function()
+            if type(z.faceThisObject) == "function" then z:faceThisObject(atk.targetChar) end
+        end)
+    end
+    if atk.mode == "bumped" then
+        pcall(function()
+            if type(z.setBumpFall) == "function" then z:setBumpFall(false) end
+            if type(z.setBumpDone) == "function" then z:setBumpDone(false) end
+            if type(z.setVariable) == "function" then
+                z:setVariable("BumpFall", false)
+                z:setVariable("BumpDone", false)
+                z:setVariable("BumpAnimFinished", false)
+                z:setVariable("BumpType", atk.bumpType)
+            end
+            if type(z.setBumpType) == "function" then z:setBumpType(atk.bumpType) end
+            if BumpedState ~= nil and curState ~= BumpedState.instance() and type(z.changeState) == "function" then
+                z:changeState(BumpedState.instance())
+            end
+        end)
+    elseif atk.mode == "crawler_hitreact" then
+        pcall(function()
+            if type(z.setStaggerBack) == "function" then z:setStaggerBack(false) end
+            if type(z.setKnockedDown) == "function" then z:setKnockedDown(false) end
+            if type(z.setHitReaction) == "function" then z:setHitReaction(atk.hitReaction) end
+            if ZombieHitReactionState ~= nil and curState ~= ZombieHitReactionState.instance()
+                and (now - (atk.startedMs or now)) < 150 and type(z.changeState) == "function" then
+                z:changeState(ZombieHitReactionState.instance())
+            end
+        end)
+    end
+    return true
+end
+
 function LivingWorldNPC.canZombieAttackNpcNow(char, survivorId, st)
     if not char or char:isDead() then return false end
     local cell = type(getCell) == "function" and getCell() or nil
@@ -2030,27 +2393,40 @@ function LivingWorldNPC.canZombieAttackNpcNow(char, survivorId, st)
                 local dx, dy = cX - zX, cY - zY
                 local dSq = dx * dx + dy * dy
                 if dSq <= (1.60 * 1.60) then
-                    local stunned = false
-                    pcall(function()
-                        if (type(z.isStaggerBack) == "function" and z:isStaggerBack())
-                            or (type(z.isKnockedDown) == "function" and z:isKnockedDown())
-                            or (type(z.isOnFloor) == "function" and z:isOnFloor())
-                            or (type(z.isProne) == "function" and z:isProne()) then
-                            stunned = true
-                            return
-                        end
-                        local zSt = type(z.getCurrentState) == "function" and z:getCurrentState() or nil
-                        if zSt then
-                            if (BumpedState ~= nil and zSt == BumpedState.instance())
-                                or (ClimbOverFenceState ~= nil and zSt == ClimbOverFenceState.instance())
-                                or (ClimbThroughWindowState ~= nil and zSt == ClimbThroughWindowState.instance())
-                                or (ZombieGetUpState ~= nil and zSt == ZombieGetUpState.instance())
-                                or (ZombieOnGroundState ~= nil and zSt == ZombieOnGroundState.instance()) then
+                    local isCrawlingZombie = (type(z.isCrawling) == "function" and z:isCrawling() == true)
+                        or (type(z.isCrawler) == "function" and z:isCrawler() == true)
+                    local stunned = isZombieInActiveNpcAttack(z)
+                    if not stunned then
+                        pcall(function()
+                            if (type(z.isStaggerBack) == "function" and z:isStaggerBack())
+                                or (type(z.isKnockedDown) == "function" and z:isKnockedDown())
+                                or ((not isCrawlingZombie) and type(z.isOnFloor) == "function" and z:isOnFloor())
+                                or ((not isCrawlingZombie) and type(z.isProne) == "function" and z:isProne()) then
                                 stunned = true
                                 return
                             end
-                        end
-                    end)
+                            local zSt = type(z.getCurrentState) == "function" and z:getCurrentState() or nil
+                            if zSt then
+                                if (BumpedState ~= nil and zSt == BumpedState.instance())
+                                    or (AttackState ~= nil and zSt == AttackState.instance())
+                                    or (AttackVehicleState ~= nil and zSt == AttackVehicleState.instance())
+                                    or (FakeDeadZombieState ~= nil and zSt == FakeDeadZombieState.instance())
+                                    or (FakeDeadAttackState ~= nil and zSt == FakeDeadAttackState.instance())
+                                    or (ZombieEatBodyState ~= nil and zSt == ZombieEatBodyState.instance())
+                                    or (ZombieReanimateState ~= nil and zSt == ZombieReanimateState.instance())
+                                    or (ZombieHitReactionState ~= nil and zSt == ZombieHitReactionState.instance())
+                                    or (StaggerBackState ~= nil and zSt == StaggerBackState.instance())
+                                    or (ZombieFallDownState ~= nil and zSt == ZombieFallDownState.instance())
+                                    or (ClimbOverFenceState ~= nil and zSt == ClimbOverFenceState.instance())
+                                    or (ClimbThroughWindowState ~= nil and zSt == ClimbThroughWindowState.instance())
+                                    or (ZombieGetUpState ~= nil and zSt == ZombieGetUpState.instance())
+                                    or (ZombieOnGroundState ~= nil and zSt == ZombieOnGroundState.instance()) then
+                                    stunned = true
+                                    return
+                                end
+                            end
+                        end)
+                    end
 
                     if not stunned then
                         local blocked = false
@@ -2063,7 +2439,7 @@ function LivingWorldNPC.canZombieAttackNpcNow(char, survivorId, st)
                         if not blocked then
                             activeThreatNearby = activeThreatNearby + 1
                             local dist = math.sqrt(dSq)
-                            local maxReach = (type(z.isCrawler) == "function" and z:isCrawler()) and 0.85 or 1.02
+                            local maxReach = isCrawlingZombie and 0.85 or 1.02
                             if dist <= maxReach then
                                 local facingOk = true
                                 if dist > 0.25 then
@@ -2189,14 +2565,12 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
 
     if isFirearm and loadout.weapon then
         local weapon = loadout.weapon
+        local clearLos = LivingWorldNPC.hasLineOfSight(char, targetZ)
         if not isFirearmLoaded(weapon) then
             if now >= (st.nextCombatSwingMs or 0) then
                 reloadFirearmFromInventory(char, weapon, st)
             end
-            -- Enquanto recarrega com zumbi muito perto, afasta um pouco
-            if targetDist <= 3.0 and (threat.repulseX or 0) ~= 0 then
-                LivingWorldNPC.issueMove(char, cX + threat.repulseX * 5.0, cY + threat.repulseY * 5.0, cZ, false)
-            else
+            if not (clearLos and not isZombieOnGround(targetZ) and LivingWorldNPC.stepBackpedal(char, targetZ, 3.0)) then
                 LivingWorldNPC.stopMove(char)
                 if type(char.faceThisObject) == "function" then pcall(char.faceThisObject, char, targetZ) end
             end
@@ -2204,7 +2578,6 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
         end
 
         local fireRange = tonumber(loadout.maxRange) or 10.0
-        local clearLos = LivingWorldNPC.hasLineOfSight(char, targetZ)
 
         if targetDist > fireRange or not clearLos then
             LivingWorldNPC.tryOpenDoorAhead(char, tX, tY, true)
@@ -2218,9 +2591,8 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
             return true
         end
 
-        -- Kiting leve se zumbi colar demais (< 2.0m) durante combate com arma de fogo
-        if targetDist < 1.85 and (threat.repulseX or 0) ~= 0 and now < (st.nextCombatSwingMs or 0) then
-            LivingWorldNPC.issueMove(char, cX + threat.repulseX * 4.0, cY + threat.repulseY * 4.0, cZ, false)
+        if now < (st.nextCombatSwingMs or 0) and not isZombieOnGround(targetZ)
+            and LivingWorldNPC.stepBackpedal(char, targetZ, 2.1) then
             return true
         end
 
@@ -2296,6 +2668,16 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
     end
     local preferred = reach * (0.93 + 0.005 * skill)
     local clear = LivingWorldNPC.hasLineOfSight(char, targetZ) and hasClearZombieApproach(char, targetZ)
+    -- Durante a espera entre golpes, abre espaco alem do alcance de ataque do zumbi.
+    local spacing = math.max(1.35, preferred)
+    if clear and not targetOnGround and now < (st.nextCombatSwingMs or 0) and targetDist <= spacing + 0.15 then
+        if not LivingWorldNPC.stepBackpedal(char, targetZ, spacing) then
+            LivingWorldNPC.stopMove(char)
+            if char.faceThisObject then char:faceThisObject(targetZ) end
+        end
+        return true
+    end
+
     -- Se o alvo ja vem em nossa direcao, espere na borda em vez de somar as duas velocidades.
     if clear and not targetOnGround and targetDist > reach and targetDist <= reach + 0.35
         and targetZ.getTarget and targetZ:getTarget() == char and targetZ.isMoving and targetZ:isMoving() then
@@ -2312,18 +2694,6 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
         return true
     end
 
-    -- Recupera espaco entre golpes sem atrasar um ataque ja disponivel.
-    if not targetOnGround and now < (st.nextCombatSwingMs or 0)
-        and targetDist > 0.01 and targetDist < preferred - 0.12 then
-        local x, y = tX + dx * preferred, tY + dy * preferred
-        local sq = getCell():getGridSquare(math.floor(x), math.floor(y), math.floor(cZ))
-        local here = char:getSquare()
-        if sq and here and (sq == here or (sq:isFree(true) and not here:isBlockedTo(sq)))
-            and LivingWorldNPC.issueMove(char, x, y, cZ, false) then
-            if char.faceThisObject then char:faceThisObject(targetZ) end
-            return true
-        end
-    end
     LivingWorldNPC.stopMove(char)
     if type(char.faceThisObject) == "function" then pcall(char.faceThisObject, char, targetZ) end
 

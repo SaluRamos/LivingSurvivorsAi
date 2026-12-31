@@ -1100,6 +1100,40 @@ function LivingWorldNPC.setNpcAggressiveToZombies(survivorId, enabled)
     return s.aggressiveZombies
 end
 
+function LivingWorldNPC.isNpcFearZombies(survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    if not s then return true end
+    return s.fearZombies ~= false
+end
+
+function LivingWorldNPC.setNpcFearZombies(survivorId, enabled)
+    if not survivorId then return true end
+    local flag = (enabled == true)
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if s then
+        s.fearZombies = flag
+        LivingSurvivorData.syncToSave(s)
+    end
+    local st = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
+    if (not flag) and st then
+        if st.mode == "fleeing" then
+            st.mode = "normal"
+        end
+        st.fleeTargetX = nil
+        st.fleeTargetY = nil
+        st.fleeTargetZ = nil
+        st.fleeRepathCooldown = 0
+    end
+    if not flag then
+        local ch = LivingWorldNPC.findExistingCompanion(survivorId)
+        if ch and not ch:isDead() and type(ch.getVariableBoolean) == "function" and ch:getVariableBoolean("ALifeBackpedal") then
+            LivingWorldNPC.stopMove(ch)
+        end
+    end
+    LivingWorldNPC.sayNpcOverhead(survivorId, flag and "Medo de zumbis: ATIVADO" or "Medo de zumbis: DESATIVADO")
+    return flag
+end
+
 function LivingWorldNPC.setNpcCombatEnabled(survivorId, enabled)
     if not survivorId then return true end
     local flag = (enabled == true)
@@ -1121,7 +1155,11 @@ function LivingWorldNPC.setNpcCombatEnabled(survivorId, enabled)
     if (not flag) and st and st.mode == "combat" then
         st.mode = "normal"
     end
-    LivingWorldNPC.sayNpcOverhead(survivorId, flag and "Combate: ATIVADO" or "Combate: DESATIVADO (apenas foge)")
+    local fearZombies = LivingWorldNPC.isNpcFearZombies(survivorId)
+    LivingWorldNPC.sayNpcOverhead(
+        survivorId,
+        flag and "Combate: ATIVADO" or (fearZombies and "Combate: DESATIVADO (apenas foge)" or "Combate: DESATIVADO")
+    )
     return flag
 end
 
@@ -2511,6 +2549,8 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
 
     local aggressiveZombies = (type(LivingWorldNPC.isNpcAggressiveToZombies) == "function")
         and LivingWorldNPC.isNpcAggressiveToZombies(survivorId) or false
+    local fearZombies = (type(LivingWorldNPC.isNpcFearZombies) ~= "function")
+        or LivingWorldNPC.isNpcFearZombies(survivorId)
     -- Termina o combate quando nao houver alvo vivo dentro do raio seguro.
     local scanRange = tonumber(threat.safeRadius) or LivingWorldNPC.DEFAULT_IDLE_SAFE_RADIUS or 8
     local targetZ, targetDist = findBestZombieTarget(char, player, scanRange, aggressiveZombies)
@@ -2570,7 +2610,7 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
             if now >= (st.nextCombatSwingMs or 0) then
                 reloadFirearmFromInventory(char, weapon, st)
             end
-            if not (clearLos and not isZombieOnGround(targetZ) and LivingWorldNPC.stepBackpedal(char, targetZ, 3.0)) then
+            if not (fearZombies and clearLos and not isZombieOnGround(targetZ) and LivingWorldNPC.stepBackpedal(char, targetZ, 3.0)) then
                 LivingWorldNPC.stopMove(char)
                 if type(char.faceThisObject) == "function" then pcall(char.faceThisObject, char, targetZ) end
             end
@@ -2591,7 +2631,7 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
             return true
         end
 
-        if now < (st.nextCombatSwingMs or 0) and not isZombieOnGround(targetZ)
+        if fearZombies and now < (st.nextCombatSwingMs or 0) and not isZombieOnGround(targetZ)
             and LivingWorldNPC.stepBackpedal(char, targetZ, 2.1) then
             return true
         end
@@ -2670,7 +2710,7 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
     local clear = LivingWorldNPC.hasLineOfSight(char, targetZ) and hasClearZombieApproach(char, targetZ)
     -- Durante a espera entre golpes, abre espaco alem do alcance de ataque do zumbi.
     local spacing = math.max(1.35, preferred)
-    if clear and not targetOnGround and now < (st.nextCombatSwingMs or 0) and targetDist <= spacing + 0.15 then
+    if fearZombies and clear and not targetOnGround and now < (st.nextCombatSwingMs or 0) and targetDist <= spacing + 0.15 then
         if not LivingWorldNPC.stepBackpedal(char, targetZ, spacing) then
             LivingWorldNPC.stopMove(char)
             if char.faceThisObject then char:faceThisObject(targetZ) end

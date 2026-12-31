@@ -135,6 +135,23 @@ local function findObject(char, radius, predicate)
     return best
 end
 
+local function isItemBroken(item)
+    if not item then return true end
+    local broken = false
+    pcall(function()
+        if type(item.isBroken) == "function" and item:isBroken() == true then
+            broken = true
+        elseif type(item.getCondition) == "function" and type(item.getConditionMax) == "function" then
+            local cMax = tonumber(item:getConditionMax()) or 0
+            local c = tonumber(item:getCondition()) or 0
+            if cMax > 0 and c <= 0 then
+                broken = true
+            end
+        end
+    end)
+    return broken
+end
+
 local function hasItem(char, predicate)
     local inventory = nil
     pcall(function() inventory = char:getInventory() end)
@@ -144,10 +161,33 @@ local function hasItem(char, predicate)
     if not items then return nil end
     local ok, count = pcall(function() return items:size() end)
     if not ok then return nil end
+    local containers = {}
     for index = 0, count - 1 do
         local item = nil
         pcall(function() item = items:get(index) end)
-        if item and predicate(item) then return item end
+        if item then
+            if predicate(item) then return item end
+            pcall(function()
+                if type(item.IsInventoryContainer) == "function" and item:IsInventoryContainer() == true then
+                    local sub = type(item.getItemContainer) == "function" and item:getItemContainer() or nil
+                    if sub then table.insert(containers, sub) end
+                end
+            end)
+        end
+    end
+    for _, subInv in ipairs(containers) do
+        local subItems = nil
+        pcall(function() subItems = subInv:getItems() end)
+        if subItems then
+            local okSub, subCount = pcall(function() return subItems:size() end)
+            if okSub then
+                for si = 0, subCount - 1 do
+                    local sItem = nil
+                    pcall(function() sItem = subItems:get(si) end)
+                    if sItem and predicate(sItem) then return sItem end
+                end
+            end
+        end
     end
     return nil
 end
@@ -161,12 +201,14 @@ local function hasTag(item, tagName)
 end
 
 local function isAxe(item)
+    if not item or isItemBroken(item) then return false end
     if hasTag(item, "CHOP_TREE") then return true end
     local ok, damage = pcall(function() return item and item.getTreeDamage and item:getTreeDamage() end)
     return ok and (tonumber(damage) or 0) > 0
 end
 
 local function isFishingRod(item)
+    if not item or isItemBroken(item) then return false end
     if hasTag(item, "FISHING_ROD") then return true end
     local text = ""
     pcall(function()
@@ -198,23 +240,49 @@ local function isWaterSquare(square)
     return ok and water == true
 end
 
+local function hasAdjacentStandableShore(square)
+    if not square then return false end
+    local sx, sy, sz = square:getX(), square:getY(), square:getZ()
+    local standFn = LivingWorldNPC and LivingWorldNPC.isStandableSquare
+    for ox = -1, 1 do
+        for oy = -1, 1 do
+            if ox ~= 0 or oy ~= 0 then
+                local adj = getSquare(sx + ox, sy + oy, sz)
+                if adj and not isWaterSquare(adj) then
+                    if not standFn or standFn(adj) then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
 local function findWaterSquare(char, radius)
     local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
     local tileRadius = math.max(1, math.ceil(tonumber(radius) or 1))
-    local best, bestDistance = nil, math.huge
+    local bestShore, bestShoreDist = nil, math.huge
+    local bestAny, bestAnyDist = nil, math.huge
     for x = math.floor(cx) - tileRadius, math.floor(cx) + tileRadius do
         for y = math.floor(cy) - tileRadius, math.floor(cy) + tileRadius do
             local square = getSquare(x, y, cz)
             if square and isWaterSquare(square) then
                 local dx, dy = (x + 0.5) - cx, (y + 0.5) - cy
                 local distance = math.sqrt(dx * dx + dy * dy)
-                if distance <= radius and distance < bestDistance then
-                    best, bestDistance = square, distance
+                if distance <= radius then
+                    if hasAdjacentStandableShore(square) then
+                        if distance < bestShoreDist then
+                            bestShore, bestShoreDist = square, distance
+                        end
+                    elseif distance < bestAnyDist then
+                        bestAny, bestAnyDist = square, distance
+                    end
                 end
             end
         end
     end
-    return best
+    return bestShore or bestAny
 end
 
 local function findVehicle(char, radius)
@@ -376,7 +444,7 @@ local definitions = {
     {
         id = "fishing", label = "Pescar", bumpType = "ALifeFishingIdle", targetKind = "water",
         conditionText = "Vara de pesca equipada ou no inventário e água no raio.",
-        defaultParams = { durationSec = 20, searchRadius = 6 }
+        defaultParams = { durationSec = 20, searchRadius = 8 }
     },
     {
         id = "exercise", label = "Exercitar-se", targetKind = "none",
@@ -401,7 +469,7 @@ local definitions = {
     {
         id = "chop_tree", label = "Cortar árvore", bumpType = "ALifeChopTree", targetKind = "tree",
         conditionText = "Machado disponível e árvore dentro do raio.",
-        defaultParams = { durationSec = 16, searchRadius = 4 }
+        defaultParams = { durationSec = 20, searchRadius = 10 }
     },
     {
         id = "watch_tv", label = "Assistir TV", targetKind = "television_seat", requiresSeat = true,
@@ -435,16 +503,206 @@ local definitions = {
     }
 }
 
+local function stopActivitySound(char, soundRef)
+    if not char or soundRef == nil then return end
+    pcall(function()
+        if type(char.stopOrTriggerSound) == "function" then
+            char:stopOrTriggerSound(soundRef)
+        elseif type(char.getEmitter) == "function" then
+            local em = char:getEmitter()
+            if em and type(em.stopSound) == "function" then
+                em:stopSound(soundRef)
+            end
+        end
+    end)
+end
+
+local function playActivitySound(char, soundName)
+    if not char or type(soundName) ~= "string" or soundName == "" then return nil end
+    local ref = nil
+    pcall(function()
+        if type(char.playSound) == "function" then
+            ref = char:playSound(soundName)
+        elseif type(char.getEmitter) == "function" then
+            local em = char:getEmitter()
+            if em and type(em.playSound) == "function" then
+                ref = em:playSound(soundName)
+            end
+        end
+    end)
+    return ref
+end
+
+local function createCaughtFishForNpc(char, survivorId, waterSquare)
+    local fishItem = nil
+    local skills = (survivorId and type(LivingWorldNPC.getNpcSkills) == "function") and LivingWorldNPC.getNpcSkills(survivorId) or {}
+    local fishLvl = math.max(0, math.min(10, math.floor(tonumber(skills and skills["Pesca"]) or 0)))
+
+    pcall(function()
+        if type(Fishing) == "table" and type(Fishing.fishes) == "table" and #Fishing.fishes > 0 then
+            local wx = (waterSquare and waterSquare.getX and waterSquare:getX()) or math.floor(char:getX())
+            local wy = (waterSquare and waterSquare.getY and waterSquare:getY()) or math.floor(char:getY())
+            local isRiver = (type(Fishing.isRiver) == "function") and Fishing.isRiver(wx, wy) or true
+            local sizeLimit = (type(Fishing.Utils) == "table" and type(Fishing.Utils.skillSizeLimit) == "table")
+                and (tonumber(Fishing.Utils.skillSizeLimit[fishLvl]) or 1.9) or 1.9
+            local candidates = {}
+            for _, cfg in ipairs(Fishing.fishes) do
+                local okLoc = (isRiver and cfg.isRiver) or ((not isRiver) and cfg.isLake) or true
+                if okLoc and (tonumber(cfg.maxWeight) or 99) <= math.max(1.5, sizeLimit) then
+                    table.insert(candidates, cfg)
+                end
+            end
+            if #candidates == 0 then candidates = Fishing.fishes end
+            local pickIdx = (ZombRand and ZombRand(#candidates) + 1) or math.random(1, #candidates)
+            local chosen = candidates[pickIdx]
+            if chosen and type(Fishing.Fish) == "table" and type(Fishing.Fish.new) == "function"
+                and type(Fishing.Fish.createFish) == "function" then
+                local fishObj = Fishing.Fish:new(char, nil, false, wx, wy)
+                fishObj.fishingLvl = fishLvl
+                fishItem = fishObj:createFish(chosen)
+            elseif chosen and chosen.itemType and type(instanceItem) == "function" then
+                fishItem = instanceItem(chosen.itemType)
+            end
+        end
+    end)
+
+    if not fishItem and type(instanceItem) == "function" then
+        local fallbacks = { "Base.Bluegill", "Base.YellowPerch", "Base.WhiteCrappie", "Base.SmallmouthBass", "Base.LargemouthBass" }
+        local pickIdx = (ZombRand and ZombRand(#fallbacks) + 1) or math.random(1, #fallbacks)
+        pcall(function() fishItem = instanceItem(fallbacks[pickIdx]) end)
+    end
+    return fishItem
+end
+
+local function startFishingCycle(char, state, params, now)
+    local remainingMs = math.max(4000, (tonumber(state.npcActivityEndsAtMs) or (now + 20000)) - now)
+    local cycleMs = math.min(remainingMs, math.max(5500, math.min(12000, (tonumber(params and params.durationSec) or 20) * 1000)))
+    local castMs = math.min(1400, math.floor(cycleMs * 0.20))
+    local pullMs = math.min(2200, math.floor(cycleMs * 0.30))
+    local idleMs = math.max(1200, cycleMs - castMs - pullMs)
+    state.fishingData = {
+        stage = "cast",
+        splashDone = false,
+        splashAtMs = now + math.floor(castMs * 0.72),
+        idleAtMs = now + castMs,
+        pullAtMs = now + castMs + idleMs,
+        catchAtMs = now + castMs + idleMs + pullMs,
+        soundRef = playActivitySound(char, "CastFishingLine")
+    }
+    state.npcActivityBumpType = "ALifeFishingCast"
+end
+
+local function isStandingTree(object)
+    if not object then return false end
+    local okTree = false
+    pcall(function()
+        local isTree = (type(instanceof) == "function" and instanceof(object, "IsoTree") == true)
+        if not isTree then return end
+        local idxOk = (type(object.getObjectIndex) ~= "function") or (object:getObjectIndex() >= 0)
+        local hpOk = (type(object.getHealth) ~= "function") or (object:getHealth() > 0)
+        okTree = idxOk and hpOk
+    end)
+    return okTree
+end
+
 local activityBehaviors = {
     fishing = {
         condition = function(char, _, params)
-            if not hasItem(char, isFishingRod) then return nil, "requer vara de pesca na mochila" end
+            if not hasItem(char, isFishingRod) then return nil, "requer vara de pesca no inventário" end
             local water = findWaterSquare(char, params.searchRadius)
             if not water then return nil, "requer água dentro do raio" end
             return water
         end,
-        onStart = function(char, state)
+        onStart = function(char, state, params)
             equipActivityItem(char, state, hasItem(char, isFishingRod))
+            startFishingCycle(char, state, params, nowMs())
+        end,
+        onUpdate = function(char, state, params, target)
+            local rod = hasItem(char, isFishingRod)
+            if not rod then
+                local md = char.getModData and char:getModData() or nil
+                local sid = md and md.livingSurvivorId or nil
+                if sid then LivingWorldNPC.stopNpcActivity(sid, state) end
+                return
+            end
+            equipActivityItem(char, state, rod)
+            if target and target.getX and target.getY and type(char.faceLocation) == "function" then
+                pcall(char.faceLocation, char, target:getX() + 0.5, target:getY() + 0.5)
+            end
+            local fd = state.fishingData
+            if not fd then
+                startFishingCycle(char, state, params, nowMs())
+                return
+            end
+            local now = nowMs()
+            if fd.stage == "cast" then
+                if (not fd.splashDone) and now >= (fd.splashAtMs or 0) then
+                    fd.splashDone = true
+                    if target and type(target.startWaterSplash) == "function" then
+                        pcall(target.startWaterSplash, target, true, 0, 0)
+                    end
+                end
+                if now >= (fd.idleAtMs or 0) then
+                    stopActivitySound(char, fd.soundRef)
+                    fd.soundRef = nil
+                    fd.stage = "idle"
+                    state.npcActivityBumpType = "ALifeFishingIdle"
+                end
+            elseif fd.stage == "idle" then
+                if now >= (fd.pullAtMs or 0) then
+                    fd.stage = "pull"
+                    state.npcActivityBumpType = "ALifeFishingPull"
+                    if target and type(target.startWaterSplash) == "function" then
+                        pcall(target.startWaterSplash, target, true, 0, 0)
+                    end
+                    fd.soundRef = playActivitySound(char, "ReelFishingLineSlow")
+                end
+            elseif fd.stage == "pull" then
+                if now >= (fd.catchAtMs or 0) then
+                    stopActivitySound(char, fd.soundRef)
+                    fd.soundRef = nil
+                    playActivitySound(char, "PickUpFish")
+                    local md = char.getModData and char:getModData() or nil
+                    local sid = md and md.livingSurvivorId or nil
+                    local fishItem = createCaughtFishForNpc(char, sid, target)
+                    if fishItem then
+                        pcall(function()
+                            local inv = char:getInventory()
+                            if inv and type(inv.AddItem) == "function" then
+                                inv:AddItem(fishItem)
+                            end
+                        end)
+                        local fishName = "Peixe"
+                        pcall(function()
+                            fishName = tostring((fishItem.getDisplayName and fishItem:getDisplayName()) or (fishItem.getName and fishItem:getName()) or "Peixe")
+                        end)
+                        if sid then
+                            if type(LivingWorldNPC.saveNpcInventory) == "function" then
+                                LivingWorldNPC.saveNpcInventory(char, sid)
+                            end
+                            if type(LivingWorldNPC.addNpcSkillXp) == "function" then
+                                LivingWorldNPC.addNpcSkillXp(sid, "Pesca", 2)
+                            end
+                            if type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                                LivingWorldNPC.sayNpcOverhead(sid, "+1 " .. fishName)
+                            end
+                        end
+                    end
+                    local rem = (tonumber(state.npcActivityEndsAtMs) or 0) - now
+                    if rem >= 5500 then
+                        startFishingCycle(char, state, params, now)
+                    else
+                        fd.stage = "done"
+                        state.npcActivityBumpType = "ALifeFishingIdle"
+                    end
+                end
+            end
+        end,
+        onStop = function(char, state)
+            if state and state.fishingData then
+                stopActivitySound(char, state.fishingData.soundRef)
+                state.fishingData = nil
+            end
         end
     },
     exercise = {
@@ -499,18 +757,80 @@ local activityBehaviors = {
         condition = function(char, _, params)
             if not hasItem(char, isAxe) then return nil, "requer machado" end
             local tree = findObject(char, params.searchRadius, function(object)
-                local isTree = false
-                pcall(function() isTree = instanceof and instanceof(object, "IsoTree") or false end)
-                local name = objectDescription(object)
-                return isTree or string.find(name, "isotree", 1, true) ~= nil
-                    or string.find(name, "tree", 1, true) ~= nil
+                return isStandingTree(object)
             end)
             if not tree then return nil, "requer árvore próxima" end
             return tree
         end,
-        onStart = function(char, state)
-            equipActivityItem(char, state, hasItem(char, isAxe))
+        onStart = function(char, state, _, target)
+            local axe = hasItem(char, isAxe)
+            equipActivityItem(char, state, axe)
             pcall(function() char:setVariable("ChopTreeSpeed", 1.0) end)
+            state.chopTreeData = {
+                tree = target,
+                axe = axe,
+                nextSwingMs = nowMs() + 900
+            }
+        end,
+        onUpdate = function(char, state, _, target)
+            local md = char.getModData and char:getModData() or nil
+            local sid = md and md.livingSurvivorId or nil
+            local td = state.chopTreeData
+            local tree = (td and td.tree) or target
+            if not isStandingTree(tree) then
+                if sid and type(LivingWorldNPC.saveNpcInventory) == "function" then
+                    LivingWorldNPC.saveNpcInventory(char, sid)
+                end
+                if sid then
+                    LivingWorldNPC.stopNpcActivity(sid, state)
+                    state.npcActivityCooldowns = state.npcActivityCooldowns or {}
+                    state.npcActivityCooldowns.chop_tree = nowMs() + 1200
+                end
+                return
+            end
+
+            local axe = (td and td.axe and not isItemBroken(td.axe)) and td.axe or hasItem(char, isAxe)
+            if not axe then
+                if sid then LivingWorldNPC.stopNpcActivity(sid, state) end
+                return
+            end
+            if td then td.axe = axe end
+            equipActivityItem(char, state, axe)
+            if type(char.faceThisObject) == "function" then
+                pcall(char.faceThisObject, char, tree)
+            end
+
+            local now = nowMs()
+            -- Mantém a atividade ativa até a árvore cair
+            state.npcActivityEndsAtMs = now + 5000
+
+            if td and now >= (td.nextSwingMs or 0) then
+                local skills = (sid and type(LivingWorldNPC.getNpcSkills) == "function") and LivingWorldNPC.getNpcSkills(sid) or {}
+                local axeLvl = math.max(0, math.min(10, math.floor(tonumber(skills and skills["Machados"]) or 0)))
+                td.nextSwingMs = now + math.max(950, 1550 - (axeLvl * 50))
+                pcall(function()
+                    if type(tree.WeaponHit) == "function" then
+                        tree:WeaponHit(char, axe)
+                    end
+                end)
+                if sid and type(LivingWorldNPC.addNpcSkillXp) == "function" then
+                    LivingWorldNPC.addNpcSkillXp(sid, "Machados", 1)
+                    LivingWorldNPC.addNpcSkillXp(sid, "Manutencao", 1)
+                end
+                if not isStandingTree(tree) then
+                    if sid and type(LivingWorldNPC.saveNpcInventory) == "function" then
+                        LivingWorldNPC.saveNpcInventory(char, sid)
+                    end
+                    if sid then
+                        LivingWorldNPC.stopNpcActivity(sid, state)
+                        state.npcActivityCooldowns = state.npcActivityCooldowns or {}
+                        state.npcActivityCooldowns.chop_tree = now + 1200
+                    end
+                end
+            end
+        end,
+        onStop = function(_, state)
+            if state then state.chopTreeData = nil end
         end
     },
     watch_tv = {
@@ -748,7 +1068,29 @@ local function clearRestForActivity(char, state)
     state.npcActivityRestCleared = true
 end
 
-local function getApproachPosition(char, target)
+local function findBestAdjacentStandable(char, tx, ty, tz, avoidWater)
+    local cx, cy = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0
+    local floorZ = math.floor((tonumber(tz) or 0) + 0.5)
+    local standFn = LivingWorldNPC and LivingWorldNPC.isStandableSquare
+    local bestSq, bestDist = nil, math.huge
+    local offsets = {
+        { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+        { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 }
+    }
+    for _, off in ipairs(offsets) do
+        local sq = getSquare(tx + off[1], ty + off[2], floorZ)
+        if sq and (not avoidWater or not isWaterSquare(sq)) and (not standFn or standFn(sq)) then
+            local ax, ay = sq:getX() + 0.5, sq:getY() + 0.5
+            local d = math.sqrt((ax - cx)^2 + (ay - cy)^2)
+            if d < bestDist then
+                bestSq, bestDist = sq, d
+            end
+        end
+    end
+    return bestSq, bestDist
+end
+
+local function getApproachPosition(char, target, definition)
     if target == nil or target == true then return nil end
     local seatPlan = (type(target) == "table") and target.seatPlan or nil
     if seatPlan then
@@ -774,6 +1116,16 @@ local function getApproachPosition(char, target)
     local cx, cy = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0
     local dx, dy = tx - cx, ty - cy
     local distance = math.sqrt(dx * dx + dy * dy)
+    local targetKind = tostring(definition and definition.targetKind or "")
+    if targetKind == "water" or targetKind == "tree" then
+        if distance <= 1.55 then
+            return nil, nil, nil, distance
+        end
+        local adjSq = findBestAdjacentStandable(char, square:getX(), square:getY(), tz, targetKind == "water")
+        if adjSq then
+            return adjSq:getX() + 0.5, adjSq:getY() + 0.5, tz, distance
+        end
+    end
     if distance <= 1.5 then return nil, nil, nil, distance end
     local scale = math.max(0, (distance - 1.1) / distance)
     return cx + dx * scale, cy + dy * scale, tz, distance
@@ -785,7 +1137,7 @@ local function approachActivityTarget(char, survivorId, state, definition, targe
         and type(ActorLib.clearPoseLock) == "function" then
         pcall(ActorLib.clearPoseLock, char)
     end
-    local x, y, z, distance = getApproachPosition(char, target)
+    local x, y, z, distance = getApproachPosition(char, target, definition)
     if not x or not y or not z or (tonumber(distance) or 0) <= 1.5 then
         if LivingWorldNPC.stopMove then pcall(LivingWorldNPC.stopMove, char) end
         state.npcActivityId = nil
@@ -811,11 +1163,21 @@ end
 
 equipActivityItem = function(char, state, item)
     if not char or not item or type(char.setPrimaryHandItem) ~= "function" then return end
+    local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+    pcall(function()
+        local itemContainer = type(item.getContainer) == "function" and item:getContainer() or nil
+        if inv and itemContainer and itemContainer ~= inv then
+            if type(itemContainer.Remove) == "function" then itemContainer:Remove(item) end
+            if type(inv.AddItem) == "function" then inv:AddItem(item) end
+        end
+    end)
     local current = nil
     pcall(function() current = char:getPrimaryHandItem() end)
     if current == item then return end
-    state.npcActivityPreviousPrimaryHandItem = current
-    state.npcActivityHandCaptured = true
+    if not state.npcActivityHandCaptured then
+        state.npcActivityPreviousPrimaryHandItem = current
+        state.npcActivityHandCaptured = true
+    end
     pcall(char.setPrimaryHandItem, char, item)
     pcall(function()
         if char.resetEquippedHandsModels then char:resetEquippedHandsModels() end
@@ -841,9 +1203,15 @@ local function beginActivity(char, survivorId, survivor, state, definition, para
         end
     end
 
-    if type(definition.onStart) == "function" then
-        pcall(definition.onStart, char, state, params, target, survivor)
-    end
+    local now = nowMs()
+    state.npcActivityId = definition.id
+    state.npcActivityStartedAtMs = now
+    state.npcActivityEndsAtMs = now + (tonumber(params.durationSec) or 12) * 1000
+    state.npcActivityTarget = target
+    state.npcActivityParams = params
+    state.npcActivityBumpType = resolveBumpType(definition, params, target, survivor)
+    state.npcActivityPhase = "running"
+    state.mode = "activity"
     local faceTarget = target
     if type(target) == "table" and target.object then faceTarget = target.object end
     if faceTarget and faceTarget ~= true then
@@ -869,15 +1237,9 @@ local function beginActivity(char, survivorId, survivor, state, definition, para
             end)
         end
     end
-    local now = nowMs()
-    state.npcActivityId = definition.id
-    state.npcActivityStartedAtMs = now
-    state.npcActivityEndsAtMs = now + (tonumber(params.durationSec) or 12) * 1000
-    state.npcActivityTarget = target
-    state.npcActivityParams = params
-    state.npcActivityBumpType = resolveBumpType(definition, params, target, survivor)
-    state.npcActivityPhase = "running"
-    state.mode = "activity"
+    if type(definition.onStart) == "function" then
+        pcall(definition.onStart, char, state, params, target, survivor)
+    end
     if state.npcActivityBumpType then
         startBumpAnimation(char, state.npcActivityBumpType, definition.id == "exercise")
     end
@@ -885,6 +1247,10 @@ local function beginActivity(char, survivorId, survivor, state, definition, para
 end
 
 local function maintainActivity(char, state, definition)
+    if type(definition.onUpdate) == "function" then
+        pcall(definition.onUpdate, char, state, state.npcActivityParams, state.npcActivityTarget)
+    end
+    if not state.npcActivityId then return end
     if state.npcActivityBumpType then
         startBumpAnimation(char, state.npcActivityBumpType, definition.id == "exercise")
     end
@@ -894,9 +1260,6 @@ local function maintainActivity(char, state, definition)
     if state.npcActivitySeatPlan and ActorLib and type(ActorLib.applyPoseLockFrame) == "function" then
         local ok, lock = pcall(ActorLib.getPoseLock, char)
         if ok and lock then pcall(ActorLib.applyPoseLockFrame, char, lock) end
-    end
-    if type(definition.onUpdate) == "function" then
-        pcall(definition.onUpdate, char, state, state.npcActivityParams, state.npcActivityTarget)
     end
 end
 

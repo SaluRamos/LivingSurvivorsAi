@@ -98,7 +98,9 @@ local function buildNpcPayloadFromRef(near, visualTargeted)
         distance = math.floor((tonumber(near.distance) or 0) * 10 + 0.5) / 10,
         x = math.floor(tonumber(near.x) or 0),
         y = math.floor(tonumber(near.y) or 0),
-        z = math.floor(tonumber(near.z) or 0)
+        z = math.floor(tonumber(near.z) or 0),
+        hasWristWatch = (near.hasWristWatch == true),
+        inventory = near.inventory
     }
 end
 
@@ -146,10 +148,19 @@ function LivingVoicePTT.startRecording(player)
     LivingVoicePTT.isRecording = true
     LivingVoicePTT.pulseTimer = 0
     local npcPayload, visualTargeted, nearbyIds = buildVoiceTargetContext(player)
+    local gameTimeStr = (LivingWorldNPC and type(LivingWorldNPC.getFormattedGameTime) == "function")
+        and LivingWorldNPC.getFormattedGameTime() or nil
+    local npcWatches = (LivingWorldNPC and type(LivingWorldNPC.getNpcWatchStates) == "function")
+        and LivingWorldNPC.getNpcWatchStates() or nil
+    local npcInventories = (LivingWorldNPC and type(LivingWorldNPC.getNpcInventoryMapForPrompt) == "function")
+        and LivingWorldNPC.getNpcInventoryMapForPrompt() or nil
     local ctx = {
         npc = npcPayload,
         visualTargeted = visualTargeted == true,
-        nearbyNpcIds = nearbyIds
+        nearbyNpcIds = nearbyIds,
+        gameTime = gameTimeStr,
+        npcWatches = npcWatches,
+        npcInventories = npcInventories
     }
     LivingVoicePTT.activeNpcPayload = npcPayload
     LivingVoicePTT.activeVoiceContext = ctx
@@ -168,10 +179,19 @@ function LivingVoicePTT.stopAndSend(player)
     LivingVoicePTT.activeVoiceContext = nil
     if not ctx then
         local npcPayload, visualTargeted, nearbyIds = buildVoiceTargetContext(player)
+        local gameTimeStr = (LivingWorldNPC and type(LivingWorldNPC.getFormattedGameTime) == "function")
+            and LivingWorldNPC.getFormattedGameTime() or nil
+        local npcWatches = (LivingWorldNPC and type(LivingWorldNPC.getNpcWatchStates) == "function")
+            and LivingWorldNPC.getNpcWatchStates() or nil
+        local npcInventories = (LivingWorldNPC and type(LivingWorldNPC.getNpcInventoryMapForPrompt) == "function")
+            and LivingWorldNPC.getNpcInventoryMapForPrompt() or nil
         ctx = {
             npc = npcPayload,
             visualTargeted = visualTargeted == true,
-            nearbyNpcIds = nearbyIds
+            nearbyNpcIds = nearbyIds,
+            gameTime = gameTimeStr,
+            npcWatches = npcWatches,
+            npcInventories = npcInventories
         }
     end
     LivingBridgeClient.sendVoiceControl("STOP_RECORD", ctx)

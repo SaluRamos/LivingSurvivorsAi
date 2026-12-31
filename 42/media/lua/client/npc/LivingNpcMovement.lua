@@ -2225,7 +2225,7 @@ function LivingWorldNPC.setFollowOrder(survivorId, shouldFollow)
     return true
 end
 
-LivingWorldNPC.FOLLOW_TOGGLE_KEY = (Keyboard and Keyboard.KEY_F7) or 65
+LivingWorldNPC.FOLLOW_TOGGLE_KEY = (Keyboard and Keyboard.KEY_N) or 49
 
 function LivingWorldNPC.toggleFollowOrderShortcut()
     local targetIds = {}
@@ -2279,7 +2279,7 @@ function LivingWorldNPC.toggleFollowOrderShortcut()
 
     local p = type(getPlayer) == "function" and getPlayer() or nil
     if p and type(p.Say) == "function" then
-        pcall(p.Say, p, nextFollow and "NPCs: Seguir ATIVADO [F7]" or "NPCs: Seguir DESATIVADO [F7]")
+        pcall(p.Say, p, nextFollow and "NPCs: Seguir ATIVADO [N]" or "NPCs: Seguir DESATIVADO [N]")
     end
     return true
 end

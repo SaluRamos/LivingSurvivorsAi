@@ -723,6 +723,42 @@ end
 -- LOCALIZACAO DO NPC MAIS PROXIMO (PARA MICROFONE) & FALA OVERHEAD
 -- =========================================================================
 
+function LivingWorldNPC.getFormattedGameTime()
+    local out = nil
+    pcall(function()
+        local gt = type(getGameTime) == "function" and getGameTime() or nil
+        if not gt then return end
+        local h = type(gt.getHour) == "function" and tonumber(gt:getHour()) or nil
+        local m = type(gt.getMinutes) == "function" and tonumber(gt:getMinutes()) or nil
+        if h ~= nil and m ~= nil then
+            out = string.format("%02d:%02d", math.max(0, math.min(23, math.floor(h))), math.max(0, math.min(59, math.floor(m))))
+        end
+    end)
+    return out
+end
+
+function LivingWorldNPC.getNpcWatchStates()
+    local states = {}
+    for _, npc in ipairs(LivingRoster.getNpcs(false)) do
+        local ch = LivingWorldNPC.findExistingCompanion(npc.id)
+        if ch and not ch:isDead() then
+            states[npc.id] = (type(LivingWorldNPC.hasNpcWristWatch) == "function" and LivingWorldNPC.hasNpcWristWatch(ch) == true)
+        end
+    end
+    return states
+end
+
+function LivingWorldNPC.getNpcInventoryMapForPrompt()
+    local inventories = {}
+    for _, npc in ipairs(LivingRoster.getNpcs(false)) do
+        local ch = LivingWorldNPC.findExistingCompanion(npc.id)
+        if ch and not ch:isDead() and type(LivingWorldNPC.getNpcInventoryForPrompt) == "function" then
+            inventories[npc.id] = LivingWorldNPC.getNpcInventoryForPrompt(ch)
+        end
+    end
+    return inventories
+end
+
 function LivingWorldNPC.getNearestSpawnedNpc(player, maxRange, preferredNpcId)
     local p = player or (type(getPlayer) == "function" and getPlayer() or nil)
     if not p or p:isDead() then return nil end
@@ -744,6 +780,8 @@ function LivingWorldNPC.getNearestSpawnedNpc(player, maxRange, preferredNpcId)
                     x = prefChar:getX(),
                     y = prefChar:getY(),
                     z = prefChar:getZ(),
+                    hasWristWatch = (type(LivingWorldNPC.hasNpcWristWatch) == "function" and LivingWorldNPC.hasNpcWristWatch(prefChar) == true),
+                    inventory = (type(LivingWorldNPC.getNpcInventoryForPrompt) == "function" and LivingWorldNPC.getNpcInventoryForPrompt(prefChar)) or {},
                     char = prefChar
                 }
             end
@@ -767,6 +805,8 @@ function LivingWorldNPC.getNearestSpawnedNpc(player, maxRange, preferredNpcId)
                         x = ch:getX(),
                         y = ch:getY(),
                         z = ch:getZ(),
+                        hasWristWatch = (type(LivingWorldNPC.hasNpcWristWatch) == "function" and LivingWorldNPC.hasNpcWristWatch(ch) == true),
+                        inventory = (type(LivingWorldNPC.getNpcInventoryForPrompt) == "function" and LivingWorldNPC.getNpcInventoryForPrompt(ch)) or {},
                         char = ch
                     }
                 end
@@ -1101,7 +1141,9 @@ function LivingWorldNPC.onTick()
 
             -- Histerese: inicia fuga ao entrar no raio seguro; so para quando sair de raioSeguro + 3m
             -- Combate contra zumbis inicia se switch ligado E (jogador entrou em combate OU zumbis em 3m < npcs + player)
-            local shouldFlee = threat.threatened or (st.mode == "fleeing" and not threat.shouldStopFlee)
+            local fearZombies = (type(LivingWorldNPC.isNpcFearZombies) ~= "function")
+                or LivingWorldNPC.isNpcFearZombies(npc.id)
+            local shouldFlee = fearZombies and (threat.threatened or (st.mode == "fleeing" and not threat.shouldStopFlee))
             local combatEnabled = (type(LivingWorldNPC.isNpcCombatEnabled) == "function") and LivingWorldNPC.isNpcCombatEnabled(npc.id)
             local aggressiveZombies = (type(LivingWorldNPC.isNpcAggressiveToZombies) == "function")
                 and LivingWorldNPC.isNpcAggressiveToZombies(npc.id) or false
@@ -1546,9 +1588,6 @@ function LivingWorldNPC.installLootContainerHook()
             or (type(getPlayer) == "function" and getPlayer() or nil)
         if not p or p:isDead() then return end
         local pX, pY, pZ = p:getX(), p:getY(), math.floor((p:getZ() or 0) + 0.5)
-        local preferredLootId = (LivingViewpointHUD and type(LivingViewpointHUD.consumePendingLootNpcId) == "function")
-            and LivingViewpointHUD.consumePendingLootNpcId(p) or nil
-        local preferredInv = nil
         for _, npc in ipairs(LivingRoster.getNpcs(false)) do
             local ch = LivingWorldNPC.findExistingCompanion(npc.id)
             if ch and not ch:isDead() then
@@ -1577,18 +1616,12 @@ function LivingWorldNPC.installLootContainerHook()
                                 local iconTex = (type(getTexture) == "function") and getTexture("media/ui/npc_container_icon.png") or nil
                                 if type(page.addContainerButton) == "function" then
                                     page:addContainerButton(inv, iconTex, label, label)
-                                    if preferredLootId and npc.id == preferredLootId then
-                                        preferredInv = inv
-                                    end
                                 end
                             end
                         end)
                     end
                 end
             end
-        end
-        if preferredInv and type(page.setForceSelectedContainer) == "function" then
-            pcall(page.setForceSelectedContainer, page, preferredInv, 1200)
         end
     end)
 end

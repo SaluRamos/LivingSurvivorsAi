@@ -29,8 +29,20 @@ function LivingBridgeClient.writeHeartbeat(inGame)
     if type(getFileWriter) ~= "function" then return end
 
     local nearestPayload = nil
+    local gameTimeStr = nil
+    local npcWatches = nil
+    local npcInventories = nil
     if inGame ~= false and type(getPlayer) == "function" then
         local p = getPlayer()
+        if LivingWorldNPC and type(LivingWorldNPC.getFormattedGameTime) == "function" then
+            gameTimeStr = LivingWorldNPC.getFormattedGameTime()
+        end
+        if LivingWorldNPC and type(LivingWorldNPC.getNpcWatchStates) == "function" then
+            npcWatches = LivingWorldNPC.getNpcWatchStates()
+        end
+        if LivingWorldNPC and type(LivingWorldNPC.getNpcInventoryMapForPrompt) == "function" then
+            npcInventories = LivingWorldNPC.getNpcInventoryMapForPrompt()
+        end
         if p and not p:isDead() and LivingWorldNPC and type(LivingWorldNPC.getNearestSpawnedNpc) == "function" then
             local preferredId = (LivingNpcDetailsUI and LivingNpcDetailsUI.window and LivingNpcDetailsUI.window:isVisible())
                 and LivingNpcDetailsUI.window.npcId or nil
@@ -42,7 +54,9 @@ function LivingBridgeClient.writeHeartbeat(inGame)
                     distance = math.floor(near.distance * 10 + 0.5) / 10,
                     x = math.floor(near.x),
                     y = math.floor(near.y),
-                    z = math.floor(near.z)
+                    z = math.floor(near.z),
+                    hasWristWatch = (near.hasWristWatch == true),
+                    inventory = near.inventory
                 }
             end
         end
@@ -51,6 +65,9 @@ function LivingBridgeClient.writeHeartbeat(inGame)
     local payload = {
         ts = (type(getTimestampMs) == "function" and getTimestampMs()) or (os.time() * 1000),
         inGame = (inGame ~= false),
+        gameTime = gameTimeStr,
+        npcWatches = npcWatches,
+        npcInventories = npcInventories,
         nearestNpc = nearestPayload
     }
 

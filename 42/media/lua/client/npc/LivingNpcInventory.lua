@@ -356,6 +356,106 @@ function LivingWorldNPC.restoreNpcInventory(char, survivorId)
     restoreContainerItems(inv, s.inventoryItems, 0)
 end
 
+function LivingWorldNPC.hasNpcWristWatch(char)
+    if not char or (type(char.isDead) == "function" and char:isDead()) then
+        return false
+    end
+    local found = false
+    pcall(function()
+        local worn = type(char.getWornItems) == "function" and char:getWornItems() or nil
+        if not worn or type(worn.size) ~= "function" or type(worn.get) ~= "function" then
+            return
+        end
+        for wi = 0, worn:size() - 1 do
+            local wiEntry = worn:get(wi)
+            local wItem = wiEntry and type(wiEntry.getItem) == "function" and wiEntry:getItem() or nil
+            if wItem then
+                local wLoc = type(wiEntry.getLocation) == "function" and wiEntry:getLocation() or nil
+                local isWristLoc = (wLoc ~= nil and string.find(string.lower(tostring(wLoc)), "wrist", 1, true) ~= nil)
+                local isWatchType = (type(instanceof) == "function" and instanceof(wItem, "AlarmClockClothing") == true)
+                local isWatchName = false
+                if type(wItem.getFullType) == "function" then
+                    local ft = string.lower(tostring(wItem:getFullType() or ""))
+                    isWatchName = (string.find(ft, "watch", 1, true) ~= nil)
+                end
+                local isWatchTag = false
+                if ItemTag and ItemTag.WATCH and type(wItem.hasTag) == "function" then
+                    isWatchTag = (wItem:hasTag(ItemTag.WATCH) == true)
+                end
+                if isWatchType or isWatchTag or (isWristLoc and isWatchName) then
+                    found = true
+                    return
+                end
+            end
+        end
+    end)
+    return found
+end
+
+local function collectInventoryItemsForPrompt(inv, depth, primary, secondary, worn, bagName, out)
+    if not inv or (depth or 0) > 2 then return end
+    local items = type(inv.getItems) == "function" and inv:getItems() or nil
+    if not items or type(items.size) ~= "function" then return end
+    for i = 0, items:size() - 1 do
+        local it = items:get(i)
+        if it then
+            pcall(function()
+                local name = (type(it.getDisplayName) == "function" and it:getDisplayName())
+                    or (type(it.getName) == "function" and it:getName())
+                    or (type(it.getFullType) == "function" and it:getFullType())
+                    or "Item"
+                local weight = 0
+                if type(it.getActualWeight) == "function" then
+                    weight = tonumber(it:getActualWeight()) or 0
+                elseif type(it.getWeight) == "function" then
+                    weight = tonumber(it:getWeight()) or 0
+                end
+                weight = math.floor(weight * 100 + 0.5) / 100
+
+                local cond = type(it.getCondition) == "function" and tonumber(it:getCondition()) or nil
+                local condMax = type(it.getConditionMax) == "function" and tonumber(it:getConditionMax()) or nil
+                local isEquipped = (it == primary) or (it == secondary)
+                    or (worn ~= nil and type(worn.contains) == "function" and worn:contains(it) == true)
+
+                local entry = {
+                    name = tostring(name),
+                    weight = weight,
+                    equipped = (isEquipped == true)
+                }
+                if cond ~= nil and condMax ~= nil and condMax > 0 then
+                    entry.condition = math.max(0, math.floor(cond + 0.5))
+                    entry.conditionMax = math.max(1, math.floor(condMax + 0.5))
+                end
+                if bagName and bagName ~= "" then
+                    entry.container = tostring(bagName)
+                end
+                table.insert(out, entry)
+
+                if type(it.IsInventoryContainer) == "function" and it:IsInventoryContainer() == true then
+                    local subInv = type(it.getItemContainer) == "function" and it:getItemContainer() or nil
+                    if subInv then
+                        collectInventoryItemsForPrompt(subInv, (depth or 0) + 1, primary, secondary, worn, tostring(name), out)
+                    end
+                end
+            end)
+        end
+    end
+end
+
+function LivingWorldNPC.getNpcInventoryForPrompt(char)
+    local out = {}
+    if not char or (type(char.isDead) == "function" and char:isDead()) then
+        return out
+    end
+    local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+    if not inv then return out end
+    local primary = type(char.getPrimaryHandItem) == "function" and char:getPrimaryHandItem() or nil
+    local secondary = type(char.getSecondaryHandItem) == "function" and char:getSecondaryHandItem() or nil
+    local worn = type(char.getWornItems) == "function" and char:getWornItems() or nil
+    collectInventoryItemsForPrompt(inv, 0, primary, secondary, worn, nil, out)
+    return out
+end
+
 function LivingWorldNPC.getNpcCarryWeight(char)
     if not char or type(char.getInventory) ~= "function" then return 0 end
     local inv = char:getInventory()

@@ -390,6 +390,9 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels)
     if self.aggressiveZombiesBox then
         self.aggressiveZombiesBox:setSelected(1, LivingWorldNPC.isNpcAggressiveToZombies(self.npcId))
     end
+    if self.fearZombiesBox and type(LivingWorldNPC.isNpcFearZombies) == "function" then
+        self.fearZombiesBox:setSelected(1, LivingWorldNPC.isNpcFearZombies(self.npcId))
+    end
     if self.hostileBox then
         self.hostileBox:setSelected(1, LivingWorldNPC.isNpcForceHostile(self.npcId))
     end
@@ -1404,7 +1407,7 @@ function DetailsWindow:createChildren()
     self.followBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onFollowToggle)
     self.followBox:initialise()
     self.followBox:instantiate()
-    self.followBox:addOption("Seguir [F7]")
+    self.followBox:addOption("Seguir [N]")
     addInfo(self.followBox)
     iy = iy + 22
 
@@ -1427,6 +1430,13 @@ function DetailsWindow:createChildren()
     self.aggressiveZombiesBox:instantiate()
     self.aggressiveZombiesBox:addOption("Agressivo (atacar ativamente todos os zumbis visiveis)")
     addInfo(self.aggressiveZombiesBox)
+    iy = iy + 22
+
+    self.fearZombiesBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onFearZombiesToggle)
+    self.fearZombiesBox:initialise()
+    self.fearZombiesBox:instantiate()
+    self.fearZombiesBox:addOption("Medo de zumbis (manter distancia e fugir)")
+    addInfo(self.fearZombiesBox)
     iy = iy + 22
 
     self.hostileBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onHostileToggle)
@@ -1644,7 +1654,7 @@ function DetailsWindow:createChildren()
     addInfo(self.engageRadiusEntry)
     iy = iy + 28
 
-    local micHint = ISLabel:new(pad, iy, 16, "PTT: segure [V] perto do NPC | Loot: aproxime-se.", 0.65, 0.72, 0.80, 1.0, UIFont.Small, true)
+    local micHint = ISLabel:new(pad, iy, 16, "Falar: segure [V] perto do NPC | Loot: aproxime-se.", 0.65, 0.72, 0.80, 1.0, UIFont.Small, true)
     micHint:initialise()
     addInfo(micHint)
     self.infoContentBottom = iy + 18
@@ -2078,6 +2088,12 @@ function DetailsWindow:onAggressiveZombiesToggle(index, selected)
     LivingWorldNPC.setNpcAggressiveToZombies(self.npcId, selected == true)
 end
 
+function DetailsWindow:onFearZombiesToggle(index, selected)
+    if type(LivingWorldNPC.setNpcFearZombies) == "function" then
+        LivingWorldNPC.setNpcFearZombies(self.npcId, selected == true)
+    end
+end
+
 function DetailsWindow:onHostileToggle(index, selected)
     LivingWorldNPC.setNpcForceHostile(self.npcId, selected == true)
 end
@@ -2176,6 +2192,17 @@ function DetailsWindow:onSaveAll()
         if self.combatBox then s.combatEnabled = (self.combatBox:isSelected(1) == true) end
         if self.aggressiveZombiesBox then
             s.aggressiveZombies = (self.aggressiveZombiesBox:isSelected(1) == true)
+        end
+        if self.fearZombiesBox then
+            s.fearZombies = (self.fearZombiesBox:isSelected(1) == true)
+            if not s.fearZombies and LivingWorldNPC.aiState and LivingWorldNPC.aiState[self.npcId] then
+                local st = LivingWorldNPC.aiState[self.npcId]
+                if st.mode == "fleeing" then st.mode = "normal" end
+                st.fleeTargetX = nil
+                st.fleeTargetY = nil
+                st.fleeTargetZ = nil
+                st.fleeRepathCooldown = 0
+            end
         end
         if self.hostileBox then s.forceHostile = (self.hostileBox:isSelected(1) == true) end
         if self.restBox then s.resting = (self.restBox:isSelected(1) == true) end

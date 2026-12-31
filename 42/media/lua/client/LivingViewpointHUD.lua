@@ -3,8 +3,8 @@
     Arquivo: 42/media/lua/client/LivingViewpointHUD.lua
     Descricao: HUD de interacao em primeira pessoa para o mod Viewpoint.
                Ao olhar diretamente para um NPC em primeira pessoa, exibe
-               o painel flutuante ao lado da mira com [E] Inspecionar NPC,
-               atalhos rapidos e previa do inventario/status do NPC.
+               o painel flutuante ao lado da mira com [F] Inspecionar NPC,
+               atalhos rapidos, barra de vida e status do NPC.
 --]]
 
 require "ISUI/ISPanel"
@@ -17,14 +17,11 @@ LivingViewpointHUD = LivingViewpointHUD or {}
 
 local Z_SCALE = 2.4494896
 local MAX_REACH = 4.2
-local MAX_ITEMS_PREVIEW = 4
 local HIDE_GRACE_MS = 140
 
 local _panel = nil
 local _target = nil
 local _lastHitMs = 0
-local _pendingLootNpcId = nil
-local _pendingLootUntilMs = 0
 
 local function nowMs()
     if type(getTimestampMs) == "function" then
@@ -38,17 +35,8 @@ local function isFiniteNum(v)
     return type(v) == "number" and v == v and math.abs(v) < 10000000
 end
 
-local function getInteractKeyCode()
-    if type(getCore) == "function" then
-        local core = getCore()
-        if core and type(core.getKey) == "function" then
-            local ok, k = pcall(core.getKey, core, "Interact")
-            if ok and tonumber(k) and tonumber(k) > 0 then
-                return tonumber(k)
-            end
-        end
-    end
-    return (Keyboard and Keyboard.KEY_E) or 18
+local function getInspectKeyCode()
+    return (Keyboard and Keyboard.KEY_F) or 33
 end
 
 local function getKeyDisplayLabel(keyCode, fallback)
@@ -306,55 +294,6 @@ local function findLookedAtNpc(player)
     return best
 end
 
-local function buildPreviewItems(char)
-    local out = {}
-    local totalCount = 0
-    local inv = char and type(char.getInventory) == "function" and char:getInventory() or nil
-    local items = inv and type(inv.getItems) == "function" and inv:getItems() or nil
-    if not items or type(items.size) ~= "function" then
-        return out, 0
-    end
-    totalCount = items:size()
-    local worn = type(char.getWornItems) == "function" and char:getWornItems() or nil
-    local primary = type(char.getPrimaryHandItem) == "function" and char:getPrimaryHandItem() or nil
-
-    local ranked = {}
-    for i = 0, totalCount - 1 do
-        local it = items:get(i)
-        if it then
-            local prio = 3
-            if it == primary then
-                prio = 1
-            elseif worn and type(worn.contains) == "function" and worn:contains(it) then
-                prio = 2
-            end
-            local name = "?"
-            local weight = 0
-            local tex = nil
-            pcall(function()
-                name = (type(it.getDisplayName) == "function" and it:getDisplayName())
-                    or (type(it.getName) == "function" and it:getName())
-                    or "Item"
-                if type(it.getActualWeight) == "function" then
-                    weight = tonumber(it:getActualWeight()) or 0
-                elseif type(it.getWeight) == "function" then
-                    weight = tonumber(it:getWeight()) or 0
-                end
-                if type(it.getTex) == "function" then tex = it:getTex() end
-            end)
-            table.insert(ranked, { prio = prio, idx = i, name = tostring(name), weight = weight, tex = tex })
-        end
-    end
-    table.sort(ranked, function(a, b)
-        if a.prio ~= b.prio then return a.prio < b.prio end
-        return a.idx < b.idx
-    end)
-    for i = 1, math.min(MAX_ITEMS_PREVIEW, #ranked) do
-        out[i] = ranked[i]
-    end
-    return out, totalCount
-end
-
 local ViewpointNpcCard = ISPanel:derive("LivingViewpointNpcCard")
 
 function ViewpointNpcCard:new()
@@ -425,13 +364,15 @@ function ViewpointNpcCard:prerender()
     local isResting = (type(LivingWorldNPC.isNpcResting) == "function") and LivingWorldNPC.isNpcResting(npc.id)
     local hr = (type(LivingWorldNPC.getNpcHealth) == "function") and LivingWorldNPC.getNpcHealth(npc.id) or nil
     local hpVal = math.max(0, math.min(100, math.floor((hr and tonumber(hr.hp)) or 100)))
+    local isInfected = (hr and hr.knoxInfected == true)
 
     local carryW = (type(LivingWorldNPC.getNpcCarryWeight) == "function") and LivingWorldNPC.getNpcCarryWeight(char) or 0
     local capInfo = (type(LivingWorldNPC.calculateNpcMaxCarry) == "function") and LivingWorldNPC.calculateNpcMaxCarry(char, npc.id) or nil
     local maxW = (capInfo and tonumber(capInfo.maxCarry)) or 13
 
-    local previewItems, totalItems = buildPreviewItems(char)
-    local interactLabel = getKeyDisplayLabel(getInteractKeyCode(), "E")
+    local inspectLabel = getKeyDisplayLabel(getInspectKeyCode(), "F")
+    local followKeyCode = (LivingWorldNPC and tonumber(LivingWorldNPC.FOLLOW_TOGGLE_KEY)) or ((Keyboard and Keyboard.KEY_N) or 49)
+    local followKeyLabel = getKeyDisplayLabel(followKeyCode, "N")
     local pttMod = rawget(_G, "LivingVoicePTT")
     local pttKeyCode = (type(pttMod) == "table" and tonumber(pttMod.KEY)) or ((Keyboard and Keyboard.KEY_V) or 47)
     local pttKeyLabel = getKeyDisplayLabel(pttKeyCode, "V")
@@ -444,12 +385,10 @@ function ViewpointNpcCard:prerender()
     local statusLine = (isFollow and "Seguindo" or "Aguardando")
         .. "  |  " .. (combatOn and "Combate: ON" or "Combate: OFF")
         .. (isResting and "  |  Descansando" or "")
-        .. string.format("  |  HP %d%%", hpVal)
 
     local followLabel = "Seguir"
     local combatLabel = "Combate"
-    local lootLabel = "Inventario / Loot"
-    local talkLabel = isPttRecording and "Gravando..." or "Falar (PTT)"
+    local talkLabel = isPttRecording and "Gravando..." or "Falar"
 
     local tm = getTextManager and getTextManager() or nil
     local fontH = (tm and tm.getFontHeight and tm:getFontHeight(UIFont.Small)) or 18
@@ -458,54 +397,34 @@ function ViewpointNpcCard:prerender()
     end
 
     local padX = 12
-    local capEW, capEH = measureKeyCap(tm, fontH, interactLabel)
-    local capF7W, capH = measureKeyCap(tm, fontH, "F7")
+    local capFW, capFH = measureKeyCap(tm, fontH, inspectLabel)
+    local capNW, capH = measureKeyCap(tm, fontH, followKeyLabel)
     local capTW = measureKeyCap(tm, fontH, "T")
-    local capIW = measureKeyCap(tm, fontH, "I")
     local capVW = measureKeyCap(tm, fontH, pttKeyLabel)
-    local leftCapW = math.max(capF7W, capIW)
-    local rightCapW = math.max(capTW, capVW)
     local boxSize = math.max(15, fontH - 2)
     local switchGap = 6
 
-    local followSwitchW = leftCapW + 8 + boxSize + switchGap + textW(followLabel)
-    local lootRowW = leftCapW + 8 + textW(lootLabel)
-    local col1W = math.max(followSwitchW, lootRowW)
-    local combatSwitchW = rightCapW + 8 + boxSize + switchGap + textW(combatLabel)
-    local talkRowW = rightCapW + 8 + math.max(textW("Falar (PTT)"), textW("Gravando..."))
-    local col2W = math.max(combatSwitchW, talkRowW)
-    local colGap = 24
-    local footerMinW = padX + col1W + colGap + col2W + padX
+    local followGroupW = capNW + 8 + boxSize + switchGap + textW(followLabel)
+    local combatGroupW = capTW + 8 + boxSize + switchGap + textW(combatLabel)
+    local talkGroupW = capVW + 8 + math.max(textW("Falar"), textW("Gravando..."))
+    local groupGap = 16
+    local footerMinW = padX + followGroupW + groupGap + combatGroupW + groupGap + talkGroupW + padX
 
     local headerW = 24 + textW(titleStr) + 20 + textW(weightStr) + padX * 2
-    local actionMinW = padX + capEW + 10 + textW("Inspecionar NPC") + padX * 2
+    local actionMinW = padX + capFW + 10 + textW("Inspecionar NPC") + padX * 2
     local statusW = textW(statusLine) + padX * 2
-
-    local maxItemNameW = 0
-    local maxWeightW = textW("00.00")
-    for _, it in ipairs(previewItems) do
-        local nw = textW(it.name)
-        if nw > maxItemNameW then maxItemNameW = nw end
-    end
-    local itemsMinW = padX + 22 + math.min(220, maxItemNameW) + 18 + maxWeightW + padX
-    local w = math.max(300, math.min(440, math.max(headerW, actionMinW, statusW, footerMinW, itemsMinW)))
+    local w = math.max(300, math.min(440, math.max(headerW, actionMinW, statusW, footerMinW)))
 
     local headerH = math.max(28, fontH + 10)
     local actionPadTop = 6
-    local actionH = capEH + 6
+    local actionH = capFH + 6
     local actionPadBot = 6
-    local statusH = fontH + 12
-    local itemsPadTop = 6
-    local itemRowH = math.max(22, fontH + 6)
-    local itemRows = (#previewItems > 0) and #previewItems or 1
-    local extraLineH = (totalItems > #previewItems) and (fontH + 8) or 0
-    local itemsPadBot = 8
-    local itemsH = itemsPadTop + itemRows * itemRowH + extraLineH + itemsPadBot
+    local hpBarH = 8
+    local statusH = fontH + 6 + hpBarH + 10
 
     local footPadY = 9
-    local footRowGap = 8
-    local footerH = footPadY + capH + footRowGap + capH + footPadY
-    local h = headerH + actionPadTop + actionH + actionPadBot + statusH + itemsH + footerH
+    local footerH = footPadY + capH + footPadY
+    local h = headerH + actionPadTop + actionH + actionPadBot + statusH + footerH
 
     local core = type(getCore) == "function" and getCore() or nil
     local sw = (core and core:getScreenWidth()) or 1280
@@ -540,75 +459,63 @@ function ViewpointNpcCard:prerender()
     self:drawTextRight(weightStr, w - padX, headTextY, 0.72, 0.75, 0.80, 0.95, UIFont.Small)
     self:drawRect(8, headerH, w - 16, 1, 0.28, 0.70, 0.74, 0.80)
 
-    -- Acao principal destacada com tecla [E] (sempre visivel)
+    -- Acao principal destacada com tecla [F] (sempre visivel)
     local rowY = headerH + actionPadTop
     self:drawRect(6, rowY, w - 12, actionH, 0.38, 0.24, 0.42, 0.62)
-    local capEY = rowY + math.floor((actionH - capEH) / 2)
-    local actionTextY = capEY + math.floor((capEH - fontH) / 2)
-    drawKeyCap(self, tm, fontH, padX, capEY, capEW, capEH, interactLabel)
-    self:drawText("Inspecionar NPC", padX + capEW + 10, actionTextY, 0.96, 0.98, 1.0, 1.0, UIFont.Small)
+    local capFY = rowY + math.floor((actionH - capFH) / 2)
+    local actionTextY = capFY + math.floor((capFH - fontH) / 2)
+    drawKeyCap(self, tm, fontH, padX, capFY, capFW, capFH, inspectLabel)
+    self:drawText("Inspecionar NPC", padX + capFW + 10, actionTextY, 0.96, 0.98, 1.0, 1.0, UIFont.Small)
 
-    -- Status compacto (ordem, combate, descanso, vida)
+    -- Status compacto (ordem, combate, descanso) + barra de vida
     local stY = rowY + actionH + actionPadBot
-    local stTextY = stY + math.floor((statusH - fontH) / 2)
+    local stTextY = stY + 2
     local sr, sg, sb = isFollow and 0.45 or 0.88, isFollow and 0.92 or 0.78, isFollow and 0.65 or 0.45
     self:drawText(statusLine, padX, stTextY, sr, sg, sb, 0.96, UIFont.Small)
-    self:drawRect(8, stY + statusH - 1, w - 16, 1, 0.22, 0.70, 0.74, 0.80)
 
-    -- Previa de itens carregados/equipados
-    local itemY = stY + statusH + itemsPadTop
-    local maxItemLabelW = w - (padX + 22 + maxWeightW + 18 + padX)
-    if #previewItems == 0 then
-        local emptyY = itemY + math.floor((itemRowH - fontH) / 2)
-        self:drawText("Inventario vazio", padX, emptyY, 0.62, 0.65, 0.70, 0.85, UIFont.Small)
-    else
-        for idx, it in ipairs(previewItems) do
-            local iy = itemY + (idx - 1) * itemRowH
-            local textX = padX
-            if it.tex then
-                local texY = iy + math.floor((itemRowH - 16) / 2)
-                self:drawTextureScaledAspect(it.tex, padX, texY, 16, 16, 0.95, 1, 1, 1)
-                textX = padX + 22
-            end
-            local itemLabel = it.name
-            while string.len(itemLabel) > 4 and textW(itemLabel) > maxItemLabelW do
-                itemLabel = string.sub(itemLabel, 1, string.len(itemLabel) - 3) .. ".."
-            end
-            local itemTextY = iy + math.floor((itemRowH - fontH) / 2)
-            self:drawText(itemLabel, textX, itemTextY, 0.88, 0.90, 0.93, 0.96, UIFont.Small)
-            self:drawTextRight(string.format("%.2f", it.weight or 0), w - padX, itemTextY, 0.68, 0.71, 0.76, 0.92, UIFont.Small)
-        end
-        if totalItems > #previewItems then
-            local remY = itemY + #previewItems * itemRowH + 2
-            self:drawText(string.format("+ %d outro(s) item(ns)", totalItems - #previewItems), padX, remY, 0.62, 0.66, 0.72, 0.85, UIFont.Small)
-        end
+    local barX = padX
+    local barY = stTextY + fontH + 5
+    local barW = w - padX * 2
+    self:drawRect(barX, barY, barW, hpBarH, 0.92, 0.06, 0.07, 0.09)
+    local fillW = math.floor((barW - 2) * (hpVal / 100.0))
+    local hrR, hrG, hrB = 0.34, 0.84, 0.46
+    if isInfected then
+        hrR, hrG, hrB = 0.78, 0.28, 0.85
+    elseif hpVal <= 30 then
+        hrR, hrG, hrB = 0.92, 0.25, 0.25
+    elseif hpVal <= 60 then
+        hrR, hrG, hrB = 0.95, 0.74, 0.24
     end
+    if fillW > 0 then
+        self:drawRect(barX + 1, barY + 1, fillW, hpBarH - 2, 0.95, hrR, hrG, hrB)
+    end
+    self:drawRectBorder(barX, barY, barW, hpBarH, 0.75, 0.45, 0.48, 0.54)
 
-    -- Rodape escuro com switches (Seguir [F7], Combate [T]), Inventario [I] e PTT [V]
+    -- Rodape escuro com switches (Seguir [N], Combate [T]) e Falar [V]
     local footTop = h - footerH
     self:drawRect(0, footTop, w, 1, 0.25, 0.60, 0.64, 0.70)
     local footY = footTop + footPadY
     local footTextOff = math.floor((capH - fontH) / 2)
     local boxOff = math.floor((capH - boxSize) / 2)
-    local midX = math.max(padX + col1W + colGap, math.floor(w * 0.52))
+    local freeSpace = math.max(groupGap * 2, w - padX * 2 - followGroupW - combatGroupW - talkGroupW)
+    local colGap = math.floor(freeSpace / 2)
 
-    drawKeyCap(self, tm, fontH, padX, footY, leftCapW, capH, "F7")
-    local followBoxX = padX + leftCapW + 8
+    local followX = padX
+    drawKeyCap(self, tm, fontH, followX, footY, capNW, capH, followKeyLabel)
+    local followBoxX = followX + capNW + 8
     drawSwitchBox(self, followBoxX, footY + boxOff, boxSize, isFollow)
     self:drawText(followLabel, followBoxX + boxSize + switchGap, footY + footTextOff, isFollow and 0.48 or 0.78, isFollow and 0.94 or 0.74, isFollow and 0.62 or 0.58, 0.96, UIFont.Small)
 
-    drawKeyCap(self, tm, fontH, midX, footY, rightCapW, capH, "T")
-    local combatBoxX = midX + rightCapW + 8
+    local combatX = followX + followGroupW + colGap
+    drawKeyCap(self, tm, fontH, combatX, footY, capTW, capH, "T")
+    local combatBoxX = combatX + capTW + 8
     drawSwitchBox(self, combatBoxX, footY + boxOff, boxSize, combatOn)
     self:drawText(combatLabel, combatBoxX + boxSize + switchGap, footY + footTextOff, combatOn and 0.48 or 0.92, combatOn and 0.94 or 0.56, combatOn and 0.62 or 0.56, 0.96, UIFont.Small)
 
-    local footY2 = footY + capH + footRowGap
-    drawKeyCap(self, tm, fontH, padX, footY2, leftCapW, capH, "I")
-    self:drawText(lootLabel, padX + leftCapW + 8, footY2 + footTextOff, 0.84, 0.87, 0.92, 0.94, UIFont.Small)
-
-    drawKeyCap(self, tm, fontH, midX, footY2, rightCapW, capH, pttKeyLabel)
+    local talkX = combatX + combatGroupW + colGap
+    drawKeyCap(self, tm, fontH, talkX, footY, capVW, capH, pttKeyLabel)
     local tr, tg, tb = isPttRecording and 0.98 or 0.58, isPttRecording and 0.36 or 0.86, isPttRecording and 0.36 or 0.98
-    self:drawText(talkLabel, midX + rightCapW + 8, footY2 + footTextOff, tr, tg, tb, 0.96, UIFont.Small)
+    self:drawText(talkLabel, talkX + capVW + 8, footY + footTextOff, tr, tg, tb, 0.96, UIFont.Small)
 end
 
 local function ensurePanel()
@@ -632,19 +539,6 @@ function LivingViewpointHUD.getTargetedNpcId()
         return _target.npc.id
     end
     return nil
-end
-
-function LivingViewpointHUD.consumePendingLootNpcId(player)
-    if not _pendingLootNpcId then return nil end
-    if nowMs() > (_pendingLootUntilMs or 0) then
-        _pendingLootNpcId = nil
-        _pendingLootUntilMs = 0
-        return nil
-    end
-    local id = _pendingLootNpcId
-    _pendingLootNpcId = nil
-    _pendingLootUntilMs = 0
-    return id
 end
 
 local function onTick()
@@ -684,18 +578,10 @@ local function onKeyPressed(key)
     if not active then return end
 
     local npcId = _target.npc.id
-    local keyE = getInteractKeyCode()
+    local keyF = getInspectKeyCode()
     local keyT = (Keyboard and Keyboard.KEY_T) or 20
-    local keyI = (Keyboard and Keyboard.KEY_I) or 23
-    local invKey = keyI
-    if type(getCore) == "function" and getCore() and type(getCore().getKey) == "function" then
-        local okK, kVal = pcall(getCore().getKey, getCore(), "Toggle Inventory")
-        if okK and tonumber(kVal) and tonumber(kVal) > 0 then
-            invKey = tonumber(kVal)
-        end
-    end
 
-    if key == keyE then
+    if key == keyF then
         _target = nil
         hidePanel()
         LivingNpcDetailsUI.open(npcId)
@@ -704,16 +590,11 @@ local function onKeyPressed(key)
             local nextState = not LivingWorldNPC.isNpcCombatEnabled(npcId)
             LivingWorldNPC.setNpcCombatEnabled(npcId, nextState)
         end
-    elseif key == keyI or key == invKey then
-        _pendingLootNpcId = npcId
-        _pendingLootUntilMs = nowMs() + 1800
     end
 end
 
 local function onResetUi()
     _target = nil
-    _pendingLootNpcId = nil
-    _pendingLootUntilMs = 0
     hidePanel()
 end
 

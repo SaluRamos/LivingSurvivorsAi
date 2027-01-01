@@ -9,5 +9,5 @@ url=https://github.com/SaluRamos/LivingSurvivorsAiBridge-Fork
 require=\ZombieBuddy,\Viewpoint
 loadModAfter=\ZombieBuddy,\Viewpoint
 ZBVersionMin=2.3.4
-javaJarFile=media/java/client/LivingViewpointTopDown.jar
+javaJarFile=media/java/client/LivingViewpointTopDown-hand-model-fix.jar
 javaPkgName=livingsurvivors

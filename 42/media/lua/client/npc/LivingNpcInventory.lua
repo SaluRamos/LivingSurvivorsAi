@@ -31,6 +31,83 @@ function LivingWorldNPC.getNpcSkills(survivorId)
     return s.skills
 end
 
+local function getItemInventoryContainer(item)
+    if not item then return nil end
+    local container = nil
+    pcall(function()
+        local isInventoryContainer = type(item.IsInventoryContainer) == "function"
+            and item:IsInventoryContainer() == true
+        if isInventoryContainer and type(item.getItemContainer) == "function" then
+            container = item:getItemContainer()
+        end
+    end)
+    return container
+end
+
+local function snapshotContainerItems(container)
+    local snapshot = {}
+    if not container then return snapshot end
+    pcall(function()
+        local items = type(container.getItems) == "function" and container:getItems() or nil
+        if items and type(items.size) == "function" and type(items.get) == "function" then
+            for i = 0, items:size() - 1 do
+                local item = items:get(i)
+                if item then table.insert(snapshot, item) end
+            end
+        end
+    end)
+    return snapshot
+end
+
+local function emptyNestedInventoryContainers(rootInventory, nestedContainer, visited, movedItems)
+    if not rootInventory or not nestedContainer or nestedContainer == rootInventory or visited[nestedContainer] then
+        return
+    end
+    visited[nestedContainer] = true
+
+    -- Primeiro esvazia recipientes internos para que mochilas dentro de mochilas
+    -- tambem terminem vazias quando forem movidas para o inventario principal.
+    local items = snapshotContainerItems(nestedContainer)
+    for _, item in ipairs(items) do
+        local childContainer = getItemInventoryContainer(item)
+        if childContainer and childContainer ~= nestedContainer then
+            emptyNestedInventoryContainers(rootInventory, childContainer, visited, movedItems)
+        end
+
+        local ok = pcall(function()
+            if type(rootInventory.AddItem) == "function" then
+                rootInventory:AddItem(item)
+            end
+        end)
+        if ok then
+            local currentContainer = nil
+            pcall(function()
+                if type(item.getContainer) == "function" then
+                    currentContainer = item:getContainer()
+                end
+            end)
+            if currentContainer == rootInventory then
+                movedItems.count = movedItems.count + 1
+            end
+        end
+    end
+end
+
+function LivingWorldNPC.emptyNpcBackpacks(char)
+    local rootInventory = char and type(char.getInventory) == "function" and char:getInventory() or nil
+    if not rootInventory then return 0 end
+
+    local visited = {}
+    local movedItems = { count = 0 }
+    for _, item in ipairs(snapshotContainerItems(rootInventory)) do
+        local nestedContainer = getItemInventoryContainer(item)
+        if nestedContainer then
+            emptyNestedInventoryContainers(rootInventory, nestedContainer, visited, movedItems)
+        end
+    end
+    return movedItems.count
+end
+
 -- Calcula capacidade maxima de carga do NPC com a formula exata:
 --   cargaBase = 8 + Forca (ex.: Forca 5 => 13; Forca 7 => 15)
 --   para cada mochila encontrada no inventario:
@@ -38,6 +115,7 @@ end
 --     cargaTotal  = capacidade + (cargaBase - pesoMochila)
 --   seleciona a mochila que permite carregar MAIS peso.
 function LivingWorldNPC.calculateNpcMaxCarry(char, survivorId)
+    LivingWorldNPC.emptyNpcBackpacks(char)
     local skills = LivingWorldNPC.getNpcSkills(survivorId)
     local strength = tonumber(skills and skills["Forca"]) or 5
     local baseCarry = math.max(6, 8 + strength)
@@ -348,6 +426,7 @@ end
 
 function LivingWorldNPC.saveNpcInventory(char, survivorId)
     if not char or not survivorId then return end
+    LivingWorldNPC.emptyNpcBackpacks(char)
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
     if not s then return end
     local inv = type(char.getInventory) == "function" and char:getInventory() or nil
@@ -358,6 +437,7 @@ end
 
 function LivingWorldNPC.restoreNpcInventory(char, survivorId)
     if not char or not survivorId then return end
+    LivingWorldNPC.emptyNpcBackpacks(char)
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
     if not s or type(s.inventoryItems) ~= "table" or #s.inventoryItems == 0 then return end
     local inv = type(char.getInventory) == "function" and char:getInventory() or nil
@@ -365,6 +445,7 @@ function LivingWorldNPC.restoreNpcInventory(char, survivorId)
     local items = type(inv.getItems) == "function" and inv:getItems() or nil
     if items and items:size() > 0 then return end -- ja possui itens carregados
     restoreContainerItems(inv, s.inventoryItems, 0)
+    LivingWorldNPC.emptyNpcBackpacks(char)
 end
 
 function LivingWorldNPC.hasNpcWristWatch(char)
@@ -460,6 +541,7 @@ function LivingWorldNPC.getNpcInventoryForPrompt(char)
     end
     local inv = type(char.getInventory) == "function" and char:getInventory() or nil
     if not inv then return out end
+    LivingWorldNPC.emptyNpcBackpacks(char)
     local primary = type(char.getPrimaryHandItem) == "function" and char:getPrimaryHandItem() or nil
     local secondary = type(char.getSecondaryHandItem) == "function" and char:getSecondaryHandItem() or nil
     local worn = type(char.getWornItems) == "function" and char:getWornItems() or nil
@@ -471,6 +553,7 @@ function LivingWorldNPC.getNpcCarryWeight(char)
     if not char or type(char.getInventory) ~= "function" then return 0 end
     local inv = char:getInventory()
     if not inv then return 0 end
+    LivingWorldNPC.emptyNpcBackpacks(char)
     local w = 0
     pcall(function()
         if type(inv.getCapacityWeight) == "function" then

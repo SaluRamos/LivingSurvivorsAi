@@ -20,6 +20,44 @@ local function nowMsLocal()
     return (os.time and os.time() or 0) * 1000
 end
 
+local MACRONUTRIENTS = { "carbohydrates", "proteins", "lipids" }
+
+function LivingSurvivorData.normalizeNutritionBalances(nutrition)
+    nutrition.dailyCalorieIntake = math.max(0, tonumber(nutrition.dailyCalorieIntake)
+        or tonumber(nutrition.calories) or 0)
+    nutrition.calories = math.max(-2200, math.min(3700, tonumber(nutrition.calories) or 0))
+    for _, key in ipairs(MACRONUTRIENTS) do
+        nutrition[key] = math.max(-500, math.min(1000, tonumber(nutrition[key]) or 0))
+    end
+end
+
+local function copyNutritionRecord(nutrition)
+    if type(nutrition) ~= "table" then return nil end
+    local copy = {
+        weight = math.max(35, math.min(250, tonumber(nutrition.weight) or 80)),
+        calories = nutrition.calories,
+        dailyCalorieIntake = nutrition.dailyCalorieIntake,
+        carbohydrates = nutrition.carbohydrates,
+        proteins = nutrition.proteins,
+        lipids = nutrition.lipids,
+        gameDay = math.max(0, math.floor(tonumber(nutrition.gameDay) or 0)),
+        lastWorldAgeHours = tonumber(nutrition.lastWorldAgeHours),
+        trend = tostring(nutrition.trend or "Estavel"),
+        weightBand = tostring(nutrition.weightBand or "healthy"),
+        traitBand = tostring(nutrition.traitBand or ""),
+    }
+    LivingSurvivorData.normalizeNutritionBalances(copy)
+    if type(nutrition.baseWeightTraits) == "table" then
+        copy.baseWeightTraits = {}
+        for _, key in ipairs({ "UNDERWEIGHT", "VERY_UNDERWEIGHT", "EMACIATED", "OVERWEIGHT", "OBESE" }) do
+            if nutrition.baseWeightTraits[key] ~= nil then
+                copy.baseWeightTraits[key] = nutrition.baseWeightTraits[key] == true
+            end
+        end
+    end
+    return copy
+end
+
 function LivingSurvivorData.markLocalStatusEdit(survivorId)
     if not survivorId then return end
     LivingSurvivorData._localEditTs[survivorId] = nowMsLocal()
@@ -497,7 +535,8 @@ function LivingSurvivorData.syncToSave(survivor)
             wounds = woundsCopy,
             bodyPartDamage = bodyPartDamageCopy,
             bodyPartInfected = bodyPartInfectedCopy,
-            bodyPartFakeInfected = bodyPartFakeInfectedCopy
+            bodyPartFakeInfected = bodyPartFakeInfectedCopy,
+            nutrition = copyNutritionRecord(survivor.health.nutrition)
         }
     end
     local wr = tonumber(survivor.wanderRadius)
@@ -622,7 +661,8 @@ local function buildFromRoster(npc, fallbackId)
             wounds = (type(saved.health.wounds) == "table") and saved.health.wounds or {},
             bodyPartDamage = (type(saved.health.bodyPartDamage) == "table") and saved.health.bodyPartDamage or {},
             bodyPartInfected = (type(saved.health.bodyPartInfected) == "table") and saved.health.bodyPartInfected or {},
-            bodyPartFakeInfected = (type(saved.health.bodyPartFakeInfected) == "table") and saved.health.bodyPartFakeInfected or {}
+            bodyPartFakeInfected = (type(saved.health.bodyPartFakeInfected) == "table") and saved.health.bodyPartFakeInfected or {},
+            nutrition = copyNutritionRecord(saved.health.nutrition)
         } or {
             hp = 100,
             knoxInfected = false,

@@ -557,6 +557,15 @@ function LivingWorldNPC.getCombatAdvantageState(char, player, radius)
     return out
 end
 
+function LivingWorldNPC.shouldDisengageZombieCombatForFollow(activeAction, playerInCombat, outnumberedOrEven, playerDist)
+    if activeAction ~= "follow" then return false end
+
+    local distance = tonumber(playerDist) or 0
+    if distance > 10.0 then return true end
+
+    return outnumberedOrEven == true and playerInCombat ~= true
+end
+
 function LivingWorldNPC.hasLineOfSight(charA, charB)
     if not charA or not charB then return false end
     local x0, y0, z0 = tonumber(charA:getX()) or 0, tonumber(charA:getY()) or 0, tonumber(charA:getZ()) or 0
@@ -1108,6 +1117,45 @@ function LivingWorldNPC.installSearchModeGuard()
     return true
 end
 
+function LivingWorldNPC.installFriendlyNpcSleepThreatGuard()
+    if LivingWorldNPC._installedFriendlyNpcSleepThreatGuard then return true end
+    if not (Events and Events.OnPlayerUpdate and type(Events.OnPlayerUpdate.Add) == "function") then
+        return false
+    end
+    LivingWorldNPC._installedFriendlyNpcSleepThreatGuard = true
+    Events.OnPlayerUpdate.Add(function(player)
+        if not player or LivingWorldNPC.isLivingSurvivorShell(player)
+            or type(player.getStats) ~= "function" then
+            return
+        end
+
+        local cX = tonumber(player:getX()) or 0
+        local cY = tonumber(player:getY()) or 0
+        local cZ = tonumber(player:getZ()) or 0
+        if not hasFriendlyNpcNearPlayer(player, cX, cY, cZ) then return end
+
+        local stats = player:getStats()
+        if not stats then return end
+        local rawVeryClose = (type(stats.getNumVeryCloseZombies) == "function" and tonumber(stats:getNumVeryCloseZombies())) or 0
+        local rawVisible = (type(stats.getNumVisibleZombies) == "function" and tonumber(stats:getNumVisibleZombies())) or 0
+        local rawChasing = (type(stats.getNumChasingZombies) == "function" and tonumber(stats:getNumChasingZombies())) or 0
+        if rawVeryClose <= 0 and rawVisible <= 0 and rawChasing <= 0 then return end
+
+        -- IsoPlayer.updateLOS counts nearby Living Survivor IsoZombie shells as real threats.
+        -- B42 exposes setters for visible/chasing counts, but no Lua setter for lastVeryCloseZombies.
+        local realVeryClose, realVisible, realChasing = countRealZombieThreatsNearPlayer(player, cX, cY, cZ)
+        pcall(function()
+            if type(stats.setNumVisibleZombies) == "function" then
+                stats:setNumVisibleZombies(realVisible)
+            end
+            if type(stats.setLastNumberChasingZombies) == "function" then
+                stats:setLastNumberChasingZombies(realChasing)
+            end
+        end)
+    end)
+    return true
+end
+
 function LivingWorldNPC.installProtectionHooks()
     if ProjectALife and ProjectALife.ActorRegistry then
         local reg = ProjectALife.ActorRegistry
@@ -1193,6 +1241,9 @@ function LivingWorldNPC.installProtectionHooks()
 
     if type(LivingWorldNPC.installSearchModeGuard) == "function" then
         LivingWorldNPC.installSearchModeGuard()
+    end
+    if type(LivingWorldNPC.installFriendlyNpcSleepThreatGuard) == "function" then
+        LivingWorldNPC.installFriendlyNpcSleepThreatGuard()
     end
 
     if not LivingWorldNPC._installedZombieUpdate and Events and Events.OnZombieUpdate and type(Events.OnZombieUpdate.Add) == "function" then
@@ -1474,6 +1525,11 @@ end
 function LivingWorldNPC.setNpcForceHostile(survivorId, enabled)
     if not survivorId then return false end
     local flag = (enabled == true)
+    local shell = LivingWorldNPC.companions and LivingWorldNPC.companions[survivorId] or nil
+    if shell and type(shell.getModData) == "function" then
+        local modData = shell:getModData()
+        if modData then modData.livingSurvivorHostile = flag end
+    end
     if type(LivingWorldNPC.setNpcAction) == "function" then
         if flag then
             LivingWorldNPC.setNpcAction(survivorId, "hostile_player", { silent = true })
@@ -2357,6 +2413,27 @@ local function hitZombieWithWeapon(char, targetZ, weapon, damageScale, isFirearm
     local damage = tonumber(damageScale) or 1.0
     local hitScaleValue = tonumber(hitScale) or 1.0
     damage = damage * hitScaleValue
+    local modData = type(char.getModData) == "function" and char:getModData() or nil
+    local survivorId = modData and modData.livingSurvivorId or nil
+    if survivorId then
+        local modifier
+        pcall(function()
+            local traits = type(char.getCharacterTraits) == "function" and char:getCharacterTraits() or nil
+            if traits and type(traits.getTraitDamageDealtReductionModifier) == "function" then
+                modifier = tonumber(traits:getTraitDamageDealtReductionModifier())
+            end
+        end)
+        if modifier then
+            damage = damage * math.max(0.0, math.min(1.0, modifier))
+        elseif type(LivingWorldNPC.getNpcNutrition) == "function" then
+            local nutrition = LivingWorldNPC.getNpcNutrition(survivorId)
+            local weight = nutrition and tonumber(nutrition.weight) or 80
+            if weight < 75 then
+                local thinPenalty = math.min(0.45, (75 - weight) * 0.0125)
+                damage = damage * math.max(0.55, 1.0 - thinPenalty)
+            end
+        end
+    end
     if groundAttack then
         -- B42 applies a 3x head-location split and 5x floor multiplier to
         -- ordinary floor hits. A bare-hands stomp uses its own damage formula
@@ -3054,7 +3131,16 @@ function LivingWorldNPC.finishZombieCombat(char, state)
     if data.livingWeaponStance then data.livingWeaponStance.aimWalk = false end
     data.livingDoorDetour = nil
     data.livingWindowSteerUntilMs = nil
-    if string.sub(data.livingAttackBumpType or "", 1, 11) == "ALifeAttack" then
+    -- Encerrar a busca por alvos nao deve abortar o ultimo golpe. Isso acontece
+    -- com frequencia quando o proprio golpe mata o zumbi. ActorLib encerra a
+    -- animacao ao receber BumpAnimFinished ou quando o prazo de seguranca vence.
+    local attackAnimActive = (tonumber(data.livingAttackAnimUntilMs) or 0) > getNowMs()
+    local attackBumpType = tostring(data.livingAttackBumpType or "")
+    local isCombatAttackAnim = string.sub(attackBumpType, 1, 11) == "ALifeAttack"
+        or attackBumpType == "ALifeHeelFinish"
+        or attackBumpType == "ALifeLongarmDischarge"
+        or attackBumpType == "ALifeSidearmDischarge"
+    if not attackAnimActive and isCombatAttackAnim then
         data.livingAttackAnimUntilMs = nil
         data.livingAttackAnimStartMs = nil
         data.livingAttackBumpType = nil
@@ -3302,7 +3388,10 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
         local bumpType = groundAttack
             and pickFloorAttackBumpType(loadout)
             or pickAttackBumpType(loadout, char.getModData and char:getModData() or nil)
-        triggerAttackAnim(char, bumpType, math.min(380, swingMs - 40))
+        -- Os clips de ataque da B42 duram cerca de 1s, e os golpes no chao
+        -- chegam a ~1.37s. O evento BumpAnimFinished termina a animacao antes
+        -- disso quando presente. Este prazo serve apenas como limite de seguranca.
+        triggerAttackAnim(char, bumpType, 1800)
 
         local hitWep = loadout.weapon or getBareHandsWeapon(char)
         local swingSound = nil

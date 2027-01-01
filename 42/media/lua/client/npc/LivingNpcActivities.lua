@@ -304,6 +304,70 @@ local function findNpcConsumptionItem(char, kind)
     return hasItem(char, predicate)
 end
 
+local function npcHasBodyDamage(char)
+    local hasBodyDamage = false
+    pcall(function()
+        hasBodyDamage = type(char.getBodyDamage) == "function" and char:getBodyDamage() ~= nil
+    end)
+    return hasBodyDamage
+end
+
+local function addNpcStat(char, stat, amount)
+    if not stat or (tonumber(amount) or 0) == 0 then return end
+    pcall(function()
+        local stats = type(char.getStats) == "function" and char:getStats() or nil
+        if stats and type(stats.add) == "function" then stats:add(stat, tonumber(amount) or 0) end
+    end)
+end
+
+local function consumeNpcFoodWithoutBodyDamage(char, item)
+    if not CharacterStat then return false end
+    local function read(method)
+        local ok, value = pcall(function()
+            return type(item[method]) == "function" and tonumber(item[method](item)) or 0
+        end)
+        return ok and (tonumber(value) or 0) or 0
+    end
+    addNpcStat(char, CharacterStat.HUNGER, read("getHungerChange"))
+    addNpcStat(char, CharacterStat.THIRST, read("getThirstChange"))
+    addNpcStat(char, CharacterStat.ENDURANCE, read("getEnduranceChange"))
+    addNpcStat(char, CharacterStat.STRESS, read("getStressChange"))
+    addNpcStat(char, CharacterStat.FATIGUE, read("getFatigueChange"))
+    local ok = pcall(function()
+        if type(item.UseAndSync) == "function" then
+            item:UseAndSync()
+        elseif type(item.Use) == "function" then
+            item:Use()
+        else
+            error("Food item has no consumption method")
+        end
+    end)
+    return ok
+end
+
+local function consumeNpcFluidWithoutBodyDamage(char, fluid, amount, percentage)
+    if not fluid or not CharacterStat then return false end
+    local consume
+    local ok = pcall(function()
+        consume = fluid:removeFluid(amount * percentage, true)
+    end)
+    if not ok or not consume then return false end
+    local function read(method)
+        local readOk, value = pcall(function()
+            return type(consume[method]) == "function" and tonumber(consume[method](consume)) or 0
+        end)
+        return readOk and (tonumber(value) or 0) or 0
+    end
+    addNpcStat(char, CharacterStat.THIRST, read("getThirstChange"))
+    addNpcStat(char, CharacterStat.HUNGER, read("getHungerChange"))
+    addNpcStat(char, CharacterStat.ENDURANCE, read("getEnduranceChange"))
+    addNpcStat(char, CharacterStat.STRESS, read("getStressChange"))
+    addNpcStat(char, CharacterStat.FATIGUE, read("getFatigueChange"))
+    addNpcStat(char, CharacterStat.BOREDOM, read("getUnhappyChange"))
+    addNpcStat(char, CharacterStat.UNHAPPINESS, read("getUnhappyChange"))
+    return true
+end
+
 local function consumeNpcItem(char, survivorId, item, kind)
     if not char or not item then return false end
     local inventory = type(char.getInventory) == "function" and char:getInventory() or nil
@@ -313,7 +377,15 @@ local function consumeNpcItem(char, survivorId, item, kind)
     end)
     if not stillInInventory then return false end
 
+    local realConsumption = (kind == "eat" and LivingWorldNPC.activateRealHungry == true)
+        or (kind == "drink" and LivingWorldNPC.activateRealThirst == true)
+    if not realConsumption then
+        return true, false
+    end
+
     local consumed = false
+    local consumedFraction = 1.0
+    local nutritionSnapshot = nil
     if kind == "drink" and getItemFluidContainer(item) then
         local fluid = getItemFluidContainer(item)
         local amount = 0
@@ -328,18 +400,41 @@ local function consumeNpcItem(char, survivorId, item, kind)
             end)
             local desiredAmount = math.max(amount * 0.25, thirst * 2)
             local percentage = math.max(0, math.min(1, desiredAmount / amount))
-            local ok, result = pcall(char.DrinkFluid, char, item, percentage)
-            consumed = ok and result == true
+            if LivingWorldNPC.activateRealHungry == true
+                and type(LivingWorldNPC.captureNpcNutritionIntake) == "function" then
+                local okSnapshot, snapshot = pcall(LivingWorldNPC.captureNpcNutritionIntake, item, percentage)
+                if okSnapshot then nutritionSnapshot = snapshot end
+            end
+            if npcHasBodyDamage(char) then
+                local ok, result = pcall(char.DrinkFluid, char, item, percentage)
+                consumed = ok and result == true
+            else
+                consumed = consumeNpcFluidWithoutBodyDamage(char, fluid, amount, percentage)
+            end
+            if consumed then consumedFraction = percentage end
         end
     elseif type(char.Eat) == "function" then
-        local ok, result = pcall(char.Eat, char, item, 1.0)
-        consumed = ok and result == true
+        if LivingWorldNPC.activateRealHungry == true
+            and type(LivingWorldNPC.captureNpcNutritionIntake) == "function" then
+            local okSnapshot, snapshot = pcall(LivingWorldNPC.captureNpcNutritionIntake, item, 1.0)
+            if okSnapshot then nutritionSnapshot = snapshot end
+        end
+        if npcHasBodyDamage(char) then
+            local ok, result = pcall(char.Eat, char, item, 1.0)
+            consumed = ok and result == true
+        else
+            consumed = consumeNpcFoodWithoutBodyDamage(char, item)
+        end
     end
 
+    if consumed and LivingWorldNPC.activateRealHungry == true
+        and type(LivingWorldNPC.recordNpcNutritionIntake) == "function" then
+        pcall(LivingWorldNPC.recordNpcNutritionIntake, survivorId, nutritionSnapshot or item, consumedFraction)
+    end
     if consumed and survivorId and type(LivingWorldNPC.saveNpcInventory) == "function" then
         pcall(LivingWorldNPC.saveNpcInventory, char, survivorId)
     end
-    return consumed
+    return consumed, consumed
 end
 
 local function clearConsumedActivityItemFromHands(char, state, item)
@@ -366,6 +461,171 @@ local function clearConsumedActivityItemFromHands(char, state, item)
             char:resetEquippedHandsModels()
         end
     end)
+end
+
+local function setCharacterHandModelOverride(char, fieldName, model)
+    if not char or type(fieldName) ~= "string" then return false end
+    local value = model ~= nil and tostring(model) or ""
+    if type(char) == "table" then
+        local ok = pcall(function() char[fieldName] = value end)
+        if not ok then return false end
+        local readOk, current = pcall(function() return char[fieldName] end)
+        return not readOk or tostring(current or "") == value
+    end
+
+    local setterName = fieldName == "overridePrimaryHandModel" and "setOverridePrimaryHandModel"
+        or fieldName == "overrideSecondaryHandModel" and "setOverrideSecondaryHandModel"
+        or nil
+    local vp = _G and _G["LivingViewpointTopDown"] or nil
+    local setter = setterName and vp and vp[setterName] or nil
+    if type(setter) == "function" then
+        local callOk, applied = pcall(setter, char, value)
+        return callOk and applied == true
+    end
+    return false
+end
+
+local function getCharacterHandModelOverride(char, fieldName)
+    if not char or type(fieldName) ~= "string" then return nil end
+    if type(char) == "table" then
+        local ok, value = pcall(function() return char[fieldName] end)
+        return ok and value or nil
+    end
+
+    local getterName = fieldName == "overridePrimaryHandModel" and "getOverridePrimaryHandModel"
+        or fieldName == "overrideSecondaryHandModel" and "getOverrideSecondaryHandModel"
+        or nil
+    local vp = _G and _G["LivingViewpointTopDown"] or nil
+    local getter = getterName and vp and vp[getterName] or nil
+    if type(getter) == "function" then
+        local callOk, value = pcall(getter, char)
+        if callOk then return value end
+    end
+    return nil
+end
+
+local function getItemStaticHandModel(item)
+    local staticModel = nil
+    pcall(function()
+        if type(item.getStaticModel) == "function" then
+            staticModel = tostring(item:getStaticModel() or "")
+        end
+    end)
+    if not staticModel or staticModel == "" then return nil end
+
+    -- Match ModelManager's filled-container hand model choice for bottles and cans.
+    pcall(function()
+        local fluid = type(item.getFluidContainer) == "function" and item:getFluidContainer() or nil
+        local ratio = fluid and type(fluid.getFilledRatio) == "function" and tonumber(fluid:getFilledRatio()) or 0
+        local worldStatic = type(item.getWorldStaticItem) == "function" and tostring(item:getWorldStaticItem() or "") or ""
+        local fluidModel = worldStatic ~= "" and (worldStatic .. "_Fluid") or ""
+        local manager = ScriptManager and ScriptManager.instance or nil
+        if ratio and ratio > 0.5 and fluidModel ~= "" and manager
+            and type(manager.getModelScript) == "function" and manager:getModelScript(fluidModel) then
+            staticModel = fluidModel
+        end
+    end)
+    return staticModel
+end
+
+local function captureConsumptionItemVisualState(char, state)
+    if not char or not state or state.npcActivityConsumptionModelCaptured then return end
+    state.npcActivityOriginalOverridePrimary = nil
+    state.npcActivityOriginalOverrideSecondary = nil
+    state.npcActivityOriginalOverridePrimary = getCharacterHandModelOverride(char, "overridePrimaryHandModel")
+    state.npcActivityOriginalOverrideSecondary = getCharacterHandModelOverride(char, "overrideSecondaryHandModel")
+    state.npcActivityPreviousHideWeaponModel = type(char.isHideWeaponModel) == "function" and char:isHideWeaponModel() or false
+    state.npcActivityPreviousHideHandL = type(char.isHideEquippedHandL) == "function" and char:isHideEquippedHandL() or false
+    state.npcActivityPreviousHideHandR = type(char.isHideEquippedHandR) == "function" and char:isHideEquippedHandR() or false
+    state.npcActivityConsumptionModelCaptured = true
+end
+
+local function refreshConsumptionItemModel(char, state)
+    if not char or not state or state.npcActivityConsumptionModelRefreshPending ~= true
+        or nowMs() < (state.npcActivityConsumptionModelRefreshAtMs or 0) then
+        return
+    end
+    local activeModel = true
+    if type(char.hasActiveModel) == "function" then
+        local ok, active = pcall(char.hasActiveModel, char)
+        activeModel = ok and active == true
+    end
+    if not activeModel then
+        state.npcActivityConsumptionModelRefreshAtMs = nowMs() + 250
+        return
+    end
+    pcall(function()
+        if type(char.resetEquippedHandsModels) == "function" then
+            char:resetEquippedHandsModels()
+        elseif type(char.resetModelNextFrame) == "function" then
+            char:resetModelNextFrame()
+        end
+    end)
+    state.npcActivityConsumptionModelRefreshPending = nil
+    state.npcActivityConsumptionModelRefreshAtMs = nil
+end
+
+local function applyConsumptionItemModel(char, state, item)
+    local activityId = state and state.npcActivityId or nil
+    if not char or not state or not item or (activityId ~= "eat" and activityId ~= "drink") then return false end
+    local staticModel = getItemStaticHandModel(item)
+    if not staticModel then return false end
+
+    captureConsumptionItemVisualState(char, state)
+
+    local modelField = activityId == "drink" and "overrideSecondaryHandModel" or "overridePrimaryHandModel"
+    local otherField = activityId == "drink" and "overridePrimaryHandModel" or "overrideSecondaryHandModel"
+    local eatType = type(item.getEatType) == "function" and tostring(item:getEatType() or "") or ""
+    local foodType = eatType
+    if activityId == "drink" then
+        if foodType == "" then foodType = "bottle" end
+    else
+        if eatType == "Can" then
+            foodType = "can"
+        elseif eatType == "Candrink" or eatType == "Popcan" then
+            foodType = "drink"
+        elseif eatType == "EatBox" then
+            foodType = "eatBox"
+        elseif eatType == "Plate" then
+            foodType = "NoSpoon"
+        elseif eatType == "2handbowl" then
+            foodType = "bowl"
+        end
+    end
+    pcall(function()
+        if foodType ~= "" then
+            char:setVariable("FoodType", foodType)
+        elseif type(char.clearVariable) == "function" then
+            char:clearVariable("FoodType")
+        else
+            char:setVariable("FoodType", "")
+        end
+    end)
+    local currentModel = getCharacterHandModelOverride(char, modelField)
+    if state.npcActivityConsumptionModel == staticModel and tostring(currentModel or "") == staticModel then
+        refreshConsumptionItemModel(char, state)
+        return true
+    end
+    local applied = setCharacterHandModelOverride(char, otherField, nil)
+        and setCharacterHandModelOverride(char, modelField, staticModel)
+    if not applied then return false end
+
+    pcall(function()
+        if type(char.setPrimaryHandItem) == "function" then char:setPrimaryHandItem(nil) end
+        if type(char.setSecondaryHandItem) == "function" then char:setSecondaryHandItem(nil) end
+        if type(char.setHideEquippedHandL) == "function" then char:setHideEquippedHandL(false) end
+        if type(char.setHideEquippedHandR) == "function" then char:setHideEquippedHandR(false) end
+        if type(char.setHideWeaponModel) == "function" then char:setHideWeaponModel(false) end
+        if type(char.resetEquippedHandsModels) == "function" then
+            char:resetEquippedHandsModels()
+        elseif type(char.resetModelNextFrame) == "function" then
+            char:resetModelNextFrame()
+        end
+    end)
+    state.npcActivityConsumptionModel = staticModel
+    state.npcActivityConsumptionModelRefreshPending = true
+    state.npcActivityConsumptionModelRefreshAtMs = nowMs() + 100
+    return true
 end
 
 local function hasTag(item, tagName)
@@ -1482,7 +1742,7 @@ function LivingWorldNPC.getForagingFocusCategories(survivorId)
     return out
 end
 
-local function isZombieNearbyForScavenge(char, maxDist)
+function LivingWorldNPC.isZombieNearbyForScavenge(char, maxDist)
     if not char then return false end
     local r = tonumber(maxDist) or 9.0
     local cell = type(getCell) == "function" and getCell() or nil
@@ -3301,6 +3561,9 @@ local activityBehaviors = {
         onStart = function(char, state, _, target)
             equipActivityItem(char, state, target)
         end,
+        onUpdate = function(char, state, _, target)
+            applyConsumptionItemModel(char, state, target)
+        end,
         onStop = function(char, state, _, target)
             if not state or state.npcActivityCompleted ~= true then return end
             local sid = getCharSurvivorId(char)
@@ -3309,10 +3572,12 @@ local activityBehaviors = {
                 itemName = tostring((target.getDisplayName and target:getDisplayName())
                     or (target.getName and target:getName()) or itemName)
             end)
-            if consumeNpcItem(char, sid, target, "eat") then
+            local actionOk, actuallyConsumed = consumeNpcItem(char, sid, target, "eat")
+            if actionOk then
                 clearConsumedActivityItemFromHands(char, state, target)
                 if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
-                    pcall(LivingWorldNPC.sayNpcOverhead, sid, "Comeu " .. itemName .. ".")
+                    local message = actuallyConsumed and ("Comeu " .. itemName .. ".") or ("Simulou comer " .. itemName .. ".")
+                    pcall(LivingWorldNPC.sayNpcOverhead, sid, message)
                 end
             elseif sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
                 pcall(LivingWorldNPC.sayNpcOverhead, sid, "N" .. C_a_tilde .. "o conseguiu comer o item do invent" .. C_a_acute .. "rio.")
@@ -3328,6 +3593,9 @@ local activityBehaviors = {
         onStart = function(char, state, _, target)
             equipActivityItem(char, state, target)
         end,
+        onUpdate = function(char, state, _, target)
+            applyConsumptionItemModel(char, state, target)
+        end,
         onStop = function(char, state, _, target)
             if not state or state.npcActivityCompleted ~= true then return end
             local sid = getCharSurvivorId(char)
@@ -3336,10 +3604,12 @@ local activityBehaviors = {
                 itemName = tostring((target.getDisplayName and target:getDisplayName())
                     or (target.getName and target:getName()) or itemName)
             end)
-            if consumeNpcItem(char, sid, target, "drink") then
+            local actionOk, actuallyConsumed = consumeNpcItem(char, sid, target, "drink")
+            if actionOk then
                 clearConsumedActivityItemFromHands(char, state, target)
                 if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
-                    pcall(LivingWorldNPC.sayNpcOverhead, sid, "Bebeu " .. itemName .. ".")
+                    local message = actuallyConsumed and ("Bebeu " .. itemName .. ".") or ("Simulou beber " .. itemName .. ".")
+                    pcall(LivingWorldNPC.sayNpcOverhead, sid, message)
                 end
             elseif sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
                 pcall(LivingWorldNPC.sayNpcOverhead, sid, "N" .. C_a_tilde .. "o conseguiu beber o item do invent" .. C_a_acute .. "rio.")
@@ -3470,10 +3740,20 @@ local activityBehaviors = {
     dance = {
         condition = function() return true end,
         getBumpType = function(params)
-            if string.lower(tostring(params.danceType or "hiphop")) == "gangnam" then
-                return "ALifeGangnamStyle"
-            end
-            return "ALifeDance"
+            local bumpTypes = {
+                hiphop = "ALifeDance",
+                gangnam = "ALifeGangnamStyle",
+                thriller = "ALifeThriller",
+                snake = "ALifeSnakeHipHop",
+                headspin = "ALifeHeadspin",
+                breakdance_freeze = "ALifeBreakdanceFreeze",
+                twerk = "ALifeTwerk",
+                breakdance_1990 = "ALifeBreakdance1990",
+                flair = "ALifeFlair",
+                flying_kick = "ALifeFlyingKick",
+                hurricane_kick = "ALifeHurricaneKick"
+            }
+            return bumpTypes[string.lower(tostring(params.danceType or "hiphop"))] or "ALifeDance"
         end
     },
     wash_sink = {
@@ -3499,7 +3779,7 @@ local activityBehaviors = {
             local outside = nil
             pcall(function() if square and square.isOutside then outside = square:isOutside() end end)
             if outside == false then return nil, "requer " .. C_a_acute .. "rea externa" end
-            if isZombieNearbyForScavenge(char, 9.0) then
+            if LivingWorldNPC.isZombieNearbyForScavenge(char, 9.0) then
                 return nil, "zumbi pr" .. C_o_acute .. "ximo"
             end
             return true
@@ -3533,7 +3813,7 @@ local activityBehaviors = {
         onUpdate = function(char, state, params)
             local sid = getCharSurvivorId(char)
             local md = char.getModData and char:getModData() or nil
-            if isZombieNearbyForScavenge(char, 9.0) then
+            if LivingWorldNPC.isZombieNearbyForScavenge(char, 9.0) then
                 if md then md.isCrouching = false end
                 if sid then
                     LivingWorldNPC.stopNpcActivity(sid, state)
@@ -3802,6 +4082,97 @@ local activityBehaviors = {
                     end
                 end
             end)
+        end,
+        onUpdate = function(char, state, _, target)
+            local tv = (type(target) == "table" and target.object) or nil
+            if not tv or type(tv.getDeviceData) ~= "function" then return end
+            local seated = false
+            pcall(function()
+                seated = char:getVariableBoolean("SittingOnFurniture")
+                    or char:getVariableBoolean("SitOnFurnitureStarted")
+            end)
+            if not seated then return end
+
+            local dd = nil
+            pcall(function() dd = tv:getDeviceData() end)
+            if not dd then return end
+
+            local gameTime = nil
+            pcall(function() gameTime = getGameTime():getWorldAgeHours() end)
+            gameTime = tonumber(gameTime)
+            if not gameTime then return end
+
+            local data = state.watchTvData
+            if not data then
+                data = { nextTuneAt = gameTime }
+                state.watchTvData = data
+            end
+            if gameTime < (data.nextTuneAt or 0) then return end
+
+            -- RadioScriptManager only includes channels with a current broadcast here.
+            -- Empty channels have no airing broadcast and would leave the TV black.
+            local candidates = {}
+            pcall(function()
+                local manager = RadioScriptManager and RadioScriptManager.getInstance and RadioScriptManager.getInstance()
+                local channels = manager and manager:getChannelsList() or nil
+                if channels then
+                    for i = 0, channels:size() - 1 do
+                        local channel = channels:get(i)
+                        local isTv = channel and channel.IsTv and channel:IsTv()
+                        local broadcast = channel and channel.getAiringBroadcast and channel:getAiringBroadcast()
+                        local frequency = channel and channel.GetFrequency and tonumber(channel:GetFrequency()) or nil
+                        if isTv and broadcast and frequency then
+                            local minChannel = type(dd.getMinChannelRange) == "function" and tonumber(dd:getMinChannelRange()) or frequency
+                            local maxChannel = type(dd.getMaxChannelRange) == "function" and tonumber(dd:getMaxChannelRange()) or frequency
+                            if frequency >= minChannel and frequency <= maxChannel then
+                                candidates[#candidates + 1] = { channel = channel, broadcast = broadcast, frequency = frequency }
+                            end
+                        end
+                    end
+                end
+            end)
+
+            if #candidates > 0 then
+                local selected = candidates[ZombRand(#candidates) + 1]
+                pcall(function() dd:setChannel(selected.frequency) end)
+
+                -- TV lesson lines use the same interaction codes as radio lessons.
+                -- The game awards 50 XP per code amount, capped by LevelForMediaXPCutoff.
+                local line = nil
+                local lessonKey = tostring(selected.frequency)
+                pcall(function()
+                    local broadcast = selected.broadcast
+                    if broadcast then
+                        if broadcast.getCurrentLine then line = broadcast:getCurrentLine() end
+                        if broadcast.getCurrentLineNumber then
+                            lessonKey = lessonKey .. ":" .. tostring(broadcast:getCurrentLineNumber())
+                        end
+                    end
+                end)
+                local effects = nil
+                pcall(function() effects = line and line.getEffectsString and line:getEffectsString() end)
+                local skills = { CRP = "Carpintaria", COO = "Culinaria" }
+                local sid = getCharSurvivorId(char)
+                data.seenLessonLines = data.seenLessonLines or {}
+                if type(effects) == "string" and not data.seenLessonLines[lessonKey]
+                    and sid and type(LivingWorldNPC.addNpcSkillXp) == "function" then
+                    data.seenLessonLines[lessonKey] = true
+                    local npcSkills = type(LivingWorldNPC.getNpcSkills) == "function" and LivingWorldNPC.getNpcSkills(sid) or nil
+                    local cutoff = tonumber(SandboxVars and SandboxVars.LevelForMediaXPCutoff) or 3
+                    for code, skill in pairs(skills) do
+                        local operator, amount = string.match(effects, code .. "([+-=])([%d%.]+)")
+                        if operator and amount and (not npcSkills or (tonumber(npcSkills[skill]) or 0) < cutoff) then
+                            local xp = tonumber(amount) or 0
+                            if operator == "-" then xp = -xp end
+                            if xp > 0 then pcall(LivingWorldNPC.addNpcSkillXp, sid, skill, xp * 50) end
+                        end
+                    end
+                end
+            end
+            data.nextTuneAt = gameTime + (1 / 60)
+        end,
+        onStop = function(_, state)
+            if state then state.watchTvData = nil end
         end
     },
     cook = {
@@ -4507,7 +4878,12 @@ function LivingWorldNPC.setNpcActivityParams(survivorId, activityId, values)
     if definition.id == "exercise" then config.params.exerciseType = exerciseType end
     if definition.id == "dance" then
         local danceType = string.lower(tostring(config.params.danceType or "hiphop"))
-        config.params.danceType = (danceType == "gangnam") and "gangnam" or "hiphop"
+        local validDanceTypes = {
+            hiphop = true, gangnam = true, thriller = true, snake = true,
+            headspin = true, breakdance_freeze = true, twerk = true,
+            breakdance_1990 = true, flair = true, flying_kick = true, hurricane_kick = true
+        }
+        config.params.danceType = validDanceTypes[danceType] and danceType or "hiphop"
     end
     LivingSurvivorData.syncToSave(survivor)
     return true
@@ -4562,6 +4938,31 @@ function LivingWorldNPC.stopNpcActivity(survivorId, state)
                 if char.resetEquippedHandsModels then char:resetEquippedHandsModels() end
             end)
         end
+        if state.npcActivityConsumptionModelCaptured then
+            pcall(function()
+                setCharacterHandModelOverride(char, "overridePrimaryHandModel", state.npcActivityOriginalOverridePrimary)
+                setCharacterHandModelOverride(char, "overrideSecondaryHandModel", state.npcActivityOriginalOverrideSecondary)
+                if type(char.setHideWeaponModel) == "function" then
+                    char:setHideWeaponModel(state.npcActivityPreviousHideWeaponModel == true)
+                end
+                if type(char.setHideEquippedHandL) == "function" then
+                    char:setHideEquippedHandL(state.npcActivityPreviousHideHandL == true)
+                end
+                if type(char.setHideEquippedHandR) == "function" then
+                    char:setHideEquippedHandR(state.npcActivityPreviousHideHandR == true)
+                end
+                if type(char.clearVariable) == "function" then
+                    char:clearVariable("FoodType")
+                else
+                    char:setVariable("FoodType", "")
+                end
+                if type(char.resetEquippedHandsModels) == "function" then
+                    char:resetEquippedHandsModels()
+                elseif type(char.resetModelNextFrame) == "function" then
+                    char:resetModelNextFrame()
+                end
+            end)
+        end
         if ActorLib and type(ActorLib.clearPoseLock) == "function" then
             pcall(ActorLib.clearPoseLock, char)
         end
@@ -4580,6 +4981,13 @@ function LivingWorldNPC.stopNpcActivity(survivorId, state)
     state.npcActivityPreviousPrimaryHandItem = nil
     state.npcActivityPreviousSecondaryHandItem = nil
     state.npcActivityHandCaptured = nil
+    state.npcActivityOriginalOverridePrimary = nil
+    state.npcActivityOriginalOverrideSecondary = nil
+    state.npcActivityPreviousHideWeaponModel = nil
+    state.npcActivityPreviousHideHandL = nil
+    state.npcActivityPreviousHideHandR = nil
+    state.npcActivityConsumptionModelCaptured = nil
+    state.npcActivityConsumptionModel = nil
     state.npcActivityRestCleared = nil
     if not state.npcActivityCompleted then
         state.npcSelfTreatFollowupBandage = nil
@@ -4925,26 +5333,30 @@ equipActivityItem = function(char, state, item)
         end
     end)
     local wantSecondary = isTwoHand and item or nil
-    if currentPrimary == item and currentSecondary == wantSecondary then return end
-    if not state.npcActivityHandCaptured then
+    local isConsumption = state.npcActivityId == "eat" or state.npcActivityId == "drink"
+    if isConsumption then captureConsumptionItemVisualState(char, state) end
+    if not state.npcActivityHandCaptured and (isConsumption or currentPrimary ~= item or currentSecondary ~= wantSecondary) then
         state.npcActivityPreviousPrimaryHandItem = currentPrimary
         state.npcActivityPreviousSecondaryHandItem = currentSecondary
         state.npcActivityHandCaptured = true
     end
-    pcall(function()
-        if type(char.setHideEquippedHandL) == "function" then char:setHideEquippedHandL(false) end
-        if type(char.setHideEquippedHandR) == "function" then char:setHideEquippedHandR(false) end
-        if type(char.setHideWeaponModel) == "function" then char:setHideWeaponModel(false) end
-        char:setPrimaryHandItem(item)
-        if type(char.setSecondaryHandItem) == "function" then
-            char:setSecondaryHandItem(wantSecondary)
-        end
-        if char.resetEquippedHandsModels then
-            char:resetEquippedHandsModels()
-        elseif char.resetModelNextFrame then
-            char:resetModelNextFrame()
-        end
-    end)
+    if currentPrimary ~= item or currentSecondary ~= wantSecondary then
+        pcall(function()
+            if type(char.setHideEquippedHandL) == "function" then char:setHideEquippedHandL(false) end
+            if type(char.setHideEquippedHandR) == "function" then char:setHideEquippedHandR(false) end
+            if type(char.setHideWeaponModel) == "function" then char:setHideWeaponModel(false) end
+            char:setPrimaryHandItem(item)
+            if type(char.setSecondaryHandItem) == "function" then
+                char:setSecondaryHandItem(wantSecondary)
+            end
+            if char.resetEquippedHandsModels then
+                char:resetEquippedHandsModels()
+            elseif char.resetModelNextFrame then
+                char:resetModelNextFrame()
+            end
+        end)
+    end
+    applyConsumptionItemModel(char, state, item)
 end
 
 local function beginActivity(char, survivorId, survivor, state, definition, params, target)

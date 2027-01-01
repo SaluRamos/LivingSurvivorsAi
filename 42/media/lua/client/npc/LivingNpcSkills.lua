@@ -427,9 +427,28 @@ function LivingWorldNPC.getNpcMovementModifiers(survivorId)
     local agil = math.max(0, math.min(10, tonumber(skills["Agilidade"]) or 0))
     local disc = math.max(0, math.min(10, tonumber(skills["Discricao"]) or 0))
     local furt = math.max(0, math.min(10, tonumber(skills["Furtividade"]) or 0))
+    local weight = 80
+    if survivorId and type(LivingWorldNPC.getNpcNutrition) == "function" then
+        local nutrition = LivingWorldNPC.getNpcNutrition(survivorId)
+        if nutrition then weight = tonumber(nutrition.weight) or weight end
+    end
+    local weightSpeed = 1.0
+    if weight >= 120 then
+        weightSpeed = 0.82
+    elseif weight >= 100 then
+        weightSpeed = 0.85
+    elseif weight > 85 then
+        weightSpeed = 0.99
+    elseif weight <= 50 then
+        weightSpeed = 0.82
+    elseif weight <= 65 then
+        weightSpeed = 0.90
+    elseif weight < 75 then
+        weightSpeed = 0.97
+    end
     return {
-        runSpeed = 1.02 + (corr * 0.018),
-        walkSpeed = 1.02 + (agil * 0.018),
+        runSpeed = (1.02 + (corr * 0.018)) * weightSpeed,
+        walkSpeed = (1.02 + (agil * 0.018)) * math.max(weightSpeed, 0.90),
         standAttractRadius = math.max(10.0, 18.0 - (disc * 0.6)),
         crouchAttractRadius = math.max(2.5, 9.0 - (furt * 0.5) - (disc * 0.3)),
     }

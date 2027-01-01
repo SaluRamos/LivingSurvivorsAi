@@ -5,6 +5,7 @@
 --]]
 
 require "LivingJSON"
+require "LivingKeybinds"
 require "LivingRoster"
 require "LivingSurvivorData"
 local ActorLib = require "npc/LivingNpcActorLib"
@@ -581,9 +582,16 @@ function LivingWorldNPC.maintainHumanPosture(shell, isMoving, isRunning, isSprin
         if LivingWorldNPC.isTraversingFenceOrWindow(shell) then
             safeCall(shell, "setRunning", false)
             safeCall(shell, "setSprinting", false)
-            safeSetVar(shell, "ClimbFenceOutcome", "success")
+            local fenceFailureActive = md and tonumber(md.livingFenceFailUntilMs)
+                and getNowMs() < tonumber(md.livingFenceFailUntilMs) or false
+            pcall(function()
+                fenceFailureActive = fenceFailureActive
+                    or (type(shell.getVariableString) == "function" and shell:getVariableString("ClimbFenceOutcome") == "fall")
+                    or (type(shell.getVariableBoolean) == "function" and shell:getVariableBoolean("ClimbFenceFlopped"))
+            end)
+            safeSetVar(shell, "ClimbFenceOutcome", fenceFailureActive and "fall" or "success")
             safeSetVar(shell, "ClimbWindowOutcome", "success")
-            safeSetVar(shell, "ClimbFenceFlopped", false)
+            safeSetVar(shell, "ClimbFenceFlopped", fenceFailureActive == true)
             safeSetVar(shell, "ClimbWindowFlopped", false)
             safeSetVar(shell, "ALifeActor", true)
             return
@@ -1541,7 +1549,45 @@ local function startScriptedTraversal(shell, dir, fromSq, toSq, opts)
     return true
 end
 
+local function getNpcFenceWeightFailChance(shell)
+    local md = shell and type(shell.getModData) == "function" and shell:getModData() or nil
+    local survivorId = md and md.livingSurvivorId or nil
+    if not survivorId or type(LivingWorldNPC.getNpcNutrition) ~= "function" then return 0 end
+    local nutrition = LivingWorldNPC.getNpcNutrition(survivorId)
+    local weight = nutrition and tonumber(nutrition.weight) or 80
+    if weight >= 100 then return 20 end
+    if weight > 85 then return 10 end
+    if weight <= 65 then return 30 end
+    return 0
+end
+
+local function rollNpcFenceWeightFailure(shell)
+    local chance = getNpcFenceWeightFailChance(shell)
+    if chance <= 0 then return false end
+    local roll = 100
+    if type(ZombRand) == "function" then
+        roll = tonumber(ZombRand(100)) or roll
+    else
+        roll = math.random(0, 99)
+    end
+    return roll < chance
+end
+
+local function markNpcFenceWeightFailure(shell, md)
+    local now = getNowMs()
+    md.livingFenceFailUntilMs = now + 1800
+    md.livingFenceCooldownUntilMs = now + 3500
+    safeSetVar(shell, "ClimbFenceOutcome", "fall")
+    safeSetVar(shell, "ClimbFenceFlopped", true)
+    safeSetVar(shell, "ALifeActor", true)
+end
+
 function LivingWorldNPC.startNpcTallWallClimb(shell, dir, fromSq, toSq, climbId, edgeKey)
+    if shell and rollNpcFenceWeightFailure(shell) then
+        local md = type(shell.getModData) == "function" and shell:getModData() or nil
+        if md then markNpcFenceWeightFailure(shell, md) end
+        return true
+    end
     return startScriptedTraversal(shell, dir, fromSq, toSq, {
         kind = "wall",
         poseMode = "climb_wall",
@@ -2313,7 +2359,7 @@ function LivingWorldNPC.setFollowOrder(survivorId, shouldFollow)
     return true
 end
 
-LivingWorldNPC.FOLLOW_TOGGLE_KEY = (Keyboard and Keyboard.KEY_N) or 49
+LivingWorldNPC.FOLLOW_TOGGLE_KEY = LivingKeybinds.getKeyCode("follow")
 
 function LivingWorldNPC.toggleFollowOrderShortcut()
     local targetIds = {}
@@ -2347,7 +2393,7 @@ function LivingWorldNPC.toggleFollowOrderShortcut()
     if #targetIds == 0 then
         local p = type(getPlayer) == "function" and getPlayer() or nil
         if p and type(p.Say) == "function" then
-            pcall(p.Say, p, "Nenhum NPC ativo para alternar Seguir (use F8).")
+            pcall(p.Say, p, "Nenhum NPC ativo para alternar Seguir. Abra a lista de NPCs com [" .. LivingKeybinds.getKeyLabel("openNpcList") .. "].")
         end
         return false
     end
@@ -2367,12 +2413,17 @@ function LivingWorldNPC.toggleFollowOrderShortcut()
 
     local p = type(getPlayer) == "function" and getPlayer() or nil
     if p and type(p.Say) == "function" then
-        pcall(p.Say, p, nextFollow and "NPCs: Seguir ATIVADO [N]" or "NPCs: Seguir DESATIVADO [N]")
+        local keyLabel = LivingKeybinds.getKeyLabel("follow")
+        local message = nextFollow
+            and ("NPCs: Seguir ATIVADO [" .. keyLabel .. "]")
+            or ("NPCs: Seguir DESATIVADO [" .. keyLabel .. "]")
+        pcall(p.Say, p, message)
     end
     return true
 end
 
 local function onFollowShortcutKeyPressed(key)
+    LivingWorldNPC.FOLLOW_TOGGLE_KEY = LivingKeybinds.getKeyCode("follow") or LivingWorldNPC.FOLLOW_TOGGLE_KEY
     if key ~= LivingWorldNPC.FOLLOW_TOGGLE_KEY then return end
     if type(isGamePaused) == "function" then
         local ok, paused = pcall(isGamePaused)

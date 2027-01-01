@@ -174,6 +174,21 @@ public final class Api {
         return chr.overrideSecondaryHandModel != null ? chr.overrideSecondaryHandModel : "";
     }
 
+    public static String getOverridePrimaryHandModel(zombie.characters.IsoGameCharacter chr) {
+        if (chr == null) {
+            return "";
+        }
+        return chr.overridePrimaryHandModel != null ? chr.overridePrimaryHandModel : "";
+    }
+
+    public static boolean setOverridePrimaryHandModel(zombie.characters.IsoGameCharacter chr, String model) {
+        if (chr == null) {
+            return false;
+        }
+        chr.overridePrimaryHandModel = (model != null && !model.isEmpty()) ? model : null;
+        return true;
+    }
+
     public static boolean setOverrideSecondaryHandModel(zombie.characters.IsoGameCharacter chr, String model) {
         if (chr == null) {
             return false;

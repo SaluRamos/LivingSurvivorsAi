@@ -1,4 +1,5 @@
 -- Aplica somente ações permitidas e já validadas pelo Bridge.
+require "LivingNpcSettings"
 LivingNpcActionDispatcher = LivingNpcActionDispatcher or {}
 
 local ACTIVITY_BY_ACTION = {
@@ -21,6 +22,9 @@ end
 function LivingNpcActionDispatcher.apply(npcId, actionId, actionArgs)
     if not npcId then return false, "NPC sem identificador" end
     local action = string.upper(tostring(actionId or "NONE"))
+    local switches = LivingNpcSettings.get().llmActionSwitches
+    local permission = action == "HEAL" and "TREAT_INJURIES" or action
+    if switches[permission] == false then return false, "Acao da LLM desativada no mod" end
     local args = type(actionArgs) == "table" and actionArgs or {}
 
     if action == "EAT" or action == "DRINK" then

@@ -1,7 +1,7 @@
 --[[
     Living Survivors AI (Fork) - Project Zomboid Build 42
     Arquivo: 42/media/lua/client/LivingTeleportUI.lua
-    Descricao: Tecla F8 abre janela perguntando qual NPC da lista do servidor
+    Descricao: Atalho de LivingKeybinds.lua abre janela perguntando qual NPC da lista do servidor
                (living_npc_roster.json) deve ser spawnado ao lado do jogador.
 --]]
 
@@ -10,18 +10,21 @@ require "ISUI/ISCollapsableWindow"
 require "ISUI/ISScrollingListBox"
 require "ISUI/ISButton"
 require "ISUI/ISLabel"
+require "LivingKeybinds"
 require "LivingRoster"
 require "LivingWorldNPC"
+require "LivingSurvivorData"
 require "LivingNpcDetailsUI"
 
 LivingTeleportUI = LivingTeleportUI or {}
-LivingTeleportUI.TOGGLE_KEY = (Keyboard and Keyboard.KEY_F8) or 66
+LivingTeleportUI.OPEN_LIST_KEY = LivingKeybinds.getKeyCode("openNpcList")
 LivingTeleportUI.window = nil
 
 local C_a_acute = string.char(225)
 local C_a_tilde = string.char(227)
 local C_e_acute = string.char(233)
 local C_e_circ  = string.char(234)
+local C_u_acute = string.char(250)
 
 local function showPlayerMessage(player, message)
     print("[LivingTeleportUI] " .. tostring(message))
@@ -88,9 +91,31 @@ local function teleportPlayerToNpc(npc, window)
         return true
     end
 
-    local tx = tonumber(npc.x)
-    local ty = tonumber(npc.y)
-    local tz = math.floor(tonumber(npc.z) or 0)
+    -- The roster coordinates are the initial spawn. Prefer the persisted world
+    -- position when the actor is outside the loaded cell or has not been restored.
+    local savedPos = nil
+    if LivingSurvivorData and type(LivingSurvivorData.getOrCreateSurvivor) == "function" then
+        local survivor = LivingSurvivorData.getOrCreateSurvivor(npc.id)
+        savedPos = survivor and survivor.worldPos or nil
+    end
+
+    local tx, ty, tz
+    local usedLastKnownPosition = false
+    if type(savedPos) == "table" then
+        local savedX = tonumber(savedPos.x)
+        local savedY = tonumber(savedPos.y)
+        if savedX and savedY and not (savedX == 0 and savedY == 0) then
+            tx = savedX
+            ty = savedY
+            tz = math.floor(tonumber(savedPos.z) or 0)
+            usedLastKnownPosition = true
+        end
+    end
+    if not tx or not ty then
+        tx = tonumber(npc.x)
+        ty = tonumber(npc.y)
+        tz = math.floor(tonumber(npc.z) or 0)
+    end
     if not tx or not ty or (tx == 0 and ty == 0) then
         report("O NPC n" .. C_a_tilde .. "o est" .. C_a_acute .. " no mundo e o roster n" .. C_a_tilde .. "o tem coordenadas v" .. C_a_acute .. "lidas para cri" .. C_a_acute .. "-lo.")
         return false
@@ -102,7 +127,11 @@ local function teleportPlayerToNpc(npc, window)
         if player.getVehicle and player:getVehicle() then player:getVehicle():exit(player) end
     end)
     LivingWorldNPC.moveCharacterInstant(player, tx, ty, tz)
-    report("Carregando a " .. C_a_acute .. "rea de " .. tostring(npc.fullname or "NPC") .. " para criar o NPC...")
+    if usedLastKnownPosition then
+        report("Carregando o " .. C_u_acute .. "ltimo local conhecido de " .. tostring(npc.fullname or "NPC") .. " para encontrar o NPC...")
+    else
+        report("Carregando o local de spawn de " .. tostring(npc.fullname or "NPC") .. " para criar o NPC...")
+    end
 
     local attempts = 0
     local maxAttempts = 600
@@ -114,6 +143,22 @@ local function teleportPlayerToNpc(npc, window)
         local cell = type(getCell) == "function" and getCell() or nil
         local square = cell and cell:getGridSquare(px, py, pz) or nil
         if square and math.abs(px - math.floor(tx)) <= 2 and math.abs(py - math.floor(ty)) <= 2 then
+            local loadedNpc = LivingWorldNPC.findExistingCompanion(npc.id)
+            if loadedNpc and not loadedNpc:isDead() then
+                local npcSquare = LivingWorldNPC.findStandableNearCharacter(loadedNpc, 1)
+                if npcSquare then
+                    LivingWorldNPC.moveCharacterInstant(player, npcSquare:getX() + 0.5, npcSquare:getY() + 0.5, npcSquare:getZ())
+                    cancelPendingTeleport()
+                    report("Voc" .. C_e_circ .. " est" .. C_a_acute .. " ao lado de " .. tostring(npc.fullname or "NPC") .. ".")
+                    return
+                end
+                if attempts >= maxAttempts then
+                    cancelPendingTeleport()
+                    report("N" .. C_a_tilde .. "o encontrei um quadrado livre ao lado de " .. tostring(npc.fullname or "NPC") .. ".")
+                end
+                return
+            end
+
             local spawned, statusOrErr = LivingWorldNPC.spawnNpcBesidePlayer(player, npc.id)
             if spawned then
                 cancelPendingTeleport()
@@ -465,7 +510,7 @@ end
 
 function SpawnWindow:new(x, y, width, height)
     local o = ISCollapsableWindow.new(self, x, y, width, height)
-    o.title = "Living Survivors - Spawnar / Teleportar (F8)"
+    o.title = "Living Survivors - Lista de NPCs (" .. LivingKeybinds.getKeyLabel("openNpcList") .. ")"
     o.resizable = true
     o.pin = true
     o.backgroundColor = { r = 0.04, g = 0.05, b = 0.08, a = 0.94 }
@@ -528,7 +573,8 @@ function LivingTeleportUI.toggleWindow()
 end
 
 local function onKeyPressed(key)
-    if key ~= LivingTeleportUI.TOGGLE_KEY then return end
+    LivingTeleportUI.OPEN_LIST_KEY = LivingKeybinds.getKeyCode("openNpcList") or LivingTeleportUI.OPEN_LIST_KEY
+    if key ~= LivingTeleportUI.OPEN_LIST_KEY then return end
     local player = getSpecificPlayer and getSpecificPlayer(0) or getPlayer()
     if not player then return end
     LivingTeleportUI.toggleWindow()

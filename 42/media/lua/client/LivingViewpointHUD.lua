@@ -3,11 +3,12 @@
     Arquivo: 42/media/lua/client/LivingViewpointHUD.lua
     Descricao: HUD de interacao em primeira pessoa para o mod Viewpoint.
                Ao olhar diretamente para um NPC em primeira pessoa, exibe
-               o painel flutuante ao lado da mira com [F] Inspecionar NPC,
+               o painel flutuante ao lado da mira com o atalho de inspecao,
                atalhos rapidos, barra de vida e status do NPC.
 --]]
 
 require "ISUI/ISPanel"
+require "LivingKeybinds"
 require "LivingRoster"
 require "LivingSurvivorData"
 require "LivingWorldNPC"
@@ -36,17 +37,11 @@ local function isFiniteNum(v)
 end
 
 local function getInspectKeyCode()
-    return (Keyboard and Keyboard.KEY_F) or 33
+    return LivingKeybinds.getKeyCode("inspectNpc")
 end
 
-local function getKeyDisplayLabel(keyCode, fallback)
-    if Keyboard and type(Keyboard.getKeyName) == "function" and tonumber(keyCode) then
-        local ok, name = pcall(Keyboard.getKeyName, tonumber(keyCode))
-        if ok and type(name) == "string" and name ~= "" then
-            return string.upper(name)
-        end
-    end
-    return fallback or "E"
+local function getCombatKeyCode()
+    return LivingKeybinds.getKeyCode("combat")
 end
 
 local function getViewpointStateSafe()
@@ -373,12 +368,11 @@ function ViewpointNpcCard:prerender()
     local maxW = (capInfo and tonumber(capInfo.maxCarry)) or 13
     local isOverloaded = (carryW > (maxW + 0.05))
 
-    local inspectLabel = getKeyDisplayLabel(getInspectKeyCode(), "F")
-    local followKeyCode = (LivingWorldNPC and tonumber(LivingWorldNPC.FOLLOW_TOGGLE_KEY)) or ((Keyboard and Keyboard.KEY_N) or 49)
-    local followKeyLabel = getKeyDisplayLabel(followKeyCode, "N")
+    local inspectLabel = LivingKeybinds.getKeyLabel("inspectNpc")
+    local combatKeyLabel = LivingKeybinds.getKeyLabel("combat")
+    local followKeyLabel = LivingKeybinds.getKeyLabel("follow")
+    local pttKeyLabel = LivingKeybinds.getKeyLabel("talk")
     local pttMod = rawget(_G, "LivingVoicePTT")
-    local pttKeyCode = (type(pttMod) == "table" and tonumber(pttMod.KEY)) or ((Keyboard and Keyboard.KEY_V) or 47)
-    local pttKeyLabel = getKeyDisplayLabel(pttKeyCode, "V")
     local isPttRecording = (type(pttMod) == "table" and pttMod.isRecording == true)
 
     local nick = (s and type(s.nickname) == "string" and s.nickname ~= "") and s.nickname or ((type(npc.nickname) == "string" and npc.nickname ~= "") and npc.nickname or "")
@@ -402,7 +396,7 @@ function ViewpointNpcCard:prerender()
     local padX = 12
     local capFW, capFH = measureKeyCap(tm, fontH, inspectLabel)
     local capNW, capH = measureKeyCap(tm, fontH, followKeyLabel)
-    local capTW = measureKeyCap(tm, fontH, "T")
+    local capTW = measureKeyCap(tm, fontH, combatKeyLabel)
     local capVW = measureKeyCap(tm, fontH, pttKeyLabel)
     local boxSize = math.max(15, fontH - 2)
     local switchGap = 6
@@ -467,7 +461,7 @@ function ViewpointNpcCard:prerender()
     end
     self:drawRect(8, headerH, w - 16, 1, 0.28, 0.70, 0.74, 0.80)
 
-    -- Acao principal destacada com tecla [F] (sempre visivel)
+    -- Acao principal destacada com o atalho configurado (sempre visivel)
     local rowY = headerH + actionPadTop
     self:drawRect(6, rowY, w - 12, actionH, 0.38, 0.24, 0.42, 0.62)
     local capFY = rowY + math.floor((actionH - capFH) / 2)
@@ -513,7 +507,7 @@ function ViewpointNpcCard:prerender()
     end
     self:drawRectBorder(barX, barY, barW, hpBarH, 0.75, 0.45, 0.48, 0.54)
 
-    -- Rodape escuro com switches (Seguir [N], Combate [T]) e Falar [V]
+    -- Rodape escuro com atalhos definidos em LivingKeybinds.lua
     local footTop = h - footerH
     self:drawRect(0, footTop, w, 1, 0.25, 0.60, 0.64, 0.70)
     local footY = footTop + footPadY
@@ -529,7 +523,7 @@ function ViewpointNpcCard:prerender()
     self:drawText(followLabel, followBoxX + boxSize + switchGap, footY + footTextOff, isFollow and 0.48 or 0.78, isFollow and 0.94 or 0.74, isFollow and 0.62 or 0.58, 0.96, UIFont.Small)
 
     local combatX = followX + followGroupW + colGap
-    drawKeyCap(self, tm, fontH, combatX, footY, capTW, capH, "T")
+    drawKeyCap(self, tm, fontH, combatX, footY, capTW, capH, combatKeyLabel)
     local combatBoxX = combatX + capTW + 8
     drawSwitchBox(self, combatBoxX, footY + boxOff, boxSize, combatOn)
     self:drawText(combatLabel, combatBoxX + boxSize + switchGap, footY + footTextOff, combatOn and 0.48 or 0.92, combatOn and 0.94 or 0.56, combatOn and 0.62 or 0.56, 0.96, UIFont.Small)
@@ -600,14 +594,14 @@ local function onKeyPressed(key)
     if not active then return end
 
     local npcId = _target.npc.id
-    local keyF = getInspectKeyCode()
-    local keyT = (Keyboard and Keyboard.KEY_T) or 20
+    local inspectKey = getInspectKeyCode()
+    local combatKey = getCombatKeyCode()
 
-    if key == keyF then
+    if key == inspectKey then
         _target = nil
         hidePanel()
         LivingNpcDetailsUI.open(npcId)
-    elseif key == keyT then
+    elseif key == combatKey then
         if type(LivingWorldNPC.isNpcCombatEnabled) == "function" and type(LivingWorldNPC.setNpcCombatEnabled) == "function" then
             local nextState = not LivingWorldNPC.isNpcCombatEnabled(npcId)
             LivingWorldNPC.setNpcCombatEnabled(npcId, nextState)

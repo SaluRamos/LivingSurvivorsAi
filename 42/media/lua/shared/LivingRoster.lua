@@ -57,7 +57,7 @@ local function decodeRosterJsonSafe(raw)
     if LivingJSON and type(LivingJSON.decode) == "function" then
         local ok, data = pcall(LivingJSON.decode, raw)
         if ok and type(data) == "table" and type(data.npcs) == "table" then
-            return data.npcs
+            return data.npcs, data.legacyNpcSettings
         end
     end
     return nil
@@ -127,8 +127,9 @@ function LivingRoster.reload()
                 pcall(function() reader:close() end)
                 local raw = table.concat(chunks, "\n")
                 if raw ~= "" then
-                    local decoded = decodeRosterJsonSafe(raw)
+                    local decoded, legacyNpcSettings = decodeRosterJsonSafe(raw)
                     if type(decoded) == "table" then
+                        LivingRoster.legacyNpcSettings = legacyNpcSettings
                         rawList = decoded
                         break
                     end

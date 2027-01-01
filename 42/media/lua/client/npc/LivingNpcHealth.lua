@@ -10,6 +10,282 @@ require "LivingSurvivorData"
 
 LivingWorldNPC = LivingWorldNPC or {}
 LivingWorldNPC._internal = LivingWorldNPC._internal or {}
+-- False keeps eating/drinking visual. Set either switch to true for real stats and item use.
+if LivingWorldNPC.activateRealHungry == nil then LivingWorldNPC.activateRealHungry = false end
+if LivingWorldNPC.activateRealThirst == nil then LivingWorldNPC.activateRealThirst = false end
+
+-- A general daily maintenance target for NPCs with real hunger enabled.
+LivingWorldNPC.NPC_DAILY_CALORIE_TARGET = LivingWorldNPC.NPC_DAILY_CALORIE_TARGET or 2200
+
+function LivingWorldNPC.setRealHungryEnabled(enabled)
+    LivingWorldNPC.activateRealHungry = enabled == true
+end
+
+function LivingWorldNPC.setRealThirstEnabled(enabled)
+    LivingWorldNPC.activateRealThirst = enabled == true
+end
+
+local function getWorldAgeHours()
+    if type(getGameTime) ~= "function" then return nil end
+    local ok, time = pcall(getGameTime)
+    if not ok or not time then return nil end
+    local value
+    pcall(function()
+        if type(time.getWorldAgeHours) == "function" then value = tonumber(time:getWorldAgeHours()) end
+        if value == nil and type(time.getWorldAgeDays) == "function" then
+            value = (tonumber(time:getWorldAgeDays()) or 0) * 24
+        end
+    end)
+    return value
+end
+
+local function ensureNutrition(s)
+    local h = LivingWorldNPC._internal.ensureHealthRecord(s)
+    if type(h.nutrition) ~= "table" then
+        local ageHours = getWorldAgeHours() or 0
+        h.nutrition = {
+            weight = 80,
+            calories = 0,
+            dailyCalorieIntake = 0,
+            carbohydrates = 0,
+            proteins = 0,
+            lipids = 0,
+            gameDay = math.floor(ageHours / 24),
+            lastWorldAgeHours = ageHours,
+            trend = "Estavel",
+        }
+    end
+    local n = h.nutrition
+    n.weight = math.max(35, math.min(250, tonumber(n.weight) or 80))
+    LivingSurvivorData.normalizeNutritionBalances(n)
+    n.gameDay = math.max(0, math.floor(tonumber(n.gameDay) or 0))
+    n.trend = tostring(n.trend or "Estavel")
+    return h, n
+end
+
+function LivingWorldNPC.getNpcNutrition(survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    if not s then return nil end
+    local _, n = ensureNutrition(s)
+    return n
+end
+
+function LivingWorldNPC.captureNpcNutritionIntake(item, fraction)
+    if not item then return nil end
+    local portion = math.max(0, math.min(1, tonumber(fraction) or 1))
+    local function read(method)
+        local ok, value = pcall(function() return type(item[method]) == "function" and tonumber(item[method](item)) or 0 end)
+        return ok and math.max(0, value or 0) * portion or 0
+    end
+    local calories, carbohydrates, proteins, lipids = 0, 0, 0, 0
+    local fluid
+    pcall(function()
+        if type(item.getFluidContainer) == "function" then fluid = item:getFluidContainer() end
+        if type(item.getFluidContainerFromSelfOrWorldItem) == "function" and not fluid then
+            fluid = item:getFluidContainerFromSelfOrWorldItem()
+        end
+    end)
+    if fluid then
+        pcall(function()
+            local properties = type(fluid.getProperties) == "function" and fluid:getProperties() or nil
+            if properties then
+                calories = (tonumber(properties:getCalories()) or 0) * portion
+                carbohydrates = (tonumber(properties:getCarbohydrates()) or 0) * portion
+                proteins = (tonumber(properties:getProteins()) or 0) * portion
+                lipids = (tonumber(properties:getLipids()) or 0) * portion
+            end
+        end)
+    else
+        local burnt = false
+        pcall(function() burnt = type(item.IsBurnt) == "function" and item:IsBurnt() == true end)
+        if burnt then portion = portion / 5 end
+        calories = read("getCalories")
+        carbohydrates = read("getCarbohydrates")
+        proteins = read("getProteins")
+        lipids = read("getLipids")
+    end
+    return {
+        isNpcNutritionSnapshot = true,
+        calories = calories,
+        carbohydrates = carbohydrates,
+        proteins = proteins,
+        lipids = lipids,
+    }
+end
+
+function LivingWorldNPC.recordNpcNutritionIntake(survivorId, intake, fraction)
+    if not LivingWorldNPC.activateRealHungry or not intake then return false end
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    if not s then return false end
+    local _, n = ensureNutrition(s)
+    local snapshot = type(intake) == "table" and intake.isNpcNutritionSnapshot == true
+        and intake or LivingWorldNPC.captureNpcNutritionIntake(intake, fraction)
+    if not snapshot then return false end
+    local calories = tonumber(snapshot.calories) or 0
+    n.calories = n.calories + calories
+    n.dailyCalorieIntake = n.dailyCalorieIntake + calories
+    n.carbohydrates = n.carbohydrates + (tonumber(snapshot.carbohydrates) or 0)
+    n.proteins = n.proteins + (tonumber(snapshot.proteins) or 0)
+    n.lipids = n.lipids + (tonumber(snapshot.lipids) or 0)
+    LivingSurvivorData.normalizeNutritionBalances(n)
+    LivingSurvivorData.syncToSave(s)
+    return true
+end
+
+function LivingWorldNPC.updateNpcMetabolism(char, survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    if not s or not char then return end
+    local _, n = ensureNutrition(s)
+    local ageHours = getWorldAgeHours()
+    local previousHours = tonumber(n.lastWorldAgeHours)
+    local elapsedHours = 0
+    local dayChanged = false
+    if ageHours then
+        if previousHours then elapsedHours = math.max(0, math.min(24, ageHours - previousHours)) end
+        n.lastWorldAgeHours = ageHours
+        local target = math.max(1, tonumber(LivingWorldNPC.NPC_DAILY_CALORIE_TARGET) or 2200)
+        local day = math.floor(ageHours / 24)
+        dayChanged = day > n.gameDay
+        if dayChanged then
+            if LivingWorldNPC.activateRealHungry == true then
+                local surplus = n.dailyCalorieIntake - target
+                local gainMultiplier = 1
+                local maxMacro = math.max(tonumber(n.carbohydrates) or 0, tonumber(n.lipids) or 0)
+                if surplus > 0 then
+                    if maxMacro > 700 then
+                        gainMultiplier = 3
+                    elseif maxMacro > 400 then
+                        gainMultiplier = 2
+                    end
+                end
+                local weightDelta = surplus / 7700
+                if weightDelta > 0 then weightDelta = weightDelta * gainMultiplier end
+                n.weight = math.max(35, math.min(250, n.weight + weightDelta))
+                if surplus > 500 or (surplus > 0 and gainMultiplier > 1) then
+                    n.trend = "Ganho acentuado"
+                elseif surplus > 100 then
+                    n.trend = "Ganho"
+                elseif surplus < -500 then
+                    n.trend = "Perda acentuada"
+                elseif surplus < -100 then
+                    n.trend = "Perda"
+                else
+                    n.trend = "Estavel"
+                end
+            else
+                n.trend = "Estavel"
+            end
+            n.dailyCalorieIntake = 0
+            n.gameDay = day
+        end
+        if LivingWorldNPC.activateRealHungry == true and elapsedHours > 0 then
+            local worldSeconds = elapsedHours * 3600
+            n.calories = n.calories - target * elapsedHours / 24
+            n.carbohydrates = n.carbohydrates - 0.0035 * worldSeconds
+            n.proteins = n.proteins - 0.00086 * worldSeconds
+            n.lipids = n.lipids - 0.00113 * worldSeconds
+            LivingSurvivorData.normalizeNutritionBalances(n)
+        end
+    end
+    local stats
+    pcall(function() if type(char.getStats) == "function" then stats = char:getStats() end end)
+    pcall(function()
+    if stats and CharacterStat and type(stats.get) == "function" and type(stats.set) == "function" then
+        local worldSeconds = elapsedHours * 3600
+        local statsMultiplier = 1.0
+        pcall(function()
+            if SandboxOptions and SandboxOptions.instance
+                and type(SandboxOptions.instance.getStatsDecreaseMultiplier) == "function" then
+                statsMultiplier = math.max(0, tonumber(SandboxOptions.instance:getStatsDecreaseMultiplier()) or 1.0)
+            end
+        end)
+        local running = type(char.isRunning) == "function" and char:isRunning() == true
+        if LivingWorldNPC.activateRealHungry and CharacterStat.HUNGER then
+            local hunger = tonumber(stats:get(CharacterStat.HUNGER)) or 0
+            local rate = (ZomboidGlobals and tonumber(ZomboidGlobals.HungerIncrease)) or 0.0000096
+            local appetite = math.max(0, 1 - hunger)
+            local foodEaten = false
+            pcall(function()
+                local moodles = type(char.getMoodles) == "function" and char:getMoodles() or nil
+                if moodles and MoodleType and MoodleType.FOOD_EATEN and type(moodles.getMoodleLevel) == "function" then
+                    foodEaten = (tonumber(moodles:getMoodleLevel(MoodleType.FOOD_EATEN)) or 0) > 0
+                end
+            end)
+            if foodEaten then
+                rate = running
+                    and ((ZomboidGlobals and tonumber(ZomboidGlobals.HungerIncreaseWhenExercise)) or rate) or
+                    ((ZomboidGlobals and tonumber(ZomboidGlobals.HungerIncreaseWhenWellFed)) or 0)
+            elseif running and ZomboidGlobals and tonumber(ZomboidGlobals.HungerIncreaseWhenExercise) then
+                rate = tonumber(ZomboidGlobals.HungerIncreaseWhenExercise) / 3
+            end
+            pcall(function()
+                local traits = type(char.getCharacterTraits) == "function" and char:getCharacterTraits() or nil
+                if traits and CharacterTrait and type(traits.get) == "function" then
+                    if CharacterTrait.HEARTY_APPETITE and traits:get(CharacterTrait.HEARTY_APPETITE) then appetite = appetite * 1.5 end
+                    if CharacterTrait.LIGHT_EATER and traits:get(CharacterTrait.LIGHT_EATER) then appetite = appetite * 0.75 end
+                end
+            end)
+            pcall(function()
+                if type(char.getHungerMultiplier) == "function" then
+                    rate = rate * math.max(0, tonumber(char:getHungerMultiplier()) or 1)
+                end
+            end)
+            stats:set(CharacterStat.HUNGER, math.max(0, math.min(1, hunger + rate * statsMultiplier * appetite * worldSeconds * 0.8)))
+        end
+        if LivingWorldNPC.activateRealThirst and CharacterStat.THIRST then
+            local thirst = tonumber(stats:get(CharacterStat.THIRST)) or 0
+            local rate = (ZomboidGlobals and tonumber(ZomboidGlobals.ThirstIncrease)) or 0.000008
+            local sleeping = type(char.isAsleep) == "function" and char:isAsleep() == true
+            if sleeping and ZomboidGlobals and tonumber(ZomboidGlobals.ThirstSleepingIncrease) then
+                rate = tonumber(ZomboidGlobals.ThirstSleepingIncrease)
+            end
+            pcall(function()
+                if type(char.getRunningThirstReduction) == "function" and running then
+                    rate = rate * math.max(0, tonumber(char:getRunningThirstReduction()) or 1)
+                end
+                if type(char.getThirstMultiplier) == "function" then
+                    rate = rate * math.max(0, tonumber(char:getThirstMultiplier()) or 1)
+                end
+                local traits = type(char.getCharacterTraits) == "function" and char:getCharacterTraits() or nil
+                if traits and CharacterTrait and type(traits.get) == "function" then
+                    if CharacterTrait.HIGH_THIRST and traits:get(CharacterTrait.HIGH_THIRST) then rate = rate * 2 end
+                    if CharacterTrait.LOW_THIRST and traits:get(CharacterTrait.LOW_THIRST) then rate = rate * 0.5 end
+                end
+            end)
+            stats:set(CharacterStat.THIRST, math.max(0, math.min(1, thirst + rate * statsMultiplier * worldSeconds * 0.8)))
+        end
+    end
+    end)
+    n.weightBand = n.weight >= 100 and "obese" or (n.weight > 85 and "overweight" or (n.weight <= 50 and "emaciated" or (n.weight <= 65 and "very_underweight" or (n.weight < 75 and "underweight" or "healthy"))))
+    local previousTraitBand = n.traitBand
+    n.traitBand = n.weightBand
+    pcall(function()
+        if not CharacterTrait or type(char.getCharacterTraits) ~= "function" then return end
+        local traits = char:getCharacterTraits()
+        if not traits then return end
+        local traitNames = { "UNDERWEIGHT", "VERY_UNDERWEIGHT", "EMACIATED", "OVERWEIGHT", "OBESE" }
+        n.baseWeightTraits = type(n.baseWeightTraits) == "table" and n.baseWeightTraits or {}
+        for _, name in ipairs(traitNames) do
+            local trait = CharacterTrait[name]
+            if trait then
+                local current = type(traits.get) == "function" and traits:get(trait) == true or false
+                if n.baseWeightTraits[name] == nil then n.baseWeightTraits[name] = current end
+                local requested = n.weightBand == string.lower(name)
+                if name == "VERY_UNDERWEIGHT" then requested = n.weightBand == "very_underweight" end
+                if name == "UNDERWEIGHT" then requested = n.weightBand == "underweight" end
+                if name == "EMACIATED" then requested = n.weightBand == "emaciated" end
+                if name == "OVERWEIGHT" then requested = n.weightBand == "overweight" end
+                if name == "OBESE" then requested = n.weightBand == "obese" end
+                local desired = n.baseWeightTraits[name] == true or requested
+                if current ~= desired and type(traits.set) == "function" then
+                    traits:set(trait, desired)
+                end
+            end
+        end
+    end)
+    if dayChanged or previousTraitBand ~= n.traitBand then LivingSurvivorData.syncToSave(s) end
+    return n
+end
 
 local getNowMs = function(...) return LivingWorldNPC._internal.getNowMs(...) end
 local ensureHealthRecord = function(...) return LivingWorldNPC._internal.ensureHealthRecord(...) end

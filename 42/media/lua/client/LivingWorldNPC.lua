@@ -1443,13 +1443,23 @@ function LivingWorldNPC.onTick()
                 LivingWorldNPC.updateNpcGrapple(char)
             end
             local s = LivingSurvivorData.getOrCreateSurvivor(npc.id)
+            local st = LivingWorldNPC.getAiState(npc.id)
+            if type(LivingWorldNPC.updateNpcMetabolism) == "function" then
+                pcall(LivingWorldNPC.updateNpcMetabolism, char, npc.id)
+                st.nutritionUiRefreshTick = (st.nutritionUiRefreshTick or 0) + 1
+                if st.nutritionUiRefreshTick >= 10 then
+                    st.nutritionUiRefreshTick = 0
+                    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+                        LivingNpcDetailsUI.refreshIfOpen(npc.id)
+                    end
+                end
+            end
             local order = (s and s.order) or "Aguardando"
             local cX, cY, cZ = char:getX(), char:getY(), char:getZ()
             local dist = math.sqrt((pX - cX)^2 + (pY - cY)^2)
             local dZ = math.abs((pZ or 0) - (cZ or 0))
             local followDist = 2.2 + ((idx - 1) * 0.4)
             local md = type(char.getModData) == "function" and char:getModData() or nil
-            local st = LivingWorldNPC.getAiState(npc.id)
             local immortal = LivingWorldNPC.isNpcImmortal(npc.id)
             local immune = (type(LivingWorldNPC.isNpcImmune) == "function") and LivingWorldNPC.isNpcImmune(npc.id) or false
 
@@ -1640,20 +1650,30 @@ function LivingWorldNPC.onTick()
                 and LivingWorldNPC.getCombatAdvantageState(char, p, engageRadius)
                 or nil
             local hasAdvantage = (combatAdv and combatAdv.hasAdvantage == true) or false
-            local overcrowdedNoPlayer = (not playerInCombat) and (combatAdv and combatAdv.outnumberedOrEven == true)
+            local outnumberedOrEven = combatAdv and combatAdv.outnumberedOrEven == true
+            local overcrowdedNoPlayer = (not playerInCombat) and outnumberedOrEven
+            local disengageForFollow = type(LivingWorldNPC.shouldDisengageZombieCombatForFollow) == "function"
+                and LivingWorldNPC.shouldDisengageZombieCombatForFollow(activeAction, playerInCombat, outnumberedOrEven, dist)
+                or false
             local continueExistingFight = (st.mode == "combat")
                 and (not overcrowdedNoPlayer)
+                and (not disengageForFollow)
                 and (threat.chased or threat.nearestDist <= 5.5)
 
             local trustScore = (s and tonumber(s.trustScore)) or 0.5
             local forceHostile = (activeAction == "hostile_player")
             local isMigrating = (st.mode == "migrating" and st.migrationTargetX and st.migrationTargetY)
             local isHostileToPlayer = (not isMigrating) and (forceHostile or (trustScore < 0.20))
+            if type(char.getModData) == "function" then
+                local npcModData = char:getModData()
+                if npcModData then npcModData.livingSurvivorHostile = (isHostileToPlayer == true) end
+            end
 
             local wantsCombat = false
             if aggressiveZombies then
                 wantsCombat = ((threat.visibleCount or 0) > 0) or (threat.threatened == true)
-            elseif combatEnabled and (not isHostileToPlayer) and (activeAction == "none" or activeAction == "follow" or activeAction == "follow_fear") then
+            elseif combatEnabled and (not isHostileToPlayer) and (not disengageForFollow)
+                and (activeAction == "none" or activeAction == "follow" or activeAction == "follow_fear") then
                 if activeAction == "follow_fear" then
                     wantsCombat = threat.threatened and (
                         (playerInCombat and hasAdvantage and threat.nearestDist <= 6.0)

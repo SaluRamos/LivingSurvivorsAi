@@ -14,10 +14,14 @@ local C_o_acute = string.char(243)
 LivingNpcSocial = LivingNpcSocial or {}
 LivingNpcSocial.RESPONSE_FILE = "living_npc_social_response.json"
 LivingNpcSocial.REQUEST_FILE = "living_npc_social_request.json"
+LivingNpcSocial.VOICE_COMMAND_FILE = "living_npc_social_voice_cmd.json"
+LivingNpcSocial.VOICE_STATUS_FILE = "living_npc_social_voice_status.json"
 LivingNpcSocial.pollTicks = 0
+LivingNpcSocial.voiceStatusPollTicks = 0
 LivingNpcSocial.responseId = nil
 LivingNpcSocial.queue = {}
 LivingNpcSocial.turnDelay = 0
+LivingNpcSocial.activeTurn = nil
 LivingNpcSocial.pendingRequestId = nil
 LivingNpcSocial.pendingStartedAt = 0
 
@@ -37,6 +41,18 @@ local function clearRequestFile()
     if type(getFileWriter) ~= "function" then return false end
     local ok = pcall(function()
         local writer = getFileWriter(LivingNpcSocial.REQUEST_FILE, true, false)
+        if writer then
+            writer:write("")
+            writer:close()
+        end
+    end)
+    return ok
+end
+
+local function clearVoiceFile(fileName)
+    if type(getFileWriter) ~= "function" then return false end
+    local ok = pcall(function()
+        local writer = getFileWriter(fileName, true, false)
         if writer then
             writer:write("")
             writer:close()
@@ -167,10 +183,10 @@ function LivingNpcSocial.startRandomConversation(initiatorId)
     return true, { kind = target.kind, targetId = target.id, targetName = target.name }
 end
 
-local function readResponse()
+local function readJsonFile(fileName)
     if type(getFileReader) ~= "function" then return nil end
     local reader = nil
-    local okReader = pcall(function() reader = getFileReader(LivingNpcSocial.RESPONSE_FILE, false) end)
+    local okReader = pcall(function() reader = getFileReader(fileName, false) end)
     if not okReader or not reader then return nil end
     local lines = {}
     local okRead = pcall(function()
@@ -188,6 +204,10 @@ local function readResponse()
     local okDecode, decoded = pcall(LivingJSON.decode, trimmed)
     if okDecode and type(decoded) == "table" then return decoded end
     return nil
+end
+
+local function readResponse()
+    return readJsonFile(LivingNpcSocial.RESPONSE_FILE)
 end
 
 local function refreshParticipant(uuid, npcId)
@@ -240,12 +260,15 @@ function LivingNpcSocial.pollResponse()
         LivingNpcSocial.pendingStartedAt = 0
     end
     LivingNpcSocial.queue = {}
-    for _, turn in ipairs(conversation.turns) do
+    for turnIndex, turn in ipairs(conversation.turns) do
         if type(turn) == "table" and tostring(turn.speakerId or "") ~= "" and tostring(turn.text or "") ~= "" then
             table.insert(LivingNpcSocial.queue, {
+                turnIndex = turnIndex,
+                conversationId = conversationId,
                 speakerId = tostring(turn.speakerId),
                 speakerUuid = tostring(turn.speakerUuid or ""),
                 speakerName = tostring(turn.speakerName or "NPC"),
+                mood = tostring(turn.mood or "NEUTRAL"),
                 text = tostring(turn.text),
                 targetId = tostring(turn.speakerId or "") == tostring(conversation.initiatorId or "")
                     and tostring(conversation.targetId or "") or tostring(conversation.initiatorId or "")
@@ -260,23 +283,11 @@ function LivingNpcSocial.pollResponse()
     end
     clearResponseFile()
     LivingNpcSocial.turnDelay = 0
+    LivingNpcSocial.activeTurn = nil
     return #LivingNpcSocial.queue > 0
 end
 
-function LivingNpcSocial.onTick()
-    LivingNpcSocial.pollTicks = (LivingNpcSocial.pollTicks or 0) + 1
-    if LivingNpcSocial.pollTicks >= 40 then
-        LivingNpcSocial.pollTicks = 0
-        if #LivingNpcSocial.queue == 0 then
-            LivingNpcSocial.pollResponse()
-        end
-    end
-    if #LivingNpcSocial.queue == 0 then return end
-    LivingNpcSocial.turnDelay = (LivingNpcSocial.turnDelay or 0) + 1
-    if LivingNpcSocial.turnDelay < 45 then return end
-    LivingNpcSocial.turnDelay = 0
-
-    local turn = table.remove(LivingNpcSocial.queue, 1)
+local function showTurn(turn)
     if not turn then return end
     local target = turn.targetId ~= "" and LivingWorldNPC.findExistingCompanion(turn.targetId) or nil
     local spoken = turn.speakerName .. ": " .. turn.text
@@ -284,12 +295,108 @@ function LivingNpcSocial.onTick()
     if not ok then print("[Living Survivors AI] Falha ao exibir conversa NPC-NPC: " .. tostring(err)) end
 end
 
+local function beginNextTurn()
+    local turn = LivingNpcSocial.queue[1]
+    if not turn then return false end
+    local nowMs = (type(getTimestampMs) == "function" and getTimestampMs()) or (os.time() * 1000)
+    local requestId = tostring(turn.conversationId or "npc_social") .. "_" .. tostring(turn.turnIndex or 0) .. "_" .. tostring(nowMs)
+    clearVoiceFile(LivingNpcSocial.VOICE_STATUS_FILE)
+    local request = {
+        id = requestId,
+        conversationId = tostring(turn.conversationId or ""),
+        turnIndex = tonumber(turn.turnIndex) or 0,
+        command = "SPEAK",
+        speakerId = tostring(turn.speakerId or ""),
+        text = tostring(turn.text or ""),
+        mood = tostring(turn.mood or "NEUTRAL"),
+        ts = nowMs
+    }
+    if not writeJsonFile(LivingNpcSocial.VOICE_COMMAND_FILE, request) then
+        print("[Living Survivors AI] Nao foi possivel solicitar o audio da fala NPC-NPC.")
+        showTurn(turn)
+        table.remove(LivingNpcSocial.queue, 1)
+        LivingNpcSocial.turnDelay = 0
+        return false
+    end
+    LivingNpcSocial.activeTurn = {
+        id = requestId,
+        turn = turn,
+        startedAt = nowMs,
+        shown = false
+    }
+    return true
+end
+
+local function pollVoiceStatus()
+    local active = LivingNpcSocial.activeTurn
+    if not active then return false end
+    local status = readJsonFile(LivingNpcSocial.VOICE_STATUS_FILE)
+    if type(status) ~= "table" or tostring(status.id or "") ~= tostring(active.id) then
+        local nowMs = (type(getTimestampMs) == "function" and getTimestampMs()) or (os.time() * 1000)
+        if nowMs - (tonumber(active.startedAt) or nowMs) > 120000 then
+            print("[Living Survivors AI] Tempo esgotado esperando o audio NPC-NPC; seguindo para a proxima fala.")
+            if not active.shown then showTurn(active.turn) end
+            table.remove(LivingNpcSocial.queue, 1)
+            LivingNpcSocial.activeTurn = nil
+            LivingNpcSocial.turnDelay = 0
+            clearVoiceFile(LivingNpcSocial.VOICE_STATUS_FILE)
+            return true
+        end
+        return false
+    end
+
+    if status.status == "started" and not active.shown then
+        showTurn(active.turn)
+        active.shown = true
+    elseif status.status == "error" then
+        print("[Living Survivors AI] Falha no audio NPC-NPC: " .. tostring(status.error or "erro TTS"))
+        if not active.shown then showTurn(active.turn) end
+        table.remove(LivingNpcSocial.queue, 1)
+        LivingNpcSocial.activeTurn = nil
+        LivingNpcSocial.turnDelay = 0
+        clearVoiceFile(LivingNpcSocial.VOICE_STATUS_FILE)
+        return true
+    elseif status.status == "finished" then
+        if not active.shown then showTurn(active.turn) end
+        table.remove(LivingNpcSocial.queue, 1)
+        LivingNpcSocial.activeTurn = nil
+        LivingNpcSocial.turnDelay = 0
+        clearVoiceFile(LivingNpcSocial.VOICE_STATUS_FILE)
+        return true
+    end
+    return false
+end
+
+function LivingNpcSocial.onTick()
+    LivingNpcSocial.pollTicks = (LivingNpcSocial.pollTicks or 0) + 1
+    if LivingNpcSocial.pollTicks >= 10 then
+        LivingNpcSocial.pollTicks = 0
+        if #LivingNpcSocial.queue == 0 then
+            LivingNpcSocial.pollResponse()
+        end
+    end
+    LivingNpcSocial.voiceStatusPollTicks = (LivingNpcSocial.voiceStatusPollTicks or 0) + 1
+    if LivingNpcSocial.voiceStatusPollTicks >= 3 then
+        LivingNpcSocial.voiceStatusPollTicks = 0
+        pollVoiceStatus()
+    end
+    if LivingNpcSocial.activeTurn then return end
+    if #LivingNpcSocial.queue == 0 then return end
+    LivingNpcSocial.turnDelay = (LivingNpcSocial.turnDelay or 0) + 1
+    if LivingNpcSocial.turnDelay < 15 then return end
+    LivingNpcSocial.turnDelay = 0
+    beginNextTurn()
+end
+
 function LivingNpcSocial.onMainMenuEnter()
     LivingNpcSocial.queue = {}
+    LivingNpcSocial.activeTurn = nil
     LivingNpcSocial.pendingRequestId = nil
     LivingNpcSocial.pendingStartedAt = 0
     clearRequestFile()
     clearResponseFile()
+    clearVoiceFile(LivingNpcSocial.VOICE_COMMAND_FILE)
+    clearVoiceFile(LivingNpcSocial.VOICE_STATUS_FILE)
 end
 
 if Events and Events.OnTick and type(Events.OnTick.Add) == "function" then

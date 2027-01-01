@@ -17,6 +17,7 @@ require "LivingWorldNPC"
 require "LivingWorldTelemetry"
 require "LivingNpcDetailsUI"
 require "LivingNpcActionDispatcher"
+require "LivingNpcSettings"
 
 LivingBridgeClient = LivingBridgeClient or {}
 LivingBridgeClient.channelRequest = "living_ai_request.json"
@@ -82,6 +83,7 @@ function LivingBridgeClient.writeHeartbeat(inGame)
     local payload = {
         ts = (type(getTimestampMs) == "function" and getTimestampMs()) or (os.time() * 1000),
         inGame = (inGame ~= false),
+        npcSettings = (inGame ~= false) and LivingNpcSettings.get() or nil,
         gameTime = gameTimeStr,
         npcWatches = npcWatches,
         npcInventories = npcInventories,

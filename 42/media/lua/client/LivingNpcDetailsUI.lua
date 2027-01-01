@@ -18,16 +18,19 @@ require "ISUI/ISButton"
 require "ISUI/ISLabel"
 require "ISUI/ISToolTip"
 require "ISUI/ISPanelJoypad"
+require "LivingKeybinds"
 require "LivingRoster"
 require "LivingRelationshipEnums"
 require "LivingSurvivorData"
 require "LivingWorldNPC"
 require "LivingNpcMapPrint"
-require "LivingBridgeClient"
+require "LivingNpcSettings"
 
 local C_a_acute = string.char(225)
 local C_a_tilde = string.char(227)
+local C_a_circ  = string.char(226)
 local C_c_cedil = string.char(231)
+local C_e_acute = string.char(233)
 local C_e_circ  = string.char(234)
 local C_i_acute = string.char(237)
 local C_o_acute = string.char(243)
@@ -66,6 +69,72 @@ local function trimTextToWidth(text, font, maxW)
 end
 
 local MapCanvasPanel = ISPanel:derive("LivingNpcMapCanvas")
+
+local TelemetryTextPanel = ISPanel:derive("LivingNpcTelemetryTextPanel")
+
+function TelemetryTextPanel:new(x, y, width, height)
+    local o = ISPanel.new(self, x, y, width, height)
+    o.text = "Clique em 'Gerar Telemetria' para coletar o estado atual do mundo."
+    o.lines = { o.text }
+    o.scrollOffset = 0
+    o.backgroundColor = { r = 0.025, g = 0.035, b = 0.05, a = 0.98 }
+    o.borderColor = { r = 0.30, g = 0.36, b = 0.44, a = 0.90 }
+    return o
+end
+
+function TelemetryTextPanel:setText(text)
+    self.text = tostring(text or "")
+    self.lines = {}
+    for line in (self.text .. "\n"):gmatch("(.-)\n") do
+        table.insert(self.lines, line)
+    end
+    self.scrollOffset = 0
+end
+
+function TelemetryTextPanel:getDisplayLines()
+    local output = {}
+    local tm = getTextManager and getTextManager() or nil
+    local maxWidth = math.max(40, self.width - 16)
+    for _, sourceLine in ipairs(self.lines or {}) do
+        local current = ""
+        for word in tostring(sourceLine):gmatch("%S+") do
+            local candidate = current == "" and word or (current .. " " .. word)
+            if current ~= "" and tm and tm.MeasureStringX and tm:MeasureStringX(UIFont.Small, candidate) > maxWidth then
+                table.insert(output, current)
+                current = word
+            else
+                current = candidate
+            end
+        end
+        table.insert(output, current)
+    end
+    return output
+end
+
+function TelemetryTextPanel:onMouseWheel(del)
+    local tm = getTextManager and getTextManager() or nil
+    local lineHeight = (tm and tm.getFontHeight and tm:getFontHeight(UIFont.Small) or 16) + 3
+    local visibleLines = math.max(1, math.floor((self.height - 12) / lineHeight))
+    local maxOffset = math.max(0, #self:getDisplayLines() - visibleLines)
+    self.scrollOffset = math.max(0, math.min(maxOffset, self.scrollOffset + (tonumber(del) or 0) * 3))
+    return true
+end
+
+function TelemetryTextPanel:render()
+    ISPanel.render(self)
+    self:setStencilRect(0, 0, self.width, self.height)
+    local tm = getTextManager and getTextManager() or nil
+    local lines = self:getDisplayLines()
+    local lineHeight = (tm and tm.getFontHeight and tm:getFontHeight(UIFont.Small) or 16) + 3
+    local visibleLines = math.max(1, math.floor((self.height - 12) / lineHeight))
+    local startAt = math.max(1, math.floor(self.scrollOffset or 0) + 1)
+    local endAt = math.min(#lines, startAt + visibleLines - 1)
+    for index = startAt, endAt do
+        self:drawText(lines[index], 8, 6 + (index - startAt) * lineHeight, 0.82, 0.88, 0.94, 1.0, UIFont.Small)
+    end
+    self:clearStencilRect()
+    self:drawRectBorder(0, 0, self.width, self.height, 0.85, 0.30, 0.36, 0.44)
+end
 
 function MapCanvasPanel:new(x, y, width, height)
     local o = ISPanel.new(self, x, y, width, height)
@@ -180,28 +249,82 @@ end
 local DetailsWindow = ISCollapsableWindow:derive("LivingNpcDetailsWindow")
 
 local ACTION_RADIO_ITEMS = {
-    { id = "none", label = "Nada (ficar parado)" },
-    { id = "hostile_player", label = "Agressivo (atacar player ativamente)" },
-    { id = "aggressive_zombies", label = "Agressivo (atacar zumbis ativamente)" },
-    { id = "rest", label = "Descansar" },
-    { id = "follow", label = "Seguir player [N]" },
-    { id = "follow_fear", label = "Seguir player, com medo de zumbis" },
-    { id = "smoke", label = "Fumar" },
-    { id = "read_book", label = "Ler livro" },
-    { id = "fishing", label = "Pescar", isActivity = true },
-    { id = "exercise", label = "Exercitar", isActivity = true },
-    { id = "dance", label = "Dan" .. C_c_cedil .. "ar", isActivity = true },
-    { id = "wash_sink", label = "Lavar-se na pia", isActivity = true },
-    { id = "scavenge", label = "Coletar recursos", isActivity = true },
-    { id = "chop_tree", label = "Cortar arvore", isActivity = true },
-    { id = "watch_tv", label = "Assistir TV", isActivity = true },
-    { id = "cook", label = "Cozinhar", isActivity = true },
-    { id = "self_treat", label = "Tratar ferimentos", isActivity = true },
-    { id = "treat_player", label = "Tratar ferimentos (player)", isActivity = true },
-    { id = "toilet", label = "Usar banheiro", isActivity = true },
-    { id = "loot_house", label = "Lotear casa", isActivity = true },
-    { id = "eat", label = "Comer", isActivity = true },
-    { id = "drink", label = "Beber de lata/garrafa", isActivity = true }
+    { id = "none", label = "Nada (ficar parado)", tooltip = "Remove a ordem manual. O NPC volta ao comportamento padr" .. C_a_tilde .. "o do sistema e ainda pode reagir a amea" .. C_c_cedil .. "as." },
+    { id = "hostile_player", label = "Agressivo (atacar player ativamente)", tooltip = "Torna o NPC hostil ao jogador. Ele pode persegui-lo e tentar atac" .. C_a_acute .. "-lo." },
+    { id = "aggressive_zombies", label = "Agressivo (atacar zumbis ativamente)", tooltip = "O NPC procura e ataca zumbis quando o combate est" .. C_a_acute .. " permitido. Requer 'Permitir combate com zumbis' ativado e medo de zumbis desativado." },
+    { id = "rest", label = "Descansar", tooltip = "Interrompe outras ordens e mant" .. C_e_acute .. "m o NPC descansando. Um zumbi pr" .. C_o_acute .. "ximo pode interromper o descanso." },
+    { id = "follow", label = "Seguir player [" .. LivingKeybinds.getKeyLabel("follow") .. "]", tooltip = "O NPC segue o jogador. O atalho " .. LivingKeybinds.getKeyLabel("follow") .. " alterna a ordem de seguir." },
+    { id = "follow_fear", label = "Seguir player, com medo de zumbis", tooltip = "O NPC segue o jogador, mas tenta fugir quando zumbis representam perigo. A fuga pode interromper outras tarefas." },
+    { id = "smoke", label = "Fumar", tooltip = "O NPC inicia a anima" .. C_c_cedil .. C_a_tilde .. "o de fumar enquanto permanece parado. Combate ou perigo pr" .. C_o_acute .. "ximo pode interromper a a" .. C_c_cedil .. C_a_tilde .. "o." },
+    { id = "read_book", label = "Ler livro", tooltip = "O NPC inicia a anima" .. C_c_cedil .. C_a_tilde .. "o de leitura enquanto permanece parado. Combate ou perigo pr" .. C_o_acute .. "ximo pode interromper a a" .. C_c_cedil .. C_a_tilde .. "o." },
+    { id = "fishing", label = "Pescar", isActivity = true, tooltip = "Procura um local com " .. C_a_acute .. "gua e tenta pescar com uma vara." },
+    { id = "exercise", label = "Exercitar", isActivity = true, tooltip = "Executa o exerc" .. C_i_acute .. "cio marcado nas op" .. C_c_cedil .. C_o_tilde .. "es abaixo." },
+    { id = "dance", label = "Dan" .. C_c_cedil .. "ar", isActivity = true, tooltip = "Executa a dan" .. C_c_cedil .. "a escolhida nas op" .. C_c_cedil .. C_o_tilde .. "es abaixo." },
+    { id = "wash_sink", label = "Lavar-se na pia", isActivity = true, tooltip = "Procura uma pia dentro do raio e tenta lavar o rosto nela." },
+    { id = "scavenge", label = "Coletar recursos", isActivity = true, tooltip = "Procura recursos na regi" .. C_a_tilde .. "o. O campo Foco escolhe a categoria que o NPC tenta encontrar." },
+    { id = "chop_tree", label = "Cortar arvore", isActivity = true, tooltip = "Procura uma " .. C_a_acute .. "rvore e tenta cort" .. C_a_acute .. "-la com um machado." },
+    { id = "watch_tv", label = "Assistir TV", isActivity = true, tooltip = "Procura uma TV e um assento pr" .. C_o_acute .. "ximos para se sentar e assistir." },
+    { id = "cook", label = "Cozinhar", isActivity = true, tooltip = "Procura uma superf" .. C_i_acute .. "cie de preparo e tenta cozinhar nela." },
+    { id = "self_treat", label = "Tratar ferimentos", isActivity = true, tooltip = "Tenta tratar os ferimentos do pr" .. C_o_acute .. "prio NPC usando materiais dispon" .. C_i_acute .. "veis por perto." },
+    { id = "treat_player", label = "Tratar ferimentos (player)", isActivity = true, tooltip = "Procura o jogador ferido dentro do raio e tenta tratar seus ferimentos." },
+    { id = "toilet", label = "Usar banheiro", isActivity = true, tooltip = "Procura um vaso sanit" .. C_a_acute .. "rio utiliz" .. C_a_acute .. "vel e tenta se sentar." },
+    { id = "loot_house", label = "Lotear casa", isActivity = true, tooltip = "Procura itens dispon" .. C_i_acute .. "veis na casa atual ou na regi" .. C_a_tilde .. "o configurada." },
+    { id = "eat", label = "Comer", isActivity = true, tooltip = "Usa um alimento seguro que esteja no invent" .. C_a_acute .. "rio do NPC." },
+    { id = "drink", label = "Beber de lata/garrafa", isActivity = true, tooltip = "Usa uma bebida segura em lata ou garrafa que esteja no invent" .. C_a_acute .. "rio do NPC." }
+}
+
+local ACTION_PARAM_TOOLTIPS = {
+    durationSec = "Tempo, em segundos, que a atividade executa depois de come" .. C_c_cedil .. "ar. O deslocamento at" .. C_e_acute .. " o local n" .. C_a_tilde .. "o conta. Ao terminar, ela pode ser tentada novamente ap" .. C_o_acute .. "s um breve intervalo se continuar selecionada e as condi" .. C_c_cedil .. C_o_tilde .. "es forem atendidas.",
+    searchRadius = "Dist" .. C_a_circ .. "ncia de busca em quadrados do mapa ao redor do NPC para encontrar o alvo ou objeto necess" .. C_a_acute .. "rio. Um valor maior permite procurar mais longe. O limite varia conforme a atividade.",
+    exerciseType = "Escolhe qual movimento de exerc" .. C_i_acute .. "cio o NPC executa.",
+    danceType = "Escolhe o estilo de dan" .. C_c_cedil .. "a que o NPC executa.",
+    focusCategory = "Escolhe a categoria de recursos que o NPC tenta encontrar. 'Sem foco (Geral)' permite uma busca geral. Algumas categorias exigem n" .. C_i_acute .. "vel de Coleta."
+}
+
+local function setUiTooltip(control, text)
+    if not control or type(text) ~= "string" then return end
+    if type(control.setTooltip) == "function" then
+        pcall(function() control:setTooltip(text) end)
+    end
+    control.tooltip = text
+end
+
+local INFO_VARIABLE_TOOLTIPS = {
+    ["eatToCure (250 kcal = 10% vida)"] = "Quando ativo, o NPC consome calorias para recuperar vida. A cada 250 kcal, recupera 10% da vida.",
+    ["enableHungry (fome real global)"] = "Ativa ou desativa a fome real para todos os NPCs. O estado e compartilhado pelo save.",
+    ["enableThirst (sede real global)"] = "Ativa ou desativa a sede real para todos os NPCs. O estado e compartilhado pelo save.",
+    ["Permitir comer quando solicitado"] = "Permite que o NPC coma quando receber uma solicitacao valida do jogador ou da IA.",
+    ["Permitir beber de lata/garrafa quando solicitado"] = "Permite que o NPC beba de latas e garrafas quando receber uma solicitacao valida.",
+    ["Imortalidade"] = "Impede que este NPC morra. Nao recupera vida que ja foi perdida.",
+    ["Imunidade (nao recebe nenhum dano)"] = "Impede que este NPC receba dano de qualquer fonte.",
+    ["Permitir combate com zumbis"] = "Permite que este NPC ataque zumbis quando as regras de combate e confianca permitirem.",
+    ["enableBreakEquipment (desgastar equipamentos)"] = "Permite que armas e equipamentos percam condicao durante o uso.",
+    ["Permitir conversas automaticas entre NPCs proximos"] = "Ativa tentativas espontaneas de conversa entre NPCs proximos. Usa os intervalos, chance e limite de trocas abaixo.",
+    ["Restringir ao horario do jogo"] = "Quando ativo, conversas espontaneas so comecam dentro do intervalo de horario configurado abaixo.",
+    ["engageZombiesRadiusWhenOutnumbered (m)"] = "Distancia em metros usada para procurar zumbis quando o NPC esta em desvantagem numerica.",
+    ["Distancia fuga perseguida (m)"] = "Distancia de seguranca usada pelo NPC para encerrar uma fuga enquanto estiver sendo perseguido.",
+    ["Distancia segura sem perseg. (m)"] = "Distancia minima de seguranca que o NPC tenta manter de uma ameaca quando nao esta sendo perseguido.",
+    ["Alcance do descanso (m)"] = "Raio em metros para procurar um local de descanso valido.",
+    ["Raio de vagar perdido (m)"] = "Raio em metros que limita a busca por um destino quando o NPC esta vagando sem objetivo.",
+    ["zombieChangeTargetChanceWhenProvocated:"] = "Chance entre 0 e 1 de um zumbi provocado trocar seu alvo para este NPC.",
+    minIntervalMinutes = "Tempo real minimo, em minutos, entre tentativas automaticas de conversa.",
+    maxIntervalMinutes = "Tempo real maximo, em minutos, entre tentativas automaticas de conversa.",
+    chancePerAttempt = "Probabilidade percentual de iniciar uma conversa em cada tentativa.",
+    startHour = "Primeira hora do dia do jogo em que conversas espontaneas podem comecar.",
+    endHour = "Ultima hora do dia do jogo em que conversas espontaneas podem comecar. Inicio igual ao fim permite o dia inteiro.",
+    maxRounds = "Numero maximo de falas trocadas em uma conversa automatica.",
+    pauseBetweenTurnsSeconds = "Pausa em segundos entre as falas dos NPCs durante uma conversa automatica."
+}
+
+local LLM_ACTION_TOOLTIPS = {
+    CUT_TREES = "Permite que a LLM escolha cortar arvores como atividade do NPC.",
+    GATHER = "Permite que a LLM escolha coletar recursos como atividade do NPC.",
+    LOOT_HOUSE = "Permite que a LLM escolha vasculhar residencias e procurar itens.",
+    FISH = "Permite que a LLM escolha pescar como atividade do NPC.",
+    EAT = "Permite que a LLM escolha comer quando a atividade estiver disponivel.",
+    DRINK = "Permite que a LLM escolha beber de lata ou garrafa.",
+    IDLE = "Permite que a LLM escolha ficar sem fazer nada.",
+    TREAT_INJURIES = "Permite que a LLM escolha tratar ferimentos."
 }
 
 local FALLBACK_ACTIVITY_PARAMS = {
@@ -586,6 +709,32 @@ function PanicBar:prerender()
     self:drawRectBorder(0, 0, self.width, self.height, 0.85, 0.36, 0.40, 0.48)
 end
 
+local NeedBar = ISUIElement:derive("LivingNpcNeedBar")
+
+function NeedBar:new(x, y, w, h)
+    local o = ISUIElement.new(self, x, y, w, h)
+    o.value = 0
+    return o
+end
+
+function NeedBar:setValue(value)
+    self.value = math.max(0, math.min(1, tonumber(value) or 0))
+end
+
+function NeedBar:prerender()
+    local value = self.value or 0
+    local r, g, b = 0.26, 0.76, 0.94
+    if value >= 0.75 then
+        r, g, b = 0.94, 0.28, 0.24
+    elseif value >= 0.45 then
+        r, g, b = 0.96, 0.69, 0.22
+    end
+    self:drawRect(0, 0, self.width, self.height, 0.92, 0.10, 0.11, 0.14)
+    local fillW = math.floor((self.width - 2) * value)
+    if fillW > 0 then self:drawRect(1, 1, fillW, math.max(1, self.height - 2), 0.95, r, g, b) end
+    self:drawRectBorder(0, 0, self.width, self.height, 0.85, 0.36, 0.40, 0.48)
+end
+
 local NpcRelationshipBars = ISPanel:derive("LivingNpcRelationshipBars")
 
 function NpcRelationshipBars:new(x, y, width, height, npcId)
@@ -879,6 +1028,7 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels, forceEntries)
     end
     self:refreshFocusLabel()
     self:refreshPanicWidgets()
+    self:refreshNutritionWidgets()
     if skipExtraPanels then
         return
     end
@@ -893,6 +1043,12 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels, forceEntries)
     end
 
     local combatEnabled = LivingWorldNPC.isNpcCombatEnabled(self.npcId) == true
+    if self.realHungryBox then
+        self.realHungryBox:setSelected(1, LivingWorldNPC.activateRealHungry == true)
+    end
+    if self.realThirstBox then
+        self.realThirstBox:setSelected(1, LivingWorldNPC.activateRealThirst == true)
+    end
     if self.eatToCureBox then
         self.eatToCureBox:setSelected(1, LivingWorldNPC.isNpcEatToCureEnabled(self.npcId))
     end
@@ -980,6 +1136,58 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels, forceEntries)
     self:refreshHealthTab()
 end
 
+function DetailsWindow:refreshNutritionWidgets()
+    local nutrition = type(LivingWorldNPC.getNpcNutrition) == "function"
+        and LivingWorldNPC.getNpcNutrition(self.npcId) or nil
+    if not nutrition then return end
+
+    local thirst = 0
+    local char = type(LivingWorldNPC.findExistingCompanion) == "function"
+        and LivingWorldNPC.findExistingCompanion(self.npcId) or nil
+    pcall(function()
+        local stats = char and type(char.getStats) == "function" and char:getStats() or nil
+        if stats and CharacterStat and CharacterStat.THIRST ~= nil and type(stats.get) == "function" then
+            thirst = math.max(0, math.min(1, tonumber(stats:get(CharacterStat.THIRST)) or 0))
+        end
+    end)
+    if self.thirstValueLbl then
+        local realSuffix = LivingWorldNPC.activateRealThirst == true and "" or " (visual)"
+        self.thirstValueLbl:setName(string.format("Sede%s: %d%%", realSuffix, math.floor(thirst * 100 + 0.5)))
+    end
+    if self.thirstBar then self.thirstBar:setValue(thirst) end
+
+    local weight = tonumber(nutrition.weight) or 80
+    local band = "saudavel"
+    if weight >= 100 then
+        band = "obeso"
+    elseif weight > 85 then
+        band = "acima do peso"
+    elseif weight < 65 then
+        band = "muito abaixo do peso"
+    elseif weight < 75 then
+        band = "abaixo do peso"
+    end
+    if self.weightValueLbl then
+        self.weightValueLbl:setName(string.format("Peso: %.1f kg (%s)", weight, band))
+    end
+
+    if self.calorieValueLbl then
+        local mode = LivingWorldNPC.activateRealHungry == true and "" or " (real desligado)"
+        self.calorieValueLbl:setName(string.format("Saldo calorico: %.0f kcal%s", tonumber(nutrition.calories) or 0, mode))
+    end
+    if self.macroValueLbl then
+        self.macroValueLbl:setName(string.format(
+            "Carboidratos %.0f g | Proteinas %.0f g | Lipidios %.0f g",
+            tonumber(nutrition.carbohydrates) or 0,
+            tonumber(nutrition.proteins) or 0,
+            tonumber(nutrition.lipids) or 0
+        ))
+    end
+    if self.weightTrendLbl then
+        self.weightTrendLbl:setName("Tendencia de peso: " .. tostring(nutrition.trend or "Estavel"))
+    end
+end
+
 function DetailsWindow:refreshHealthTab()
     local h = LivingWorldNPC.getNpcHealth(self.npcId)
     if not h then return end
@@ -1035,10 +1243,9 @@ function DetailsWindow:layoutBottomButtons(targetW, targetH)
     local btnY = h - 36
     local btnH = 24
     local gap = 12
-    local btnW = math.floor((w - pad * 2 - gap * 4) / 5)
+    local btnW = math.floor((w - pad * 2 - gap * 3) / 4)
 
     local infoButtons = {
-        self.saveRadiusBtn,
         self.resetBtn,
         self.killBtn,
         self.zombifyBtn,
@@ -1159,16 +1366,36 @@ function DetailsWindow:layoutMapControls(targetW, targetH, viewSide)
         self.mapCaptureBtn:setHeight(22)
     end
     local canvasY = cfgY + 28
-    local side = tonumber(viewSide) or 460
-    local canvasX = math.floor((targetW - side) * 0.5)
+    local columnGap = 12
+    local side = math.min(360, math.floor((innerW - columnGap) * 0.48), tonumber(viewSide) or 460)
+    local telemetryX = pad + side + columnGap
+    local telemetryWidth = math.max(120, innerW - side - columnGap)
+    local telemetryButtonY = canvasY
+    local telemetryPanelY = telemetryButtonY + 28
+    local tmForTelemetry = getTextManager and getTextManager() or nil
+    local telemetryLineHeight = (tmForTelemetry and tmForTelemetry.getFontHeight
+        and tmForTelemetry:getFontHeight(UIFont.Small) or 16) + 3
+    local availableTelemetryHeight = math.max(64, targetH - telemetryPanelY - 48)
+    local telemetryPanelH = math.min(availableTelemetryHeight, telemetryLineHeight * 20 + 12)
     if self.mapCanvas then
-        self.mapCanvas:setX(canvasX)
+        self.mapCanvas:setX(pad)
         self.mapCanvas:setY(canvasY)
         self.mapCanvas:setWidth(side)
         self.mapCanvas:setHeight(side)
         self.mapCanvas:clampPan()
     end
-
+    if self.mapTelemetryBtn then
+        self.mapTelemetryBtn:setX(telemetryX)
+        self.mapTelemetryBtn:setY(telemetryButtonY)
+        self.mapTelemetryBtn:setWidth(164)
+        self.mapTelemetryBtn:setHeight(22)
+    end
+    if self.mapTelemetryPanel then
+        self.mapTelemetryPanel:setX(telemetryX)
+        self.mapTelemetryPanel:setY(telemetryPanelY)
+        self.mapTelemetryPanel:setWidth(telemetryWidth)
+        self.mapTelemetryPanel:setHeight(telemetryPanelH)
+    end
 end
 
 function DetailsWindow:getInfoContentBottom()
@@ -1181,32 +1408,16 @@ function DetailsWindow:getInfoContentBottom()
 end
 
 function DetailsWindow:layoutInfoControls()
-    if not self.infoScrollControls then return end
+    if not self.infoScrollControls or not self.infoScrollList then return end
     local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
     local contentTop = tbh + 2 + 24 + 10
-    local footerTop = self:getHeight() - 46
-    local maxOffset = math.max(0, self:getInfoContentBottom() - footerTop)
-    self.infoScrollOffset = math.max(0, math.min(maxOffset, tonumber(self.infoScrollOffset) or 0))
+    local scrollY = tonumber(self.infoScrollList:getYScroll()) or 0
     for _, widget in ipairs(self.infoScrollControls) do
         local baseY = tonumber(widget._livingInfoBaseY) or widget:getY()
-        local y = baseY - self.infoScrollOffset
+        local y = baseY - contentTop + scrollY
         widget:setY(y)
-        local bottom = y + (widget:getHeight() or 0)
-        local fullyVisible = y >= contentTop and bottom <= footerTop
-        widget:setVisible(self.activeTab == "info" and fullyVisible)
+        widget:setVisible(self.activeTab == "info")
     end
-end
-
-function DetailsWindow:onMouseWheel(del)
-    if self.activeTab ~= "info" or not self.infoScrollControls then return false end
-    local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24
-    local contentTop = tbh + 2 + 24 + 10
-    local footerTop = self:getHeight() - 46
-    local maxOffset = math.max(0, self:getInfoContentBottom() - footerTop)
-    if maxOffset <= 0 or self:getMouseY() < contentTop or self:getMouseY() > footerTop then return false end
-    self.infoScrollOffset = math.max(0, math.min(maxOffset, (tonumber(self.infoScrollOffset) or 0) + (tonumber(del) or 0) * 42))
-    self:layoutInfoControls()
-    return true
 end
 
 function DetailsWindow:applyWindowSizeForTab(tabName)
@@ -1264,6 +1475,18 @@ function DetailsWindow:applyWindowSizeForTab(tabName)
             vscroll:setY(0)
             vscroll:setHeight(self.skList:getHeight())
         end
+    end
+    if self.infoScrollList then
+        self.infoScrollList:setY(contentTop)
+        self.infoScrollList:setWidth(targetW)
+        self.infoScrollList:setHeight(targetH - contentTop - 44)
+        local vscroll = self.infoScrollList.vscroll
+        if vscroll then
+            vscroll:setX(self.infoScrollList:getWidth() - vscroll:getWidth())
+            vscroll:setY(0)
+            vscroll:setHeight(self.infoScrollList:getHeight())
+        end
+        self:layoutInfoControls()
     end
     if tabName == "map" then
         self:layoutMapControls(targetW, targetH, viewSide)
@@ -1363,6 +1586,7 @@ end
 
 function DetailsWindow:switchTab(tabName)
     self.activeTab = tabName
+    if self.infoScrollList then self.infoScrollList:setVisible(tabName == "info") end
     if tabName ~= "skills" then
         self:hideSkillTooltip()
     end
@@ -1476,6 +1700,89 @@ function DetailsWindow:refreshMapTab(captureNew)
 
 end
 
+local function formatTelemetryValue(value, fallback)
+    if value == nil or value == "" then return fallback or "-" end
+    return tostring(value)
+end
+
+function DetailsWindow:formatWorldTelemetry(telemetry)
+    local lines = {}
+    local location = type(telemetry.location) == "table" and telemetry.location or {}
+    local center = type(telemetry.center) == "table" and telemetry.center or {}
+    local zombies = type(telemetry.zombies) == "table" and telemetry.zombies or {}
+    local function add(label, value)
+        table.insert(lines, tostring(label) .. " " .. tostring(value or "-"))
+    end
+
+    table.insert(lines, "TELEMETRIA DO MUNDO")
+    add("NPC:", (LivingSurvivorData.getOrCreateSurvivor(self.npcId) or {}).fullname or self.npcId)
+    add("Local:", formatTelemetryValue(location.name or location.areaName or location.areaId, "Desconhecido"))
+    add("Coordenadas:", string.format("%s, %s, %s", formatTelemetryValue(center.x), formatTelemetryValue(center.y), formatTelemetryValue(center.z)))
+    add("Zumbis:", zombies.summary or tostring(tonumber(zombies.nearby) or 0) .. " nas proximidades")
+
+    local npcs = type(telemetry.nearbyNpcs) == "table" and telemetry.nearbyNpcs or {}
+    add("NPCs proximos:", #npcs)
+    for i = 1, math.min(#npcs, 5) do
+        local npc = npcs[i]
+        if type(npc) == "table" then
+            table.insert(lines, "  - " .. tostring(npc.fullname or npc.id or "Sobrevivente") .. (npc.distance and (" (" .. tostring(npc.distance) .. " m)") or ""))
+        end
+    end
+
+    local objects = type(telemetry.objects) == "table" and telemetry.objects or {}
+    add("Objetos proximos:", #objects)
+    for i = 1, math.min(#objects, 6) do
+        local object = objects[i]
+        if type(object) == "string" then
+            table.insert(lines, "  - " .. object)
+        elseif type(object) == "table" then
+            table.insert(lines, "  - " .. tostring(object.name or object.type or object.category or "Objeto"))
+        end
+    end
+
+    local vehicles = type(telemetry.vehicles) == "table" and telemetry.vehicles or {}
+    add("Veiculos proximos:", #vehicles)
+    for i = 1, math.min(#vehicles, 4) do
+        local vehicle = vehicles[i]
+        if type(vehicle) == "table" then
+            table.insert(lines, "  - " .. tostring(vehicle.name or vehicle.scriptName or "Veiculo") .. (vehicle.distance and (" (" .. tostring(vehicle.distance) .. " m)") or ""))
+        end
+    end
+
+    local familiarity = type(telemetry.familiarity) == "table" and telemetry.familiarity or {}
+    add("Areas conhecidas:", #familiarity)
+    for i = 1, math.min(#familiarity, 5) do
+        local area = familiarity[i]
+        if type(area) == "table" then
+            table.insert(lines, "  - " .. tostring(area.name or area.areaId or "Area"))
+        end
+    end
+    return table.concat(lines, "\n")
+end
+
+function DetailsWindow:onGenerateWorldTelemetry()
+    if not self.mapTelemetryPanel then return end
+    local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+        or (type(getPlayer) == "function" and getPlayer() or nil)
+    if not LivingWorldTelemetry or type(LivingWorldTelemetry.collect) ~= "function" then
+        self.mapTelemetryPanel:setText("Modulo de telemetria indisponivel.")
+        return
+    end
+    local survivor = LivingSurvivorData.getOrCreateSurvivor(self.npcId) or {}
+    local preferredNpc = {
+        id = tostring(self.npcId),
+        fullname = tostring(survivor.fullname or "Sobrevivente"),
+        char = type(LivingWorldNPC.findExistingCompanion) == "function"
+            and LivingWorldNPC.findExistingCompanion(self.npcId) or nil
+    }
+    local ok, telemetry = pcall(LivingWorldTelemetry.collect, player, preferredNpc)
+    if not ok or type(telemetry) ~= "table" then
+        self.mapTelemetryPanel:setText("Nao foi possivel gerar a telemetria neste momento.")
+        return
+    end
+    self.mapTelemetryPanel:setText(self:formatWorldTelemetry(telemetry))
+end
+
 function DetailsWindow:refreshTempTab()
     local ch = LivingWorldNPC.findExistingCompanion(self.npcId)
     local info = LivingWorldNPC.getNpcTemperatureInfo(self.npcId, ch)
@@ -1542,6 +1849,51 @@ local PROTECTION_PARTS = {
     "Pe Direito"
 }
 
+-- Mantem a mesma ordem de BodyPartType usada pelo ISBodyPartPanel do jogo.
+local PROTECTION_BODY_TEXTURES = {
+    "left-hand",
+    "right-hand",
+    "lower-left-arm",
+    "lower-right-arm",
+    "upper-left-arm",
+    "upper-right-arm",
+    "chest",
+    "abdomen",
+    "head",
+    "neck",
+    "groin",
+    "left-thigh",
+    "right-thigh",
+    "left-calf",
+    "right-calf",
+    "left-foot",
+    "right-foot"
+}
+
+local function getProtectionBodyTint(value)
+    local ratio = math.max(0, math.min(100, tonumber(value) or 0)) / 100
+    local badR, badG, badB = 0.95, 0.18, 0.18
+    local goodR, goodG, goodB = 0.25, 0.90, 0.25
+
+    if type(getCore) == "function" then
+        pcall(function()
+            local core = getCore()
+            local bad = core and core:getBadHighlitedColor() or nil
+            local good = core and core:getGoodHighlitedColor() or nil
+            if bad then
+                badR, badG, badB = bad:getR(), bad:getG(), bad:getB()
+            end
+            if good then
+                goodR, goodG, goodB = good:getR(), good:getG(), good:getB()
+            end
+        end)
+    end
+
+    return badR + (goodR - badR) * ratio,
+        badG + (goodG - badG) * ratio,
+        badB + (goodB - badB) * ratio
+end
+
 local function getWoundTint(w)
     if w and w.causedInfection then
         return 1.0, 0.22, 0.22
@@ -1569,6 +1921,8 @@ function DetailsWindow:refreshProtectionTab()
         end
         bite = math.max(0, math.min(100, math.floor(bite + 0.5)))
         scratch = math.max(0, math.min(100, math.floor(scratch + 0.5)))
+        row.biteValue = bite
+        row.scratchValue = scratch
         row.bite:setName(tostring(bite) .. "%")
         row.scratch:setName(tostring(scratch) .. "%")
 
@@ -1709,33 +2063,44 @@ function DetailsWindow:prerender()
         local sex = (s and s.isFemale) and "female" or "male"
         local bodyY = self:titleBarHeight() + BODY_SILHOUETTE_Y_OFFSET
         if type(getTexture) == "function" then
-            local bodyTex = getTexture("media/ui/defense/" .. sex .. "_base.png")
+            local bodyTex = getTexture("media/ui/BodyParts/" .. sex .. "_base_white")
             local outlineTex = getTexture("media/ui/BodyParts/bps_" .. sex .. "_outlines")
-            if bodyTex and type(self.drawTextureScaledAspect) == "function" then
-                self:drawTextureScaledAspect(
-                    bodyTex,
-                    BODY_SILHOUETTE_X,
-                    bodyY,
-                    BODY_SILHOUETTE_WIDTH,
-                    BODY_SILHOUETTE_HEIGHT,
-                    1.0,
-                    1.0,
-                    1.0,
-                    1.0
-                )
+            if bodyTex and type(self.drawTexture) == "function" then
+                -- A janela nativa usa uma base clara e pinta cada parte pelo
+                -- valor combinado de mordida + arranhao, na escala 0-100.
+                self:drawTexture(bodyTex, BODY_SILHOUETTE_X, bodyY, 0.25, 1.0, 1.0, 1.0)
+                for _, row in ipairs(self.protectionRows or {}) do
+                    local partTextureName = PROTECTION_BODY_TEXTURES[(tonumber(row.index) or -1) + 1]
+                    if partTextureName then
+                        local partTex = getTexture("media/ui/BodyParts/bps_" .. sex .. "_" .. partTextureName)
+                        if partTex then
+                            local protection = (tonumber(row.biteValue) or 0)
+                                + (tonumber(row.scratchValue) or 0)
+                            local r, g, b = getProtectionBodyTint(protection)
+                            self:drawTexture(partTex, BODY_SILHOUETTE_X, bodyY, 0.80, r, g, b)
+                        end
+                    end
+                end
+            elseif type(self.drawTextureScaledAspect) == "function" then
+                -- Compatibilidade visual caso uma versao do jogo nao exponha
+                -- a textura base do ISBodyPartPanel.
+                local fallbackBodyTex = getTexture("media/ui/defense/" .. sex .. "_base.png")
+                if fallbackBodyTex then
+                    self:drawTextureScaledAspect(
+                        fallbackBodyTex,
+                        BODY_SILHOUETTE_X,
+                        bodyY,
+                        BODY_SILHOUETTE_WIDTH,
+                        BODY_SILHOUETTE_HEIGHT,
+                        1.0,
+                        1.0,
+                        1.0,
+                        1.0
+                    )
+                end
             end
-            if outlineTex and type(self.drawTextureScaledAspect) == "function" then
-                self:drawTextureScaledAspect(
-                    outlineTex,
-                    BODY_SILHOUETTE_X,
-                    bodyY,
-                    BODY_SILHOUETTE_WIDTH,
-                    BODY_SILHOUETTE_HEIGHT,
-                    1.0,
-                    1.0,
-                    1.0,
-                    1.0
-                )
+            if outlineTex and type(self.drawTexture) == "function" then
+                self:drawTexture(outlineTex, BODY_SILHOUETTE_X, bodyY, 1.0, 1.0, 1.0, 1.0)
             end
         end
     end
@@ -1754,6 +2119,7 @@ function DetailsWindow:prerender()
     end
 
     if self.activeTab == "info" then
+        self:layoutInfoControls()
         local now = nil
         if type(getTimestampMs) == "function" then
             local ok, value = pcall(getTimestampMs)
@@ -1767,19 +2133,10 @@ function DetailsWindow:prerender()
     end
 
     if self.activeTab == "info" and self.infoScrollControls then
-        local topY = self:titleBarHeight() + 2 + 24 + 10
-        local bottomY = self:getHeight() - 46
-        local viewH = math.max(1, bottomY - topY)
-        local contentH = math.max(viewH, self:getInfoContentBottom() - topY)
-        if contentH > viewH then
-            local trackW = 6
-            local trackX = self:getWidth() - trackW - 4
-            local thumbH = math.max(34, math.floor(viewH * viewH / contentH))
-            local maxY = math.max(0, viewH - thumbH)
-            local maxOffset = math.max(1, contentH - viewH)
-            local thumbY = topY + math.floor(maxY * (self.infoScrollOffset or 0) / maxOffset)
-            self:drawRect(trackX, topY, trackW, viewH, 0.58, 0.14, 0.16, 0.20)
-            self:drawRect(trackX, thumbY, trackW, thumbH, 0.92, 0.62, 0.69, 0.78)
+        local scroll = self:getInfoScrollGeometry()
+        if scroll then
+            self:drawRect(scroll.trackX, scroll.topY, scroll.trackW, scroll.viewH, 0.58, 0.14, 0.16, 0.20)
+            self:drawRect(scroll.trackX, scroll.thumbY, scroll.trackW, scroll.thumbH, 0.92, 0.62, 0.69, 0.78)
         end
     end
 end
@@ -1835,13 +2192,28 @@ function DetailsWindow:createChildren()
 
     -- ===== ABA INFORMACOES =====
     local iy = contentTop
+    self.infoScrollList = ISScrollingListBox:new(0, contentTop, self.width, self.height - contentTop - 44)
+    self.infoScrollList:initialise()
+    self.infoScrollList:instantiate()
+    self.infoScrollList.itemheight = 32
+    self.infoScrollList.drawBorder = false
+    self.infoScrollList.backgroundColor = { r = 0, g = 0, b = 0, a = 0 }
+    self.infoScrollList.useStencilForChildren = true
+    self.infoScrollList.doDrawItem = function(listSelf, y, item)
+        return y + (tonumber(item.height) or listSelf.itemheight)
+    end
+    self.infoScrollList.onScrolled = function()
+        self:layoutInfoControls()
+    end
+    self:addChild(self.infoScrollList)
     local function addInfo(widget)
         -- Scrollable children start beyond screen height; keepOnScreen must be false
         -- and addChild must run before ISTickBox:addOption() so setHeight() never clamps y.
         widget.keepOnScreen = false
-        self:addChild(widget)
+        widget:setY(widget:getY() - contentTop)
+        self.infoScrollList:addChild(widget)
         table.insert(self.infoControls, widget)
-        widget._livingInfoBaseY = widget:getY()
+        widget._livingInfoBaseY = widget:getY() + contentTop
         table.insert(self.infoScrollControls, widget)
         local previousWheelHandler = widget.onMouseWheel
         widget.onMouseWheel = function(widgetSelf, del)
@@ -1849,7 +2221,10 @@ function DetailsWindow:createChildren()
                 local ok, handled = pcall(previousWheelHandler, widgetSelf, del)
                 if ok and handled then return true end
             end
-            return self:onMouseWheel(del)
+            if self.infoScrollList then
+                return self.infoScrollList:onMouseWheel(del)
+            end
+            return false
         end
     end
     local function addFixedInfo(widget)
@@ -1906,6 +2281,7 @@ function DetailsWindow:createChildren()
     self.trustLbl = ISLabel:new(pad, iy, 16, "", 0.42, 0.86, 0.98, 1.0, UIFont.Small, true)
     self.trustLbl:initialise()
     addInfo(self.trustLbl)
+    setUiTooltip(self.trustLbl, "Confianca atual entre 0 e 100%. Valores mais altos aumentam cooperacao e obediencia.")
     iy = iy + 16
     self.trustSlider = StatusSlider:new(pad, iy, sliderW, 14, s.trustScore, { r = 0.35, g = 0.78, b = 0.98 }, function(v)
         applyStatus("trust", v, true)
@@ -1914,11 +2290,13 @@ function DetailsWindow:createChildren()
     end)
     self.trustSlider:initialise()
     addInfo(self.trustSlider)
+    setUiTooltip(self.trustSlider, "Ajusta a confianca do NPC. Ordens e chamados exigem confianca minima de 55%.")
     iy = iy + 18
 
     self.friendLbl = ISLabel:new(pad, iy, 16, "", 0.48, 0.92, 0.68, 1.0, UIFont.Small, true)
     self.friendLbl:initialise()
     addInfo(self.friendLbl)
+    setUiTooltip(self.friendLbl, "Amizade atual entre 0 e 100%. Afeta o tom emocional e a paciencia do NPC.")
     iy = iy + 16
     self.friendSlider = StatusSlider:new(pad, iy, sliderW, 14, s.friendshipScore, { r = 0.42, g = 0.88, b = 0.62 }, function(v)
         applyStatus("friendship", v, true)
@@ -1927,12 +2305,14 @@ function DetailsWindow:createChildren()
     end)
     self.friendSlider:initialise()
     addInfo(self.friendSlider)
+    setUiTooltip(self.friendSlider, "Ajusta a amizade do NPC, que e independente da confianca.")
     iy = iy + 18
 
     if age >= 18 then
         self.romanceLbl = ISLabel:new(pad, iy, 16, "", 0.98, 0.62, 0.78, 1.0, UIFont.Small, true)
         self.romanceLbl:initialise()
         addInfo(self.romanceLbl)
+        setUiTooltip(self.romanceLbl, "Romance atual entre 0 e 100%. Fica bloqueado se o NPC ou a outra pessoa for menor de idade.")
         iy = iy + 16
         self.romanceSlider = StatusSlider:new(pad, iy, sliderW, 14, s.romanceScore, { r = 0.96, g = 0.52, b = 0.74 }, function(v)
             applyStatus("romance", v, true)
@@ -1941,23 +2321,59 @@ function DetailsWindow:createChildren()
         end)
         self.romanceSlider:initialise()
         addInfo(self.romanceSlider)
+        setUiTooltip(self.romanceSlider, "Ajusta o romance do NPC. O sistema bloqueia romance envolvendo menores de idade.")
         iy = iy + 18
     end
 
     self.panicLbl = ISLabel:new(pad, iy, 16, "", 0.56, 0.78, 0.90, 1.0, UIFont.Small, true)
     self.panicLbl:initialise()
     addInfo(self.panicLbl)
+    setUiTooltip(self.panicLbl, "Nivel atual de panico do NPC.")
     iy = iy + 16
     self.panicBar = PanicBar:new(pad, iy, sliderW, 10)
     self.panicBar:initialise()
     addInfo(self.panicBar)
+    setUiTooltip(self.panicBar, "Indicador visual do panico atual do NPC.")
     iy = iy + 16
+
+    self.thirstValueLbl = ISLabel:new(pad, iy, 16, "Sede: 0%", 0.36, 0.76, 0.95, 1.0, UIFont.Small, true)
+    self.thirstValueLbl:initialise()
+    addInfo(self.thirstValueLbl)
+    setUiTooltip(self.thirstValueLbl, "Nivel atual de sede do NPC.")
+    iy = iy + 16
+    self.thirstBar = NeedBar:new(pad, iy, sliderW, 10)
+    self.thirstBar:initialise()
+    addInfo(self.thirstBar)
+    setUiTooltip(self.thirstBar, "Indicador visual da sede atual do NPC.")
+    iy = iy + 16
+
+    self.weightValueLbl = ISLabel:new(pad, iy, 16, "Peso: 80.0 kg", 0.82, 0.86, 0.94, 1.0, UIFont.Small, true)
+    self.weightValueLbl:initialise()
+    addInfo(self.weightValueLbl)
+    setUiTooltip(self.weightValueLbl, "Peso atual do NPC e faixa de referencia calculada para ele.")
+    iy = iy + 16
+    self.calorieValueLbl = ISLabel:new(pad, iy, 16, "Saldo calorico: 0 kcal", 0.96, 0.78, 0.34, 1.0, UIFont.Small, true)
+    self.calorieValueLbl:initialise()
+    addInfo(self.calorieValueLbl)
+    setUiTooltip(self.calorieValueLbl, "Saldo de calorias consumidas e gastas no dia, comparado a meta diaria.")
+    iy = iy + 16
+    self.macroValueLbl = ISLabel:new(pad, iy, 16, "Carboidratos 0 g | Proteinas 0 g | Lipidios 0 g", 0.70, 0.84, 0.93, 1.0, UIFont.Small, true)
+    self.macroValueLbl:initialise()
+    addInfo(self.macroValueLbl)
+    setUiTooltip(self.macroValueLbl, "Quantidade diaria de carboidratos, proteinas e lipidios consumida pelo NPC.")
+    iy = iy + 16
+    self.weightTrendLbl = ISLabel:new(pad, iy, 16, "Tendencia de peso: Estavel", 0.68, 0.90, 0.70, 1.0, UIFont.Small, true)
+    self.weightTrendLbl:initialise()
+    addInfo(self.weightTrendLbl)
+    setUiTooltip(self.weightTrendLbl, "Tendencia estimada do peso com base no saldo calorico recente.")
+    iy = iy + 20
 
     iy = iy + 6
 
     self.focusLbl = ISLabel:new(pad, iy, 18, "Foco/Acao atual: Nenhuma", 0.54, 0.88, 0.98, 1.0, UIFont.Small, true)
     self.focusLbl:initialise()
     addInfo(self.focusLbl)
+    setUiTooltip(self.focusLbl, "Atividade ou acao que o NPC esta executando neste momento.")
     iy = iy + 24
 
     local function addSectionHeader(titleText, r, g, b, ruleR, ruleG, ruleB)
@@ -1994,13 +2410,21 @@ function DetailsWindow:createChildren()
         box:instantiate()
         addInfo(box)
         box:addOption(label)
+        setUiTooltip(box, INFO_VARIABLE_TOOLTIPS[label]
+            or "Ativa ou desativa esta opcao para os NPCs conforme o escopo indicado no rotulo.")
         return box
     end
 
     self.eatToCureBox = addInfoTickBox("eatToCure (250 kcal = 10% vida)", self.onEatToCureToggle)
     iy = iy + 22
 
-    addSectionHeader("Consumo do NPC", 0.62, 0.84, 0.94, 0.30, 0.46, 0.60)
+    self.realHungryBox = addInfoTickBox("enableHungry (fome real global)", self.onRealHungryToggle)
+    setUiTooltip(self.realHungryBox, "Ativa ou desativa a fome real para todos os NPCs.")
+    iy = iy + 22
+
+    self.realThirstBox = addInfoTickBox("enableThirst (sede real global)", self.onRealThirstToggle)
+    setUiTooltip(self.realThirstBox, "Ativa ou desativa a sede real para todos os NPCs.")
+    iy = iy + 22
 
     self.allowNpcEatingBox = addInfoTickBox("Permitir comer quando solicitado", self.onNpcConsumptionToggle, "eat")
     iy = iy + 22
@@ -2020,10 +2444,12 @@ function DetailsWindow:createChildren()
     local engageRadLbl = ISLabel:new(pad + 16, iy + 3, 18, "engageZombiesRadiusWhenOutnumbered (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
     engageRadLbl:initialise()
     addInfo(engageRadLbl)
+    setUiTooltip(engageRadLbl, INFO_VARIABLE_TOOLTIPS["engageZombiesRadiusWhenOutnumbered (m)"])
     self.engageRadiusEntry = ISTextEntryBox:new(formatRadiusNumber(LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(self.npcId)), mainInputX, iy, mainInputW, 22)
     self.engageRadiusEntry:initialise()
     self.engageRadiusEntry:instantiate()
     addInfo(self.engageRadiusEntry)
+    setUiTooltip(self.engageRadiusEntry, INFO_VARIABLE_TOOLTIPS["engageZombiesRadiusWhenOutnumbered (m)"])
     iy = iy + 25
 
     self.breakEquipmentBox = addInfoTickBox("enableBreakEquipment (desgastar equipamentos)", self.onBreakEquipmentToggle)
@@ -2032,51 +2458,129 @@ function DetailsWindow:createChildren()
     local chaseLbl = ISLabel:new(pad, iy + 3, 18, "Distancia fuga perseguida (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
     chaseLbl:initialise()
     addInfo(chaseLbl)
+    setUiTooltip(chaseLbl, "Distancia em metros de seguranca durante uma fuga enquanto o NPC esta sendo perseguido.")
     self.chaseRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)), mainInputX, iy, mainInputW, 22)
     self.chaseRadiusEntry:initialise()
     self.chaseRadiusEntry:instantiate()
     self.chaseRadiusEntry:setOnlyNumbers(true)
     addInfo(self.chaseRadiusEntry)
+    setUiTooltip(self.chaseRadiusEntry, "Distancia em metros de seguranca durante uma fuga enquanto o NPC esta sendo perseguido.")
     iy = iy + 25
 
     local idleLbl = ISLabel:new(pad, iy + 3, 18, "Distancia segura sem perseg. (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
     idleLbl:initialise()
     addInfo(idleLbl)
+    setUiTooltip(idleLbl, "Distancia minima em metros que o NPC tenta manter de uma ameaca quando nao esta sendo perseguido.")
     self.idleRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)), mainInputX, iy, mainInputW, 22)
     self.idleRadiusEntry:initialise()
     self.idleRadiusEntry:instantiate()
     self.idleRadiusEntry:setOnlyNumbers(true)
     addInfo(self.idleRadiusEntry)
+    setUiTooltip(self.idleRadiusEntry, "Distancia minima em metros que o NPC tenta manter de uma ameaca quando nao esta sendo perseguido.")
     iy = iy + 25
 
     local restRadLbl = ISLabel:new(pad, iy + 3, 18, "Alcance do descanso (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
     restRadLbl:initialise()
     addInfo(restRadLbl)
+    setUiTooltip(restRadLbl, INFO_VARIABLE_TOOLTIPS["Alcance do descanso (m)"])
     self.restRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcRestRadius(self.npcId)), mainInputX, iy, mainInputW, 22)
     self.restRadiusEntry:initialise()
     self.restRadiusEntry:instantiate()
     self.restRadiusEntry:setOnlyNumbers(true)
     addInfo(self.restRadiusEntry)
+    setUiTooltip(self.restRadiusEntry, INFO_VARIABLE_TOOLTIPS["Alcance do descanso (m)"])
     iy = iy + 25
 
     local radiusLbl = ISLabel:new(pad, iy + 3, 18, "Raio de vagar perdido (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
     radiusLbl:initialise()
     addInfo(radiusLbl)
+    setUiTooltip(radiusLbl, INFO_VARIABLE_TOOLTIPS["Raio de vagar perdido (m)"])
     self.wanderRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcWanderRadius(self.npcId)), mainInputX, iy, mainInputW, 22)
     self.wanderRadiusEntry:initialise()
     self.wanderRadiusEntry:instantiate()
     self.wanderRadiusEntry:setOnlyNumbers(true)
     addInfo(self.wanderRadiusEntry)
+    setUiTooltip(self.wanderRadiusEntry, INFO_VARIABLE_TOOLTIPS["Raio de vagar perdido (m)"])
     iy = iy + 25
 
     local zSwitchLbl = ISLabel:new(pad, iy + 3, 18, "zombieChangeTargetChanceWhenProvocated:", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
     zSwitchLbl:initialise()
     addInfo(zSwitchLbl)
+    setUiTooltip(zSwitchLbl, INFO_VARIABLE_TOOLTIPS["zombieChangeTargetChanceWhenProvocated:"])
     self.zombieSwitchEntry = ISTextEntryBox:new(string.format("%.2f", LivingWorldNPC.getZombieChangeTargetChance(self.npcId)), mainInputX, iy, mainInputW, 22)
     self.zombieSwitchEntry:initialise()
     self.zombieSwitchEntry:instantiate()
     addInfo(self.zombieSwitchEntry)
+    setUiTooltip(self.zombieSwitchEntry, INFO_VARIABLE_TOOLTIPS["zombieChangeTargetChanceWhenProvocated:"])
     iy = iy + 32
+
+    local npcSettings = LivingNpcSettings.get()
+    local social = npcSettings.npcSocial
+    addSectionHeader("Conversas espontaneas (global no save)", 0.60, 0.88, 1.0, 0.34, 0.52, 0.70)
+    local socialEnabled = addInfoTickBox("Permitir conversas automaticas entre NPCs proximos")
+    socialEnabled:setSelected(1, social.enabled)
+    iy = iy + 22
+    local socialTimeWindow = addInfoTickBox("Restringir ao horario do jogo")
+    socialTimeWindow:setSelected(1, social.timeWindowEnabled)
+    iy = iy + 24
+
+    local socialEntries = {}
+    local function addSocialEntry(key, label, value)
+        local caption = ISLabel:new(pad, iy + 3, 18, label, 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+        caption:initialise()
+        addInfo(caption)
+        setUiTooltip(caption, INFO_VARIABLE_TOOLTIPS[key])
+        local entry = ISTextEntryBox:new(tostring(value), mainInputX, iy, mainInputW, 22)
+        entry:initialise()
+        entry:instantiate()
+        addInfo(entry)
+        setUiTooltip(entry, INFO_VARIABLE_TOOLTIPS[key])
+        socialEntries[key] = entry
+        iy = iy + 25
+    end
+    addSocialEntry("minIntervalMinutes", "Intervalo minimo entre tentativas (min reais)", social.minIntervalMinutes)
+    addSocialEntry("maxIntervalMinutes", "Intervalo maximo entre tentativas (min reais)", social.maxIntervalMinutes)
+    addSocialEntry("chancePerAttempt", "Chance por tentativa (%)", social.chancePerAttempt * 100)
+    addSocialEntry("startHour", "Inicio da janela (0-23 h)", social.startHour)
+    addSocialEntry("endHour", "Fim da janela (0-23 h)", social.endHour)
+    addSocialEntry("maxRounds", "Maximo de intercambios", social.maxRounds)
+    addSocialEntry("pauseBetweenTurnsSeconds", "Pausa entre falas (s)", social.pauseBetweenTurnsSeconds)
+
+    addSectionHeader("Acoes que a LLM pode controlar (global no save)", 0.60, 0.88, 1.0, 0.34, 0.52, 0.70)
+    local actionBoxes = {}
+    for _, action in ipairs(LivingNpcSettings.actions) do
+        local box = addInfoTickBox(action.label)
+        setUiTooltip(box, LLM_ACTION_TOOLTIPS[action.id]
+            or "Permite ou bloqueia que a LLM escolha esta atividade para os NPCs.")
+        box:setSelected(1, npcSettings.llmActionSwitches[action.id])
+        actionBoxes[action.id] = box
+        iy = iy + 22
+    end
+
+    local saveNpcSettings = ISButton:new(pad, iy, 210, 24, "Salvar para todos os NPCs", self, function()
+        local current = LivingNpcSettings.get()
+        local update = {
+            npcSocial = { enabled = socialEnabled:isSelected(1), timeWindowEnabled = socialTimeWindow:isSelected(1) },
+            llmActionSwitches = {},
+        }
+        for key, entry in pairs(socialEntries) do
+            local value = tonumber((entry:getText():gsub(",", ".")))
+            if key == "chancePerAttempt" and value then value = value / 100 end
+            update.npcSocial[key] = value or current.npcSocial[key]
+        end
+        for id, box in pairs(actionBoxes) do
+            update.llmActionSwitches[id] = box:isSelected(1)
+        end
+        local saved = LivingNpcSettings.save(update)
+        for key, entry in pairs(socialEntries) do
+            local value = saved.npcSocial[key]
+            entry:setText(tostring(key == "chancePerAttempt" and value * 100 or value))
+        end
+    end)
+    saveNpcSettings:initialise()
+    addInfo(saveNpcSettings)
+    setUiTooltip(saveNpcSettings, "Salva as opcoes de conversas automaticas e controles da LLM para todos os NPCs neste save.")
+    iy = iy + 34
 
     -- Secao 2: Acoes mutuamente exclusivas (radio buttons)
     addSectionHeader("Acoes (apenas uma ativa)", 0.98, 0.82, 0.44, 0.66, 0.54, 0.28)
@@ -2113,6 +2617,15 @@ function DetailsWindow:createChildren()
         box:addOption(item.label)
         self.actionBoxes[actionId] = box
 
+        local actionTooltip = item.tooltip or "Seleciona esta ordem para o NPC."
+        if item.isActivity then
+            local tooltipDefinition = definitionsById[actionId]
+            if tooltipDefinition and tooltipDefinition.conditionText then
+                actionTooltip = actionTooltip .. " Condi" .. C_c_cedil .. C_o_tilde .. "es para iniciar: " .. tooltipDefinition.conditionText
+            end
+        end
+        setUiTooltip(box, actionTooltip)
+
         local boxBottom = actionTop + math.max(22, tonumber(box:getHeight()) or 22)
         if item.isActivity then
             local definition = definitionsById[actionId]
@@ -2120,9 +2633,6 @@ function DetailsWindow:createChildren()
             local config = (type(LivingWorldNPC.getNpcActivityConfig) == "function")
                 and LivingWorldNPC.getNpcActivityConfig(self.npcId, actionId)
                 or nil
-            if type(box.setTooltip) == "function" and definition and definition.conditionText then
-                box:setTooltip(definition.conditionText)
-            end
 
             local params = {}
             local exerciseOptionControls = nil
@@ -2158,9 +2668,7 @@ function DetailsWindow:createChildren()
                     optionBox:instantiate()
                     addInfo(optionBox)
                     optionBox:addOption(option.label)
-                    if type(optionBox.setTooltip) == "function" then
-                        optionBox:setTooltip("Seleciona este exerc" .. C_i_acute .. "cio e inicia a atividade.")
-                    end
+                    setUiTooltip(optionBox, "Marca este tipo de exerc" .. C_i_acute .. "cio. A a" .. C_c_cedil .. C_a_tilde .. "o executa a op" .. C_c_cedil .. C_a_tilde .. "o marcada.")
                     rowBottom = math.max(rowBottom, optionY + math.max(20, tonumber(optionBox:getHeight()) or 20))
                     exerciseOptionControls[#exerciseOptionControls + 1] = {
                         type = option.type,
@@ -2171,7 +2679,16 @@ function DetailsWindow:createChildren()
             elseif actionId == "dance" then
                 local danceOptions = {
                     { type = "hiphop", label = "Hip Hop" },
-                    { type = "gangnam", label = "Gangnam Style" }
+                    { type = "gangnam", label = "Gangnam Style" },
+                    { type = "thriller", label = "Thriller" },
+                    { type = "snake", label = "Snake Hip Hop" },
+                    { type = "headspin", label = "Headspin" },
+                    { type = "breakdance_freeze", label = "Breakdance Freeze" },
+                    { type = "twerk", label = "Twerk" },
+                    { type = "breakdance_1990", label = "Breakdance 1990" },
+                    { type = "flair", label = "Flair" },
+                    { type = "flying_kick", label = "Flying Kick" },
+                    { type = "hurricane_kick", label = "Hurricane Kick" }
                 }
                 danceOptionControls = {}
                 local danceType = tostring(config and config.params and config.params.danceType or "hiphop")
@@ -2186,9 +2703,7 @@ function DetailsWindow:createChildren()
                     addInfo(optionBox)
                     optionBox:addOption(option.label)
                     optionBox:setSelected(1, danceType == option.type)
-                    if type(optionBox.setTooltip) == "function" then
-                        optionBox:setTooltip("Seleciona e inicia esta danca.")
-                    end
+                    setUiTooltip(optionBox, "Seleciona este estilo de dan" .. C_c_cedil .. "a para a atividade.")
                     rowBottom = math.max(rowBottom, optionY + math.max(20, tonumber(optionBox:getHeight()) or 20))
                     danceOptionControls[#danceOptionControls + 1] = { type = option.type, box = optionBox }
                 end
@@ -2198,6 +2713,7 @@ function DetailsWindow:createChildren()
                 local focusLbl = ISLabel:new(pad + 20, focusRowY + 3, 18, "Foco:", 0.70, 0.74, 0.80, 1.0, UIFont.Small, true)
                 focusLbl:initialise()
                 addInfo(focusLbl)
+                setUiTooltip(focusLbl, ACTION_PARAM_TOOLTIPS.focusCategory)
                 local comboW = math.max(150, self.width - pad * 2 - 80)
                 local combo = ISComboBox:new(pad + 64, focusRowY, comboW, 21, self, self.onScavengeFocusChange)
                 combo:initialise()
@@ -2211,6 +2727,7 @@ function DetailsWindow:createChildren()
                     end
                 end
                 addInfo(combo)
+                setUiTooltip(combo, ACTION_PARAM_TOOLTIPS.focusCategory)
                 rowBottom = math.max(rowBottom, focusRowY + 21)
                 focusComboControl = combo
                 paramStartY = paramStartY + 27
@@ -2221,6 +2738,7 @@ function DetailsWindow:createChildren()
             local paramKeys = {}
             for key in pairs(defaultParams) do
                 if not (isExercise and key == "exerciseType")
+                    and not (actionId == "dance" and key == "danceType")
                     and not (isScavenge and key == "focusCategory") then
                     table.insert(paramKeys, key)
                 end
@@ -2253,6 +2771,8 @@ function DetailsWindow:createChildren()
                 local labelControl = ISLabel:new(paramX, paramY + 3, 18, label, 0.70, 0.74, 0.80, 1.0, UIFont.Small, true)
                 labelControl:initialise()
                 addInfo(labelControl)
+                local paramTooltip = ACTION_PARAM_TOOLTIPS[key] or "Ajusta este par" .. C_a_circ .. "metro da atividade selecionada."
+                setUiTooltip(labelControl, paramTooltip)
                 rowBottom = math.max(rowBottom, paramY + 21)
                 local configuredValue = config and config.params and config.params[key]
                 local entry = ISTextEntryBox:new(
@@ -2266,6 +2786,7 @@ function DetailsWindow:createChildren()
                 entry:instantiate()
                 if type(defaultValue) == "number" then entry:setOnlyNumbers(true) end
                 addInfo(entry)
+                setUiTooltip(entry, paramTooltip)
                 params[key] = entry
                 paramX = paramX + groupWidth
             end
@@ -2280,23 +2801,41 @@ function DetailsWindow:createChildren()
             local paramsBottomY = (#paramKeys > 0) and (paramY + 21) or paramStartY
             iy = math.max(rowBottom, paramsBottomY) + 10
         else
-            if actionId == "aggressive_zombies" and type(box.setTooltip) == "function" then
-                box:setTooltip("Requer 'Permitir combate com zumbis' ativado e medo desativado.")
-            end
             iy = boxBottom + 6
         end
     end
 
     self.infoContentBottom = iy + 16
+    self.infoScrollList:clear()
+    local infoContentHeight = math.max(self.infoScrollList:getHeight(), self.infoContentBottom - contentTop)
+    local infoScrollRows = math.max(1, math.ceil(infoContentHeight / self.infoScrollList.itemheight))
+    for row = 1, infoScrollRows do
+        local item = self.infoScrollList:addItem("", {})
+        item.height = math.min(self.infoScrollList.itemheight,
+            math.max(1, infoContentHeight - (row - 1) * self.infoScrollList.itemheight))
+    end
+    self:layoutInfoControls()
 
-    self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 96, 24, "Salvar", self, function()
-        self:onSaveAll()
-    end)
-    self.saveRadiusBtn:initialise()
-    self.saveRadiusBtn:instantiate()
-    self.saveRadiusBtn.backgroundColor = { r = 0.12, g = 0.34, b = 0.56, a = 0.96 }
-    self.saveRadiusBtn.borderColor = { r = 0.38, g = 0.74, b = 0.98, a = 1.0 }
-    addFixedInfo(self.saveRadiusBtn)
+    local function bindAutoSave(entry)
+        if not entry then return end
+        entry.onCommandEntered = function()
+            self:onSaveAll(true)
+        end
+        entry.onLostFocus = function()
+            self:onSaveAll(true)
+        end
+    end
+    bindAutoSave(self.engageRadiusEntry)
+    bindAutoSave(self.chaseRadiusEntry)
+    bindAutoSave(self.idleRadiusEntry)
+    bindAutoSave(self.restRadiusEntry)
+    bindAutoSave(self.wanderRadiusEntry)
+    bindAutoSave(self.zombieSwitchEntry)
+    for _, controls in pairs(self.activityControls or {}) do
+        for _, entry in pairs(controls.params or {}) do
+            bindAutoSave(entry)
+        end
+    end
 
     self.resetBtn = ISButton:new(pad + 108, self.height - 36, 96, 24, "Resetar", self, function()
         local ok, err = LivingWorldNPC.replaceNpcAtCurrentLocation(self.npcId)
@@ -2479,7 +3018,8 @@ function DetailsWindow:createChildren()
     self:addChild(skList)
     table.insert(self.skillControls, skList)
 
-    self.skillEditorBtn = ISButton:new(self.width - pad - 160, self.height - 36, 160, 24, "Modo editor: desligado", self, function(btn)
+    local skillEditorButtonWidth = 220
+    self.skillEditorBtn = ISButton:new(self.width - pad - skillEditorButtonWidth, self.height - 36, skillEditorButtonWidth, 24, "Modo editor: desligado", self, function(btn)
         winRef.skillEditor = not winRef.skillEditor
         if winRef.skillEditor then
             btn:setTitle("Modo editor: ligado")
@@ -2723,6 +3263,20 @@ function DetailsWindow:createChildren()
     self.mapCaptureBtn.borderColor = { r = 0.42, g = 0.78, b = 0.98, a = 1.0 }
     addMapCtrl(self.mapCaptureBtn)
 
+    self.mapTelemetryBtn = ISButton:new(pad, contentTop + 500, 164, 22, "Gerar Telemetria", self, function()
+        self:onGenerateWorldTelemetry()
+    end)
+    self.mapTelemetryBtn:initialise()
+    self.mapTelemetryBtn:instantiate()
+    self.mapTelemetryBtn.backgroundColor = { r = 0.12, g = 0.36, b = 0.58, a = 0.96 }
+    self.mapTelemetryBtn.borderColor = { r = 0.42, g = 0.78, b = 0.98, a = 1.0 }
+    addMapCtrl(self.mapTelemetryBtn)
+
+    self.mapTelemetryPanel = TelemetryTextPanel:new(pad, contentTop + 528, self.width - pad * 2, 82)
+    self.mapTelemetryPanel:initialise()
+    self.mapTelemetryPanel:instantiate()
+    addMapCtrl(self.mapTelemetryPanel)
+
     self:layoutBottomButtons(self.width, self.height)
     self:refreshStatusLabels()
     self:switchTab("info")
@@ -2758,6 +3312,20 @@ end
 
 function DetailsWindow:onEatToCureToggle(index, selected)
     LivingWorldNPC.setNpcEatToCureEnabled(self.npcId, selected == true)
+end
+
+function DetailsWindow:onRealHungryToggle(index, selected)
+    if type(LivingWorldNPC.setRealHungryEnabled) == "function" then
+        LivingWorldNPC.setRealHungryEnabled(selected == true)
+    end
+    self:refreshStatusLabels()
+end
+
+function DetailsWindow:onRealThirstToggle(index, selected)
+    if type(LivingWorldNPC.setRealThirstEnabled) == "function" then
+        LivingWorldNPC.setRealThirstEnabled(selected == true)
+    end
+    self:refreshStatusLabels()
 end
 
 function DetailsWindow:onNpcConsumptionToggle(index, selected, actionId)
@@ -2864,7 +3432,12 @@ end
 
 function DetailsWindow:onDanceOptionToggle(index, selected, danceType)
     if type(danceType) ~= "string" or selected ~= true then return end
-    if danceType ~= "hiphop" and danceType ~= "gangnam" then return end
+    local validDanceTypes = {
+        hiphop = true, gangnam = true, thriller = true, snake = true,
+        headspin = true, breakdance_freeze = true, twerk = true,
+        breakdance_1990 = true, flair = true, flying_kick = true, hurricane_kick = true
+    }
+    if not validDanceTypes[danceType] then return end
     local controls = self.activityControls and self.activityControls.dance or nil
     local params = { danceType = danceType }
     if controls and controls.params and controls.params.durationSec then
@@ -2872,6 +3445,13 @@ function DetailsWindow:onDanceOptionToggle(index, selected, danceType)
     end
     if type(LivingWorldNPC.setNpcActivityParams) == "function" then
         LivingWorldNPC.setNpcActivityParams(self.npcId, "dance", params)
+    end
+    local activityState = LivingWorldNPC.aiState and LivingWorldNPC.aiState[self.npcId] or nil
+    if activityState and activityState.npcActivityId == "dance"
+        and type(LivingWorldNPC.stopNpcActivity) == "function" then
+        -- The activity runner resolves its bump animation only when dance starts.
+        -- Restart it so the newly selected style takes effect immediately.
+        LivingWorldNPC.stopNpcActivity(self.npcId, activityState)
     end
     if type(LivingWorldNPC.setNpcAction) == "function" then
         LivingWorldNPC.setNpcAction(self.npcId, "dance")
@@ -2881,7 +3461,7 @@ function DetailsWindow:onDanceOptionToggle(index, selected, danceType)
     self:refreshStatusLabels()
 end
 
-function DetailsWindow:onSaveAll()
+function DetailsWindow:onSaveAll(silent)
     local chase = self.chaseRadiusEntry and LivingWorldNPC.setNpcChaseSafeRadius(self.npcId, self.chaseRadiusEntry:getText()) or LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)
     local idle = self.idleRadiusEntry and LivingWorldNPC.setNpcIdleSafeRadius(self.npcId, self.idleRadiusEntry:getText()) or LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)
     local wander = self.wanderRadiusEntry and LivingWorldNPC.setNpcWanderRadius(self.npcId, self.wanderRadiusEntry:getText()) or LivingWorldNPC.getNpcWanderRadius(self.npcId)
@@ -2985,7 +3565,7 @@ function DetailsWindow:onSaveAll()
     self:refreshStatusLabels(false, true)
     local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
         or (type(getPlayer) == "function" and getPlayer() or nil)
-    if player and type(player.Say) == "function" then
+    if not silent and player and type(player.Say) == "function" then
         pcall(player.Say, player, string.format("NPC salvo (fuga=%dm | calma=%dm | vagar=%dm | descanso=%dm | troca=%d%% | engaj=%sm).", chase, idle, wander, restR, math.floor(zChance * 100 + 0.5), formatRadiusNumber(engageR)))
     end
 end

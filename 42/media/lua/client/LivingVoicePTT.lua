@@ -1,19 +1,20 @@
 --[[
     Living Survivors AI (Fork) - Project Zomboid Build 42
     Arquivo: 42/media/lua/client/LivingVoicePTT.lua
-    Descricao: Push-to-Talk (PTT) na tecla V:
-      - So captura o microfone enquanto a tecla V estiver pressionada;
+    Descricao: Push-to-Talk (PTT) no atalho configurado em LivingKeybinds.lua:
+      - So captura o microfone enquanto o atalho de fala estiver pressionado;
       - Exibe indicador visual de gravacao no canto inferior esquerdo da tela;
-      - Ao soltar a tecla V, encerra a gravacao e envia o prompt ao Bridge/NPC.
+      - Ao soltar o atalho de fala, encerra a gravacao e envia o prompt ao Bridge/NPC.
 --]]
 
 require "ISUI/ISPanel"
+require "LivingKeybinds"
 require "LivingBridgeClient"
 require "LivingWorldNPC"
 require "LivingNpcDetailsUI"
 
 LivingVoicePTT = LivingVoicePTT or {}
-LivingVoicePTT.KEY = (Keyboard and Keyboard.KEY_V) or 47
+LivingVoicePTT.KEY = LivingKeybinds.getKeyCode("talk")
 LivingVoicePTT.isRecording = false
 LivingVoicePTT.wasKeyDown = false
 LivingVoicePTT.activeNpcPayload = nil
@@ -232,6 +233,7 @@ local function onTick()
 
     local keyDown = false
     if type(isKeyDown) == "function" then
+        LivingVoicePTT.KEY = LivingKeybinds.getKeyCode("talk") or LivingVoicePTT.KEY
         local ok, down = pcall(isKeyDown, LivingVoicePTT.KEY)
         keyDown = ok and (down == true)
     end

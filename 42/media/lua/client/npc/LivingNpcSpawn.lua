@@ -47,6 +47,7 @@ function LivingWorldNPC.instantiateNpcAtSquare(survivorId, spawnSquare, faceTarg
     local uid = "palife_" .. tostring(survivorId)
     local md = npc:getModData()
     md.isLivingSurvivor = true
+    md.livingSurvivorHostile = false
     md.livingSurvivorId = survivorId
     md.livingSurvivorName = displayName
     md.livingSurvivorRole = roleName

@@ -18,6 +18,11 @@ LivingTeleportUI = LivingTeleportUI or {}
 LivingTeleportUI.TOGGLE_KEY = (Keyboard and Keyboard.KEY_F8) or 66
 LivingTeleportUI.window = nil
 
+local C_a_acute = string.char(225)
+local C_a_tilde = string.char(227)
+local C_e_acute = string.char(233)
+local C_e_circ  = string.char(234)
+
 local function showPlayerMessage(player, message)
     print("[LivingTeleportUI] " .. tostring(message))
     if player and type(player.Say) == "function" then
@@ -72,14 +77,14 @@ local function teleportPlayerToNpc(npc, window)
     if existing and not existing:isDead() then
         local square = LivingWorldNPC.findStandableNearCharacter(existing, 1)
         if not square then
-            report("Não encontrei um quadrado livre ao lado de " .. tostring(npc.fullname or "NPC") .. ".")
+            report("N" .. C_a_tilde .. "o encontrei um quadrado livre ao lado de " .. tostring(npc.fullname or "NPC") .. ".")
             return false
         end
         pcall(function()
             if player.getVehicle and player:getVehicle() then player:getVehicle():exit(player) end
         end)
         LivingWorldNPC.moveCharacterInstant(player, square:getX() + 0.5, square:getY() + 0.5, square:getZ())
-        report("Você está ao lado de " .. tostring(npc.fullname or "NPC") .. ".")
+        report("Voc" .. C_e_circ .. " est" .. C_a_acute .. " ao lado de " .. tostring(npc.fullname or "NPC") .. ".")
         return true
     end
 
@@ -87,7 +92,7 @@ local function teleportPlayerToNpc(npc, window)
     local ty = tonumber(npc.y)
     local tz = math.floor(tonumber(npc.z) or 0)
     if not tx or not ty or (tx == 0 and ty == 0) then
-        report("O NPC não está no mundo e o roster não tem coordenadas válidas para criá-lo.")
+        report("O NPC n" .. C_a_tilde .. "o est" .. C_a_acute .. " no mundo e o roster n" .. C_a_tilde .. "o tem coordenadas v" .. C_a_acute .. "lidas para cri" .. C_a_acute .. "-lo.")
         return false
     end
 
@@ -97,7 +102,7 @@ local function teleportPlayerToNpc(npc, window)
         if player.getVehicle and player:getVehicle() then player:getVehicle():exit(player) end
     end)
     LivingWorldNPC.moveCharacterInstant(player, tx, ty, tz)
-    report("Carregando a área de " .. tostring(npc.fullname or "NPC") .. " para criar o NPC...")
+    report("Carregando a " .. C_a_acute .. "rea de " .. tostring(npc.fullname or "NPC") .. " para criar o NPC...")
 
     local attempts = 0
     local maxAttempts = 600
@@ -113,7 +118,7 @@ local function teleportPlayerToNpc(npc, window)
             if spawned then
                 cancelPendingTeleport()
                 local verb = (statusOrErr == "moved") and "encontrado" or "criado"
-                report(tostring(npc.fullname or "NPC") .. " " .. verb .. " e você está ao lado dele.")
+                report(tostring(npc.fullname or "NPC") .. " " .. verb .. " e voc" .. C_e_circ .. " est" .. C_a_acute .. " ao lado dele.")
                 return
             end
             if attempts >= maxAttempts then
@@ -124,7 +129,7 @@ local function teleportPlayerToNpc(npc, window)
         end
         if attempts >= maxAttempts then
             cancelPendingTeleport()
-            report("A área do NPC não carregou. Tente novamente quando estiver em jogo.")
+            report("A " .. C_a_acute .. "rea do NPC n" .. C_a_tilde .. "o carregou. Tente novamente quando estiver em jogo.")
         end
     end
     pendingTeleportHandler = spawnAfterAreaLoads
@@ -283,7 +288,7 @@ function SpawnWindow:createChildren()
     local listTop = headerH + 26
     local listH = self.height - listTop - (btnH * 2 + rowGap) - pad * 2
 
-    self.infoLabel = ISLabel:new(pad, headerH + 4, 18, "Selecione um NPC para spawnar ao lado ou teleportar até ele.", 0.78, 0.86, 0.94, 1, UIFont.Small, true)
+    self.infoLabel = ISLabel:new(pad, headerH + 4, 18, "Selecione um NPC para spawnar ao lado ou teleportar at" .. C_e_acute .. " ele.", 0.78, 0.86, 0.94, 1, UIFont.Small, true)
     self.infoLabel:initialise()
     self:addChild(self.infoLabel)
 
@@ -454,7 +459,7 @@ function SpawnWindow:reloadNpcs()
     if #npcs == 0 then
         self.infoLabel:setName("Nenhum NPC encontrado no servidor (crie um NPC no Bridge Server).")
     else
-        self.infoLabel:setName(tostring(#npcs) .. " NPC(s) no servidor — escolha spawnar ao lado ou teleportar.")
+        self.infoLabel:setName(tostring(#npcs) .. " NPC(s) no servidor - escolha spawnar ao lado ou teleportar.")
     end
 end
 

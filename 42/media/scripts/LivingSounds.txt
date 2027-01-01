@@ -28,13 +28,6 @@ module Base
         }
         clip
         {
-            file = media/sound/living_fart_04.ogg,
-            distanceMin = 2,
-            distanceMax = 18,
-            volume = 0.85,
-        }
-        clip
-        {
             file = media/sound/living_fart_05.ogg,
             distanceMin = 2,
             distanceMax = 18,

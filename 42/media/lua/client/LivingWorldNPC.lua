@@ -735,9 +735,13 @@ end
 -- EXCLUSIVIDADE MUTUA DE ACOES (19 ACOES) & FOCO ATUAL DO NPC
 -- =========================================================================
 
+local C_a_tilde = string.char(227)
+local C_e_acute = string.char(233)
+local C_o_tilde = string.char(245)
+
 local EXERCISE_LABELS = {
     squats = "Agachamentos",
-    pushups = "Flexões",
+    pushups = "Flex" .. C_o_tilde .. "es",
     situp = "Abdominais",
     burpees = "Burpees"
 }
@@ -1124,7 +1128,7 @@ function LivingWorldNPC.getNpcCurrentFocusInfo(survivorId)
         local detail = nil
         if st and st.npcActivityId == activeAction then
             if st.npcActivityPhase == "approach" then
-                detail = "indo até o local"
+                detail = "indo at" .. C_e_acute .. " o local"
             elseif st.npcActivityPhase == "face" then
                 detail = "posicionando-se"
             else

@@ -19,6 +19,8 @@ require "LivingContextMenu"
 require "LivingTeleportUI"
 require "LivingViewpointHUD"
 require "LivingBridgeClient"
+require "LivingNpcSocial"
+require "LivingNpcActionDispatcher"
 require "LivingVoicePTT"
 
 LivingClientMain = {}

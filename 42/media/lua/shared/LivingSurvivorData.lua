@@ -188,6 +188,7 @@ LivingSurvivorData.ACTION_IDS = {
     "read_book",
     "fishing",
     "exercise",
+    "dance",
     "wash_sink",
     "scavenge",
     "chop_tree",
@@ -196,7 +197,9 @@ LivingSurvivorData.ACTION_IDS = {
     "self_treat",
     "treat_player",
     "toilet",
-    "loot_house"
+    "loot_house",
+    "eat",
+    "drink"
 }
 
 LivingSurvivorData.VALID_ACTIONS = {}
@@ -207,6 +210,7 @@ end
 LivingSurvivorData.ACTIVITY_ACTION_IDS = {
     fishing = true,
     exercise = true,
+    dance = true,
     wash_sink = true,
     scavenge = true,
     chop_tree = true,
@@ -215,7 +219,9 @@ LivingSurvivorData.ACTIVITY_ACTION_IDS = {
     self_treat = true,
     treat_player = true,
     toilet = true,
-    loot_house = true
+    loot_house = true,
+    eat = true,
+    drink = true
 }
 
 local function copyNpcActivities(source, singleEnabled)
@@ -424,6 +430,8 @@ function LivingSurvivorData.syncToSave(survivor)
     rec.aggressiveZombies = (survivor.aggressiveZombies == true)
     rec.fearZombies = (survivor.fearZombies == true)
     rec.eatToCure = (survivor.eatToCure ~= false)
+    rec.allowNpcEating = (survivor.allowNpcEating ~= false)
+    rec.allowNpcDrinking = (survivor.allowNpcDrinking ~= false)
     rec.forceHostile = (survivor.forceHostile == true)
     rec.resting = (survivor.resting == true)
     rec.canBeInfected = (survivor.canBeInfected == true)
@@ -456,7 +464,7 @@ function LivingSurvivorData.syncToSave(survivor)
                 if type(w) == "table" then
                     table.insert(woundsCopy, {
                         part = tostring(w.part or "Torso"),
-                        kind = tostring(w.kind or "Arranhão"),
+                        kind = tostring(w.kind or ("Arranh" .. string.char(227) .. "o")),
                         chance = tonumber(w.chance) or 7,
                         causedInfection = (w.causedInfection == true),
                         fakeInfection = (w.fakeInfection == true),
@@ -565,6 +573,10 @@ local function buildFromRoster(npc, fallbackId)
 
     local entry = {
         id = id,
+        uuid = (npc and npc.uuid) or (saved and saved.uuid) or "",
+        npcRelationships = (npc and type(npc.npcRelationships) == "table" and npc.npcRelationships)
+            or (saved and type(saved.npcRelationships) == "table" and saved.npcRelationships)
+            or {},
         fullname = (npc and npc.fullname) or "Sobrevivente",
         nickname = tostring((npc and npc.nickname and npc.nickname ~= "" and npc.nickname) or (saved and saved.nickname) or ""),
         forename = (npc and npc.forename) or "Sobrevivente",
@@ -590,6 +602,8 @@ local function buildFromRoster(npc, fallbackId)
         aggressiveZombies = (saved and saved.aggressiveZombies == true) or false,
         fearZombies = (saved ~= nil and saved.fearZombies == true) or false,
         eatToCure = (saved == nil or saved.eatToCure ~= false),
+        allowNpcEating = (saved == nil or saved.allowNpcEating ~= false),
+        allowNpcDrinking = (saved == nil or saved.allowNpcDrinking ~= false),
         forceHostile = (saved and saved.forceHostile == true) or false,
         resting = (saved and saved.resting == true) or false,
         canBeInfected = (saved and saved.canBeInfected == true) or false,
@@ -672,6 +686,8 @@ function LivingSurvivorData.getOrCreateSurvivor(survivorId)
         LivingSurvivorData.refreshEnumLabels(cur, false)
         LivingSurvivorData.Survivors[sId] = cur
     elseif npc then
+        if npc.uuid and npc.uuid ~= "" then cur.uuid = npc.uuid end
+        if type(npc.npcRelationships) == "table" then cur.npcRelationships = npc.npcRelationships end
         cur.fullname = npc.fullname or cur.fullname
         if npc.nickname and npc.nickname ~= "" then
             cur.nickname = npc.nickname

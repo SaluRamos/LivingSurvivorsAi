@@ -83,6 +83,7 @@ local function normalizeNpcEntry(raw, idx)
 
     return {
         id = id,
+        uuid = tostring(raw.uuid or ""),
         fullname = fullname,
         nickname = nickname,
         forename = forename,
@@ -99,6 +100,7 @@ local function normalizeNpcEntry(raw, idx)
         trust = trust,
         friendship = friendship,
         romance = romance,
+        npcRelationships = type(raw.npcRelationships) == "table" and raw.npcRelationships or {},
         trustLabel = tostring(raw.trustLabel or ""),
         friendshipLabel = tostring(raw.friendshipLabel or ""),
         romanceLabel = (age < 18) and "" or tostring(raw.romanceLabel or "")

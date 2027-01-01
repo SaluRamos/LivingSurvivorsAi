@@ -14,9 +14,12 @@ require "LivingRelationshipEnums"
 require "LivingRoster"
 require "LivingSurvivorData"
 require "LivingWorldNPC"
+require "LivingWorldTelemetry"
 require "LivingNpcDetailsUI"
+require "LivingNpcActionDispatcher"
 
 LivingBridgeClient = LivingBridgeClient or {}
+LivingBridgeClient.channelRequest = "living_ai_request.json"
 LivingBridgeClient.channelResponse = "living_ai_response.json"
 LivingBridgeClient.channelVoiceCmd = "living_voice_cmd.json"
 LivingBridgeClient.channelStatusUpdate = "living_status_update.json"
@@ -27,11 +30,15 @@ LivingBridgeClient.heartbeatTick = 0
 LivingBridgeClient.pollTick = 0
 LivingBridgeClient.lastHandledEventId = nil
 LivingBridgeClient.lastPlayerAudioEndedAt = nil
+LivingBridgeClient.dialogueRequestPendingId = nil
+LivingBridgeClient.dialogueRequestStartedAt = 0
 
 function LivingBridgeClient.writeHeartbeat(inGame)
     if type(getFileWriter) ~= "function" then return end
 
     local nearestPayload = nil
+    local worldTelemetry = nil
+    local visitedAreas = nil
     local gameTimeStr = nil
     local npcWatches = nil
     local npcInventories = nil
@@ -62,6 +69,13 @@ function LivingBridgeClient.writeHeartbeat(inGame)
                     inventory = near.inventory
                 }
             end
+            if LivingWorldTelemetry and type(LivingWorldTelemetry.collect) == "function" then
+                local okTelemetry, telemetry, areas = pcall(LivingWorldTelemetry.collect, p, near)
+                if okTelemetry then
+                    worldTelemetry = telemetry
+                    visitedAreas = areas
+                end
+            end
         end
     end
 
@@ -71,7 +85,9 @@ function LivingBridgeClient.writeHeartbeat(inGame)
         gameTime = gameTimeStr,
         npcWatches = npcWatches,
         npcInventories = npcInventories,
-        nearestNpc = nearestPayload
+        nearestNpc = nearestPayload,
+        worldTelemetry = worldTelemetry,
+        visitedAreas = visitedAreas
     }
 
     local writer = getFileWriter(LivingBridgeClient.channelHeartbeat, true, false)
@@ -125,6 +141,65 @@ function LivingBridgeClient.sendStatusUpdate(npcId, trust, friendship, romance)
     return false
 end
 
+function LivingBridgeClient.sendNpcInitiatedDialogue(npcId, requestId)
+    if not npcId or type(getFileWriter) ~= "function" or not LivingJSON or type(LivingJSON.encode) ~= "function" then
+        return false
+    end
+    local nowMs = (type(getTimestampMs) == "function" and getTimestampMs()) or (os.time() * 1000)
+    if LivingBridgeClient.dialogueRequestPendingId
+        and nowMs - (tonumber(LivingBridgeClient.dialogueRequestStartedAt) or 0) < 120000 then
+        return false
+    end
+    if type(getFileReader) == "function" then
+        local existing = nil
+        pcall(function() existing = getFileReader(LivingBridgeClient.channelRequest, false) end)
+        if existing then
+            local lines = {}
+            pcall(function()
+                while true do
+                    local line = existing:readLine()
+                    if not line then break end
+                    table.insert(lines, line)
+                end
+            end)
+            pcall(function() existing:close() end)
+            if (table.concat(lines, ""):match("^%s*(.-)%s*$") or "") ~= "" then return false end
+        end
+    end
+    local survivor = LivingSurvivorData and type(LivingSurvivorData.getOrCreateSurvivor) == "function"
+        and LivingSurvivorData.getOrCreateSurvivor(npcId) or nil
+    local payload = {
+        id = tostring(requestId or ("npc_dialogue_" .. tostring(nowMs))),
+        npcInitiated = true,
+        playerMessage = "",
+        voiceReplyEnabled = true,
+        survivor = {
+            id = tostring(npcId),
+            fullname = tostring((survivor and survivor.fullname) or "Sobrevivente")
+        },
+        ts = nowMs
+    }
+    local encoded = LivingJSON.encode(payload)
+    if type(encoded) ~= "string" or encoded == "" then return false end
+    if type(LivingBridgeClient.clearResponseFile) == "function" then
+        LivingBridgeClient.clearResponseFile()
+    end
+    local wrote = false
+    local ok = pcall(function()
+        local writer = getFileWriter(LivingBridgeClient.channelRequest, true, false)
+        if writer then
+            writer:write(encoded)
+            writer:close()
+            wrote = true
+        end
+    end)
+    if ok and wrote then
+        LivingBridgeClient.dialogueRequestPendingId = payload.id
+        LivingBridgeClient.dialogueRequestStartedAt = nowMs
+    end
+    return ok and wrote
+end
+
 local function clearChannelFile(channelName)
     if type(getFileWriter) ~= "function" or type(channelName) ~= "string" or channelName == "" then
         return false
@@ -171,58 +246,54 @@ function LivingBridgeClient.sendLootRequest(payload)
 end
 
 function LivingBridgeClient.pollLootResponse(expectedRequestId)
-    if type(getFileReader) ~= "function" then return nil end
-
-    local reader = nil
-    pcall(function()
-        reader = getFileReader(LivingBridgeClient.channelLootResponse, false)
-    end)
-    if not reader then return nil end
-
-    local lines = {}
-    local readOk = pcall(function()
-        while true do
-            local line = reader:readLine()
-            if not line then break end
-            table.insert(lines, line)
+    local okPoll, response, pollError = pcall(function()
+        if type(getFileReader) ~= "function" then
+            return nil, "API getFileReader indispon" .. string.char(237) .. "vel"
         end
-    end)
-    pcall(function() reader:close() end)
+        if type(LivingJSON) ~= "table" or type(LivingJSON.decode) ~= "function" then
+            return nil, "Decoder LivingJSON.decode indispon" .. string.char(237) .. "vel"
+        end
 
-    if not readOk or #lines == 0 then return nil end
-    local fullText = table.concat(lines, "\n")
-    local trimmed = string.match(fullText, "^%s*(.-)%s*$") or ""
-    if trimmed == "" then return nil end
-    if string.sub(trimmed, 1, 1) == "{" and string.sub(trimmed, -1) ~= "}" then
-        return nil
-    end
+        local reader = getFileReader(LivingBridgeClient.channelLootResponse, false)
+        if not reader then return nil end
 
-    if not (LivingJSON and type(LivingJSON.decode) == "function") then
-        return nil
-    end
+        local lines = {}
+        local readOk, readError = pcall(function()
+            while true do
+                local line = reader:readLine()
+                if not line then break end
+                table.insert(lines, line)
+            end
+        end)
+        pcall(function() reader:close() end)
+        if not readOk then return nil, readError end
+        if #lines == 0 then return nil end
 
-    local okDecode, resp = pcall(LivingJSON.decode, trimmed)
-    if not okDecode or type(resp) ~= "table" then
-        return nil
-    end
-    local hasAnyKey = false
-    for _ in pairs(resp) do
-        hasAnyKey = true
-        break
-    end
-    if not hasAnyKey then
-        return nil
-    end
-
-    if expectedRequestId ~= nil and tostring(expectedRequestId) ~= "" then
-        local respReqId = tostring(resp.requestId or resp.id or "")
-        if respReqId ~= tostring(expectedRequestId) then
+        local fullText = table.concat(lines, "\n")
+        local trimmed = string.match(fullText, "^%s*(.-)%s*$") or ""
+        if trimmed == "" then return nil end
+        if string.sub(trimmed, 1, 1) == "{" and string.sub(trimmed, -1) ~= "}" then
             return nil
         end
-    end
 
-    clearChannelFile(LivingBridgeClient.channelLootResponse)
-    return resp
+        local okDecode, resp = pcall(LivingJSON.decode, trimmed)
+        if not okDecode or type(resp) ~= "table" then
+            return nil
+        end
+
+        if expectedRequestId ~= nil and tostring(expectedRequestId) ~= "" then
+            local respReqId = tostring(resp.requestId or resp.id or "")
+            if respReqId ~= tostring(expectedRequestId) then
+                return nil
+            end
+        end
+
+        clearChannelFile(LivingBridgeClient.channelLootResponse)
+        return resp
+    end)
+
+    if not okPoll then return nil, response end
+    return response, pollError
 end
 
 local function pollIncomingAiResponse()
@@ -253,6 +324,10 @@ local function pollIncomingAiResponse()
         return
     end
     LivingBridgeClient.lastHandledEventId = eventId
+    if eventId ~= "" and eventId == LivingBridgeClient.dialogueRequestPendingId then
+        LivingBridgeClient.dialogueRequestPendingId = nil
+        LivingBridgeClient.dialogueRequestStartedAt = 0
+    end
 
     local player = type(getPlayer) == "function" and getPlayer() or nil
     local npcId = resp.npcId
@@ -263,6 +338,13 @@ local function pollIncomingAiResponse()
 
     if npcId then
         LivingSurvivorData.applyBridgeUpdate(npcId, resp)
+        if LivingNpcActionDispatcher and type(LivingNpcActionDispatcher.apply) == "function"
+            and type(resp.action) == "string" and resp.action ~= "" then
+            local actionOk, actionError = LivingNpcActionDispatcher.apply(npcId, resp.action, resp.actionArgs)
+            if not actionOk and actionError then
+                print("[Living Survivors AI] A" .. string.char(231) .. string.char(227) .. "o da LLM n" .. string.char(227) .. "o aplicada: " .. tostring(actionError))
+            end
+        end
         LivingNpcDetailsUI.refreshIfOpen(npcId)
     end
 
@@ -320,6 +402,9 @@ function LivingBridgeClient.onMainMenuEnter()
     LivingBridgeClient.sendVoiceControl("CANCEL_RECORD")
     LivingBridgeClient.sendVoiceControl("STOP_AUDIO")
     LivingBridgeClient.clearLootIpc()
+    clearChannelFile(LivingBridgeClient.channelRequest)
+    LivingBridgeClient.dialogueRequestPendingId = nil
+    LivingBridgeClient.dialogueRequestStartedAt = 0
 end
 
 function LivingBridgeClient.onPlayerDeath()

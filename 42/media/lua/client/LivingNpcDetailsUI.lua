@@ -25,6 +25,18 @@ require "LivingWorldNPC"
 require "LivingNpcMapPrint"
 require "LivingBridgeClient"
 
+local C_a_acute = string.char(225)
+local C_a_tilde = string.char(227)
+local C_c_cedil = string.char(231)
+local C_e_circ  = string.char(234)
+local C_i_acute = string.char(237)
+local C_o_acute = string.char(243)
+local C_o_tilde = string.char(245)
+
+local TEXT_NO_NPC_RELATIONSHIPS = "Ainda n" .. C_a_tilde .. "o h" .. C_a_acute .. " conversas registradas com outros NPCs."
+local LABEL_NPC_RELATIONSHIP_TRUST = "Confian" .. C_c_cedil .. "a"
+local TEXT_NPC_RELATIONSHIPS_BRIDGE_SUFFIX = " rela" .. C_c_cedil .. C_a_tilde .. "o(" .. C_o_tilde .. "es) no bridge"
+
 LivingNpcDetailsUI = LivingNpcDetailsUI or {}
 LivingNpcDetailsUI.windows = LivingNpcDetailsUI.windows or {}
 LivingNpcDetailsUI.window = nil
@@ -178,6 +190,7 @@ local ACTION_RADIO_ITEMS = {
     { id = "read_book", label = "Ler livro" },
     { id = "fishing", label = "Pescar", isActivity = true },
     { id = "exercise", label = "Exercitar", isActivity = true },
+    { id = "dance", label = "Dan" .. C_c_cedil .. "ar", isActivity = true },
     { id = "wash_sink", label = "Lavar-se na pia", isActivity = true },
     { id = "scavenge", label = "Coletar recursos", isActivity = true },
     { id = "chop_tree", label = "Cortar arvore", isActivity = true },
@@ -186,12 +199,15 @@ local ACTION_RADIO_ITEMS = {
     { id = "self_treat", label = "Tratar ferimentos", isActivity = true },
     { id = "treat_player", label = "Tratar ferimentos (player)", isActivity = true },
     { id = "toilet", label = "Usar banheiro", isActivity = true },
-    { id = "loot_house", label = "Lotear casa", isActivity = true }
+    { id = "loot_house", label = "Lotear casa", isActivity = true },
+    { id = "eat", label = "Comer", isActivity = true },
+    { id = "drink", label = "Beber de lata/garrafa", isActivity = true }
 }
 
 local FALLBACK_ACTIVITY_PARAMS = {
     fishing = { durationSec = 20, searchRadius = 8 },
     exercise = { durationSec = 20, exerciseType = "squats" },
+    dance = { durationSec = 30, danceType = "hiphop" },
     wash_sink = { durationSec = 12, searchRadius = 4 },
     scavenge = { durationSec = 18, searchRadius = 50, focusCategory = "None" },
     chop_tree = { durationSec = 20, searchRadius = 10 },
@@ -200,13 +216,16 @@ local FALLBACK_ACTIVITY_PARAMS = {
     self_treat = { durationSec = 6, searchRadius = 15 },
     treat_player = { durationSec = 5, searchRadius = 20 },
     toilet = { durationSec = 15, searchRadius = 12 },
-    loot_house = { durationSec = 120, searchRadius = 15 }
+    loot_house = { durationSec = 120, searchRadius = 15 },
+    eat = { durationSec = 2.2 },
+    drink = { durationSec = 2.2 }
 }
 
 local ActionRadioBox = ISTickBox:derive("LivingNpcActionRadio")
 
 function ActionRadioBox:new(x, y, width, height, target, method, arg1)
     local o = ISTickBox.new(self, x, y, width, height, "", target, method, arg1)
+    o.keepOnScreen = false
     o.boxSize = 16
     o.textGap = 8
     o.itemHgt = math.max(18, (tonumber(o.fontHgt) or 15) + 4)
@@ -567,6 +586,61 @@ function PanicBar:prerender()
     self:drawRectBorder(0, 0, self.width, self.height, 0.85, 0.36, 0.40, 0.48)
 end
 
+local NpcRelationshipBars = ISPanel:derive("LivingNpcRelationshipBars")
+
+function NpcRelationshipBars:new(x, y, width, height, npcId)
+    local o = ISPanel.new(self, x, y, width, height)
+    o.npcId = npcId
+    o.backgroundColor = { r = 0.04, g = 0.05, b = 0.07, a = 0.45 }
+    o.borderColor = { r = 0.30, g = 0.38, b = 0.48, a = 0.70 }
+    return o
+end
+
+function NpcRelationshipBars:prerender()
+    self:drawRect(0, 0, self.width, self.height, 0.72, 0.04, 0.05, 0.07)
+    self:drawRectBorder(0, 0, self.width, self.height, 0.72, 0.30, 0.38, 0.48)
+    local survivor = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+    local relationships = survivor and type(survivor.npcRelationships) == "table" and survivor.npcRelationships or {}
+    if #relationships == 0 then
+        self:drawText(TEXT_NO_NPC_RELATIONSHIPS, 8, 10, 0.67, 0.73, 0.82, 1.0, UIFont.Small)
+        return
+    end
+
+    local labelWidth = 64
+    local valueWidth = 35
+    local barX = labelWidth + 8
+    local barWidth = math.max(24, self.width - barX - valueWidth - 12)
+    local displayed = math.min(4, #relationships)
+    for index = 1, displayed do
+        local rel = relationships[index]
+        if type(rel) == "table" then
+            local baseY = 6 + (index - 1) * 60
+            local name = tostring(rel.fullname or rel.name or "Sobrevivente")
+            self:drawText(trimTextToWidth(name, UIFont.Small, self.width - 14), 8, baseY, 0.90, 0.94, 0.99, 1.0, UIFont.Small)
+            local statusRows = {
+                { label = LABEL_NPC_RELATIONSHIP_TRUST, value = tonumber(rel.trust) or 0, color = { 0.25, 0.66, 0.95 } },
+                { label = "Amizade", value = tonumber(rel.friendship) or 0, color = { 0.25, 0.78, 0.45 } },
+                { label = "Romance", value = tonumber(rel.romance) or 0, color = { 0.94, 0.36, 0.62 } }
+            }
+            local minor = (tonumber(survivor.age) or 30) < 18 or (tonumber(rel.age) or 30) < 18
+            for rowIndex, row in ipairs(statusRows) do
+                local y = baseY + 16 + (rowIndex - 1) * 13
+                local value = math.max(0, math.min(1, row.value))
+                self:drawText(row.label, 8, y - 2, 0.72, 0.77, 0.84, 1.0, UIFont.Small)
+                self:drawRect(barX, y + 3, barWidth, 5, 0.90, 0.12, 0.14, 0.18)
+                if not (rowIndex == 3 and minor) then
+                    self:drawRect(barX, y + 3, math.floor(barWidth * value), 5, 0.96, row.color[1], row.color[2], row.color[3])
+                end
+                local valueText = (rowIndex == 3 and minor) and "bloq." or (tostring(math.floor(value * 100 + 0.5)) .. "%")
+                self:drawText(valueText, barX + barWidth + 5, y - 2, 0.76, 0.82, 0.90, 1.0, UIFont.Small)
+            end
+        end
+    end
+    if #relationships > displayed then
+        self:drawText("+ " .. tostring(#relationships - displayed) .. TEXT_NPC_RELATIONSHIPS_BRIDGE_SUFFIX, 8, self.height - 16, 0.65, 0.72, 0.82, 1.0, UIFont.Small)
+    end
+end
+
 local function formatScoreWithLabel(score, label)
     local sTxt = string.format("%.2f", tonumber(score) or 0)
     if label and label ~= "" then
@@ -744,6 +818,13 @@ end
 
 function DetailsWindow:applyNpcAction(actionId)
     if type(actionId) ~= "string" then return false end
+    local survivor = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+    if (actionId == "eat" and survivor and survivor.allowNpcEating == false)
+        or (actionId == "drink" and survivor and survivor.allowNpcDrinking == false) then
+        notifyActionBlocked(self.npcId, "Esta a" .. C_c_cedil .. C_a_tilde .. "o de consumo est" .. C_a_acute .. " desativada para o NPC.")
+        self:refreshStatusLabels()
+        return false
+    end
     if actionId == "aggressive_zombies" then
         local canRun, blockReason = self:canActivateAggressiveZombies()
         if not canRun then
@@ -815,6 +896,12 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels, forceEntries)
     if self.eatToCureBox then
         self.eatToCureBox:setSelected(1, LivingWorldNPC.isNpcEatToCureEnabled(self.npcId))
     end
+    if self.allowNpcEatingBox then
+        self.allowNpcEatingBox:setSelected(1, s.allowNpcEating ~= false)
+    end
+    if self.allowNpcDrinkingBox then
+        self.allowNpcDrinkingBox:setSelected(1, s.allowNpcDrinking ~= false)
+    end
     if self.immortalBox then
         self.immortalBox:setSelected(1, LivingWorldNPC.isNpcImmortal(self.npcId))
     end
@@ -855,6 +942,12 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels, forceEntries)
                 local exerciseType = tostring(config.params and config.params.exerciseType or "squats")
                 for _, option in ipairs(controls.exerciseOptions) do
                     if option.box then option.box:setSelected(1, exerciseType == option.type) end
+                end
+            end
+            if controls.danceOptions then
+                local danceType = tostring(config.params and config.params.danceType or "hiphop")
+                for _, option in ipairs(controls.danceOptions) do
+                    if option.box then option.box:setSelected(1, danceType == option.type) end
                 end
             end
             if controls.focusCombo and controls.focusCombo.options then
@@ -949,6 +1042,7 @@ function DetailsWindow:layoutBottomButtons(targetW, targetH)
         self.resetBtn,
         self.killBtn,
         self.zombifyBtn,
+        self.dialogueBtn,
     }
     for idx, btn in ipairs(infoButtons) do
         if btn then
@@ -1437,8 +1531,8 @@ local PROTECTION_PARTS = {
     "Braco Direito",
     "Torax",
     "Abdomen",
-    "Cabeça",
-    "Pescoço",
+    "Cabe" .. C_c_cedil .. "a",
+    "Pesco" .. C_c_cedil .. "o",
     "Virilha",
     "Coxa Esquerda",
     "Coxa Direita",
@@ -1742,6 +1836,9 @@ function DetailsWindow:createChildren()
     -- ===== ABA INFORMACOES =====
     local iy = contentTop
     local function addInfo(widget)
+        -- Scrollable children start beyond screen height; keepOnScreen must be false
+        -- and addChild must run before ISTickBox:addOption() so setHeight() never clamps y.
+        widget.keepOnScreen = false
         self:addChild(widget)
         table.insert(self.infoControls, widget)
         widget._livingInfoBaseY = widget:getY()
@@ -1878,38 +1975,46 @@ function DetailsWindow:createChildren()
         iy = iy + 8
     end
 
+    addSectionHeader("Rela" .. C_c_cedil .. C_o_tilde .. "es com outros NPCs", 0.75, 0.84, 0.98, 0.30, 0.38, 0.48)
+    self.npcRelationshipPanel = NpcRelationshipBars:new(pad, iy, sliderW, 260, self.npcId)
+    self.npcRelationshipPanel:initialise()
+    addInfo(self.npcRelationshipPanel)
+    iy = iy + 268
+
     -- Secao 1: Variaveis independentes e parametros numericos
     addSectionHeader("Variaveis", 0.60, 0.88, 1.0, 0.34, 0.52, 0.70)
 
     local mainInputW = 72
     local mainInputX = self.width - pad - mainInputW
 
-    self.eatToCureBox = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, self.onEatToCureToggle)
-    self.eatToCureBox:initialise()
-    self.eatToCureBox:instantiate()
-    self.eatToCureBox:addOption("eatToCure (250 kcal = 10% vida)")
-    addInfo(self.eatToCureBox)
+    local function addInfoTickBox(label, method, arg1)
+        local box = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, method, arg1)
+        box.keepOnScreen = false
+        box:initialise()
+        box:instantiate()
+        addInfo(box)
+        box:addOption(label)
+        return box
+    end
+
+    self.eatToCureBox = addInfoTickBox("eatToCure (250 kcal = 10% vida)", self.onEatToCureToggle)
     iy = iy + 22
 
-    self.immortalBox = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, self.onImmortalToggle)
-    self.immortalBox:initialise()
-    self.immortalBox:instantiate()
-    self.immortalBox:addOption("Imortalidade")
-    addInfo(self.immortalBox)
+    addSectionHeader("Consumo do NPC", 0.62, 0.84, 0.94, 0.30, 0.46, 0.60)
+
+    self.allowNpcEatingBox = addInfoTickBox("Permitir comer quando solicitado", self.onNpcConsumptionToggle, "eat")
     iy = iy + 22
 
-    self.immuneBox = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, self.onImmuneToggle)
-    self.immuneBox:initialise()
-    self.immuneBox:instantiate()
-    self.immuneBox:addOption("Imunidade (nao recebe nenhum dano)")
-    addInfo(self.immuneBox)
+    self.allowNpcDrinkingBox = addInfoTickBox("Permitir beber de lata/garrafa quando solicitado", self.onNpcConsumptionToggle, "drink")
     iy = iy + 22
 
-    self.combatBox = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, self.onCombatToggle)
-    self.combatBox:initialise()
-    self.combatBox:instantiate()
-    self.combatBox:addOption("Permitir combate com zumbis")
-    addInfo(self.combatBox)
+    self.immortalBox = addInfoTickBox("Imortalidade", self.onImmortalToggle)
+    iy = iy + 22
+
+    self.immuneBox = addInfoTickBox("Imunidade (nao recebe nenhum dano)", self.onImmuneToggle)
+    iy = iy + 22
+
+    self.combatBox = addInfoTickBox("Permitir combate com zumbis", self.onCombatToggle)
     iy = iy + 22
 
     local engageRadLbl = ISLabel:new(pad + 16, iy + 3, 18, "engageZombiesRadiusWhenOutnumbered (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
@@ -1921,11 +2026,7 @@ function DetailsWindow:createChildren()
     addInfo(self.engageRadiusEntry)
     iy = iy + 25
 
-    self.breakEquipmentBox = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, self.onBreakEquipmentToggle)
-    self.breakEquipmentBox:initialise()
-    self.breakEquipmentBox:instantiate()
-    self.breakEquipmentBox:addOption("enableBreakEquipment (desgastar equipamentos)")
-    addInfo(self.breakEquipmentBox)
+    self.breakEquipmentBox = addInfoTickBox("enableBreakEquipment (desgastar equipamentos)", self.onBreakEquipmentToggle)
     iy = iy + 26
 
     local chaseLbl = ISLabel:new(pad, iy + 3, 18, "Distancia fuga perseguida (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
@@ -1996,19 +2097,23 @@ function DetailsWindow:createChildren()
     self.activityControls = {}
     for _, item in ipairs(ACTION_RADIO_ITEMS) do
         local actionId = item.id
+        local actionTop = iy
         local box = ActionRadioBox:new(
             pad,
-            iy,
+            actionTop,
             self.width - pad * 2 - 12,
-            20,
+            22,
             self,
             self.onActionRadioToggle,
             actionId
         )
         box:initialise()
         box:instantiate()
+        addInfo(box)
         box:addOption(item.label)
+        self.actionBoxes[actionId] = box
 
+        local boxBottom = actionTop + math.max(22, tonumber(box:getHeight()) or 22)
         if item.isActivity then
             local definition = definitionsById[actionId]
             local defaultParams = (definition and definition.defaultParams) or FALLBACK_ACTIVITY_PARAMS[actionId] or {}
@@ -2018,28 +2123,29 @@ function DetailsWindow:createChildren()
             if type(box.setTooltip) == "function" and definition and definition.conditionText then
                 box:setTooltip(definition.conditionText)
             end
-            addInfo(box)
-            self.actionBoxes[actionId] = box
 
             local params = {}
             local exerciseOptionControls = nil
+            local danceOptionControls = nil
             local focusComboControl = nil
+            local rowBottom = boxBottom
             local isExercise = (actionId == "exercise")
             local isScavenge = (actionId == "scavenge")
-            local paramStartY = iy + 22
+            local paramStartY = boxBottom + 4
 
             if isExercise then
                 local exerciseOptions = {
                     { type = "squats", label = "Agachamentos" },
-                    { type = "pushups", label = "Flexões" },
+                    { type = "pushups", label = "Flex" .. C_o_tilde .. "es" },
                     { type = "situp", label = "Abdominais" },
                     { type = "burpees", label = "Burpees" }
                 }
                 exerciseOptionControls = {}
                 for optionIndex, option in ipairs(exerciseOptions) do
+                    local optionY = paramStartY + ((optionIndex - 1) * 23)
                     local optionBox = ISTickBox:new(
                         pad + 20,
-                        paramStartY + ((optionIndex - 1) * 21),
+                        optionY,
                         self.width - pad * 2 - 34,
                         20,
                         "",
@@ -2047,25 +2153,53 @@ function DetailsWindow:createChildren()
                         self.onExerciseOptionToggle,
                         option.type
                     )
+                    optionBox.keepOnScreen = false
                     optionBox:initialise()
                     optionBox:instantiate()
+                    addInfo(optionBox)
                     optionBox:addOption(option.label)
                     if type(optionBox.setTooltip) == "function" then
-                        optionBox:setTooltip("Seleciona este exercício e inicia a atividade.")
+                        optionBox:setTooltip("Seleciona este exerc" .. C_i_acute .. "cio e inicia a atividade.")
                     end
-                    addInfo(optionBox)
+                    rowBottom = math.max(rowBottom, optionY + math.max(20, tonumber(optionBox:getHeight()) or 20))
                     exerciseOptionControls[#exerciseOptionControls + 1] = {
                         type = option.type,
                         box = optionBox
                     }
                 end
-                paramStartY = paramStartY + (#exerciseOptions * 21) + 2
+                paramStartY = rowBottom + 4
+            elseif actionId == "dance" then
+                local danceOptions = {
+                    { type = "hiphop", label = "Hip Hop" },
+                    { type = "gangnam", label = "Gangnam Style" }
+                }
+                danceOptionControls = {}
+                local danceType = tostring(config and config.params and config.params.danceType or "hiphop")
+                for optionIndex, option in ipairs(danceOptions) do
+                    local optionY = paramStartY + ((optionIndex - 1) * 23)
+                    local optionBox = ActionRadioBox:new(
+                        pad + 20, optionY, self.width - pad * 2 - 34, 20,
+                        self, self.onDanceOptionToggle, option.type
+                    )
+                    optionBox:initialise()
+                    optionBox:instantiate()
+                    addInfo(optionBox)
+                    optionBox:addOption(option.label)
+                    optionBox:setSelected(1, danceType == option.type)
+                    if type(optionBox.setTooltip) == "function" then
+                        optionBox:setTooltip("Seleciona e inicia esta danca.")
+                    end
+                    rowBottom = math.max(rowBottom, optionY + math.max(20, tonumber(optionBox:getHeight()) or 20))
+                    danceOptionControls[#danceOptionControls + 1] = { type = option.type, box = optionBox }
+                end
+                paramStartY = rowBottom + 4
             elseif isScavenge and type(LivingWorldNPC.getForagingFocusCategories) == "function" then
-                local focusLbl = ISLabel:new(pad + 20, paramStartY + 3, 18, "Foco:", 0.70, 0.74, 0.80, 1.0, UIFont.Small, true)
+                local focusRowY = paramStartY
+                local focusLbl = ISLabel:new(pad + 20, focusRowY + 3, 18, "Foco:", 0.70, 0.74, 0.80, 1.0, UIFont.Small, true)
                 focusLbl:initialise()
                 addInfo(focusLbl)
                 local comboW = math.max(150, self.width - pad * 2 - 80)
-                local combo = ISComboBox:new(pad + 64, paramStartY, comboW, 21, self, self.onScavengeFocusChange)
+                local combo = ISComboBox:new(pad + 64, focusRowY, comboW, 21, self, self.onScavengeFocusChange)
                 combo:initialise()
                 combo:instantiate()
                 local focusOpts = LivingWorldNPC.getForagingFocusCategories(self.npcId)
@@ -2077,11 +2211,12 @@ function DetailsWindow:createChildren()
                     end
                 end
                 addInfo(combo)
+                rowBottom = math.max(rowBottom, focusRowY + 21)
                 focusComboControl = combo
-                paramStartY = paramStartY + 25
+                paramStartY = paramStartY + 27
             end
 
-            local paramLabels = { durationSec = "Dur. (s)", searchRadius = "Raio", exerciseType = "Exercício", focusCategory = "Foco" }
+            local paramLabels = { durationSec = "Dur. (s)", searchRadius = "Raio", exerciseType = "Exerc" .. C_i_acute .. "cio", focusCategory = "Foco" }
             local paramLabelWidths = { durationSec = 58, searchRadius = 40, exerciseType = 62, focusCategory = 44 }
             local paramKeys = {}
             for key in pairs(defaultParams) do
@@ -2112,12 +2247,13 @@ function DetailsWindow:createChildren()
                 local groupWidth = labelWidth + entryWidth + 10
                 if paramX + groupWidth > paramRight and paramX > pad + 20 then
                     paramX = pad + 20
-                    paramY = paramY + 24
+                    paramY = paramY + 27
                 end
 
                 local labelControl = ISLabel:new(paramX, paramY + 3, 18, label, 0.70, 0.74, 0.80, 1.0, UIFont.Small, true)
                 labelControl:initialise()
                 addInfo(labelControl)
+                rowBottom = math.max(rowBottom, paramY + 21)
                 local configuredValue = config and config.params and config.params[key]
                 local entry = ISTextEntryBox:new(
                     tostring(configuredValue ~= nil and configuredValue or defaultValue),
@@ -2138,20 +2274,16 @@ function DetailsWindow:createChildren()
                 box = box,
                 params = params,
                 exerciseOptions = exerciseOptionControls,
+                danceOptions = danceOptionControls,
                 focusCombo = focusComboControl
             }
-            if #paramKeys > 0 then
-                iy = paramY + 26
-            else
-                iy = paramStartY + 4
-            end
+            local paramsBottomY = (#paramKeys > 0) and (paramY + 21) or paramStartY
+            iy = math.max(rowBottom, paramsBottomY) + 10
         else
             if actionId == "aggressive_zombies" and type(box.setTooltip) == "function" then
                 box:setTooltip("Requer 'Permitir combate com zumbis' ativado e medo desativado.")
             end
-            addInfo(box)
-            self.actionBoxes[actionId] = box
-            iy = iy + 23
+            iy = boxBottom + 6
         end
     end
 
@@ -2202,6 +2334,18 @@ function DetailsWindow:createChildren()
     self.zombifyBtn.backgroundColor = { r = 0.24, g = 0.42, b = 0.16, a = 0.96 }
     self.zombifyBtn.borderColor = { r = 0.56, g = 0.88, b = 0.36, a = 1.0 }
     addFixedInfo(self.zombifyBtn)
+
+    self.dialogueBtn = ISButton:new(pad + 432, self.height - 36, 96, 24, "Iniciar di" .. C_a_acute .. "logo", self, function()
+        self:onForceDialogue()
+    end)
+    self.dialogueBtn:initialise()
+    self.dialogueBtn:instantiate()
+    self.dialogueBtn.backgroundColor = { r = 0.12, g = 0.34, b = 0.56, a = 0.96 }
+    self.dialogueBtn.borderColor = { r = 0.38, g = 0.74, b = 0.98, a = 1.0 }
+    if type(self.dialogueBtn.setTooltip) == "function" then
+        self.dialogueBtn:setTooltip("O NPC inicia uma conversa com voc" .. C_e_circ .. " ou com um NPC pr" .. C_o_acute .. "ximo, escolhido aleatoriamente.")
+    end
+    addFixedInfo(self.dialogueBtn)
 
     -- ===== ABA HABILIDADES (fundo preto, colapsavel, quadrados alinhados a direita, estilo PZ) =====
     self.collapsedGroups = self.collapsedGroups or {}
@@ -2616,6 +2760,44 @@ function DetailsWindow:onEatToCureToggle(index, selected)
     LivingWorldNPC.setNpcEatToCureEnabled(self.npcId, selected == true)
 end
 
+function DetailsWindow:onNpcConsumptionToggle(index, selected, actionId)
+    local survivor = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+    if not survivor then return end
+    local enabled = selected == true
+    local field = actionId == "drink" and "allowNpcDrinking" or "allowNpcEating"
+    local activityId = actionId == "drink" and "drink" or "eat"
+    survivor[field] = enabled
+    LivingSurvivorData.syncToSave(survivor)
+    if not enabled and self:getActiveActionId() == activityId and type(LivingWorldNPC.setNpcAction) == "function" then
+        LivingWorldNPC.setNpcAction(self.npcId, "none", { silent = true })
+    end
+    self:refreshStatusLabels()
+end
+
+function DetailsWindow:onForceDialogue()
+    if not LivingNpcSocial or type(LivingNpcSocial.startRandomConversation) ~= "function" then
+        notifyActionBlocked(self.npcId, "O sistema de conversas NPC est" .. C_a_acute .. " indispon" .. C_i_acute .. "vel.")
+        return false
+    end
+    local callOk, ok, result = pcall(LivingNpcSocial.startRandomConversation, self.npcId)
+    if not callOk then
+        notifyActionBlocked(self.npcId, "Falha ao iniciar a conversa: " .. tostring(ok))
+        return false
+    end
+    if not ok then
+        notifyActionBlocked(self.npcId, tostring(result or ("N" .. C_a_tilde .. "o foi poss" .. C_i_acute .. "vel iniciar a conversa.")))
+        return false
+    end
+    local defaultTarget = "alvo aleat" .. C_o_acute .. "rio"
+    local targetName = type(result) == "table" and tostring(result.targetName or defaultTarget) or defaultTarget
+    local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+        or (type(getPlayer) == "function" and getPlayer() or nil)
+    if player and type(player.Say) == "function" then
+        pcall(player.Say, player, "Solicitei ao NPC uma conversa com " .. targetName .. ".")
+    end
+    return true
+end
+
 function DetailsWindow:onBreakEquipmentToggle(index, selected)
     if type(LivingWorldNPC.setNpcBreakEquipmentEnabled) == "function" then
         LivingWorldNPC.setNpcBreakEquipmentEnabled(self.npcId, selected == true)
@@ -2680,6 +2862,25 @@ function DetailsWindow:onExerciseOptionToggle(index, selected, exerciseType)
     self:refreshStatusLabels()
 end
 
+function DetailsWindow:onDanceOptionToggle(index, selected, danceType)
+    if type(danceType) ~= "string" or selected ~= true then return end
+    if danceType ~= "hiphop" and danceType ~= "gangnam" then return end
+    local controls = self.activityControls and self.activityControls.dance or nil
+    local params = { danceType = danceType }
+    if controls and controls.params and controls.params.durationSec then
+        params.durationSec = controls.params.durationSec:getText()
+    end
+    if type(LivingWorldNPC.setNpcActivityParams) == "function" then
+        LivingWorldNPC.setNpcActivityParams(self.npcId, "dance", params)
+    end
+    if type(LivingWorldNPC.setNpcAction) == "function" then
+        LivingWorldNPC.setNpcAction(self.npcId, "dance")
+    else
+        self:applyNpcAction("dance")
+    end
+    self:refreshStatusLabels()
+end
+
 function DetailsWindow:onSaveAll()
     local chase = self.chaseRadiusEntry and LivingWorldNPC.setNpcChaseSafeRadius(self.npcId, self.chaseRadiusEntry:getText()) or LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)
     local idle = self.idleRadiusEntry and LivingWorldNPC.setNpcIdleSafeRadius(self.npcId, self.idleRadiusEntry:getText()) or LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)
@@ -2708,6 +2909,8 @@ function DetailsWindow:onSaveAll()
         end
 
         if self.eatToCureBox then s.eatToCure = (self.eatToCureBox:isSelected(1) == true) end
+        if self.allowNpcEatingBox then s.allowNpcEating = (self.allowNpcEatingBox:isSelected(1) == true) end
+        if self.allowNpcDrinkingBox then s.allowNpcDrinking = (self.allowNpcDrinkingBox:isSelected(1) == true) end
         if self.immortalBox then
             s.immortal = (self.immortalBox:isSelected(1) == true)
             if LivingWorldNPC.immortalState then

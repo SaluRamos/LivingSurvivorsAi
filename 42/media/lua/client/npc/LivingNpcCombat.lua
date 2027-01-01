@@ -2520,7 +2520,7 @@ function LivingWorldNPC.applyNpcZombieAttackReaction(char, attacker, attackKind,
                         md.livingNpcGrappleUntilMs = getNowMs() + 1000
                     end
                 end)
-                if not ok then print("[LivingNPC] Falha no agarrão: " .. tostring(err)) end
+                if not ok then print("[LivingNPC] Falha no agarr" .. string.char(227) .. "o: " .. tostring(err)) end
             end
             if md.livingNpcGrappleUntilMs then return true end
         end

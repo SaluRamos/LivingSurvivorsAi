@@ -7,6 +7,15 @@ LivingNpcActivities = LivingNpcActivities or {}
 local Activities = LivingNpcActivities
 local ActorLib = LivingWorldNPC.ActorLib
 
+local C_a_grave = string.char(224)
+local C_a_acute = string.char(225)
+local C_a_tilde = string.char(227)
+local C_c_cedil = string.char(231)
+local C_e_acute = string.char(233)
+local C_i_acute = string.char(237)
+local C_o_acute = string.char(243)
+local C_o_tilde = string.char(245)
+
 local function lower(value)
     return string.lower(tostring(value or ""))
 end
@@ -220,6 +229,145 @@ local function hasItem(char, predicate)
     return nil
 end
 
+local function getItemFluidContainer(item)
+    local fluid = nil
+    pcall(function()
+        if item and type(item.getFluidContainer) == "function" then fluid = item:getFluidContainer() end
+    end)
+    return fluid
+end
+
+local function isFilledSafeFluidContainer(item)
+    local fluid = getItemFluidContainer(item)
+    if not fluid then return false end
+    local empty, tainted, isBleach = true, false, false
+    pcall(function()
+        if type(fluid.isEmpty) == "function" then
+            empty = fluid:isEmpty() == true
+        elseif type(fluid.getAmount) == "function" then
+            local amount = tonumber(fluid:getAmount())
+            empty = amount == nil or amount <= 0
+        end
+        tainted = type(fluid.isTainted) == "function" and fluid:isTainted() == true
+        local primary = type(fluid.getPrimaryFluid) == "function" and fluid:getPrimaryFluid() or nil
+        local fluidType = primary and type(primary.getFluidType) == "function" and primary:getFluidType() or nil
+        isBleach = FluidType and FluidType.Bleach ~= nil and fluidType == FluidType.Bleach
+    end)
+    return not empty and not tainted and not isBleach
+end
+
+local function isUnsafeConsumableItem(item)
+    local unsafe = false
+    pcall(function()
+        if item.isRotten and item:isRotten() == true then unsafe = true end
+        if item.isPoison and item:isPoison() == true then unsafe = true end
+        if item.isbDangerousUncooked and item:isbDangerousUncooked() == true then unsafe = true end
+        if item.isBurnt and item:isBurnt() == true then unsafe = true end
+    end)
+    return unsafe
+end
+
+local function isNpcDrinkItem(item)
+    if not item or isUnsafeConsumableItem(item) then return false end
+    if isFilledSafeFluidContainer(item) then return true end
+    local isFood, eatType, menuOption = false, "", ""
+    pcall(function()
+        isFood = type(item.IsFood) == "function" and item:IsFood() == true
+        if isFood then
+            eatType = lower(item:getEatType())
+            menuOption = lower(item:getCustomMenuOption())
+        end
+    end)
+    return isFood and (string.find(eatType, "drink", 1, true) ~= nil
+        or string.find(eatType, "bottle", 1, true) ~= nil
+        or string.find(eatType, "popcan", 1, true) ~= nil
+        or string.find(menuOption, "drink", 1, true) ~= nil
+        or string.find(menuOption, "beber", 1, true) ~= nil)
+end
+
+local function isNpcSafeFoodItem(item)
+    if not item or isUnsafeConsumableItem(item) or isNpcDrinkItem(item) then return false end
+    local isFood = false
+    local fullType, calories, hunger = "", 0, 0
+    pcall(function()
+        isFood = type(item.IsFood) == "function" and item:IsFood() == true
+        if not isFood then return end
+        fullType = lower(item:getFullType())
+        calories = tonumber(item:getCalories()) or 0
+        hunger = tonumber(item:getHungerChange()) or 0
+    end)
+    return isFood and fullType ~= "base.cigarettes" and (calories > 0 or hunger < 0)
+end
+
+local function findNpcConsumptionItem(char, kind)
+    local predicate = kind == "drink" and isNpcDrinkItem or isNpcSafeFoodItem
+    return hasItem(char, predicate)
+end
+
+local function consumeNpcItem(char, survivorId, item, kind)
+    if not char or not item then return false end
+    local inventory = type(char.getInventory) == "function" and char:getInventory() or nil
+    local stillInInventory = false
+    pcall(function()
+        stillInInventory = inventory and type(inventory.contains) == "function" and inventory:contains(item) == true
+    end)
+    if not stillInInventory then return false end
+
+    local consumed = false
+    if kind == "drink" and getItemFluidContainer(item) then
+        local fluid = getItemFluidContainer(item)
+        local amount = 0
+        pcall(function() amount = type(fluid.getAmount) == "function" and tonumber(fluid:getAmount()) or 0 end)
+        if amount > 0 and type(char.DrinkFluid) == "function" then
+            local thirst = 0
+            pcall(function()
+                local stats = type(char.getStats) == "function" and char:getStats() or nil
+                if stats and CharacterStat and CharacterStat.THIRST ~= nil and type(stats.get) == "function" then
+                    thirst = math.max(0, tonumber(stats:get(CharacterStat.THIRST)) or 0)
+                end
+            end)
+            local desiredAmount = math.max(amount * 0.25, thirst * 2)
+            local percentage = math.max(0, math.min(1, desiredAmount / amount))
+            local ok, result = pcall(char.DrinkFluid, char, item, percentage)
+            consumed = ok and result == true
+        end
+    elseif type(char.Eat) == "function" then
+        local ok, result = pcall(char.Eat, char, item, 1.0)
+        consumed = ok and result == true
+    end
+
+    if consumed and survivorId and type(LivingWorldNPC.saveNpcInventory) == "function" then
+        pcall(LivingWorldNPC.saveNpcInventory, char, survivorId)
+    end
+    return consumed
+end
+
+local function clearConsumedActivityItemFromHands(char, state, item)
+    if not char or not item or (state and state.npcActivityHandCaptured) then return end
+    local inventory = type(char.getInventory) == "function" and char:getInventory() or nil
+    local stillInInventory = true
+    pcall(function()
+        stillInInventory = inventory and type(inventory.contains) == "function"
+            and inventory:contains(item) == true
+    end)
+    if stillInInventory then return end
+
+    pcall(function()
+        local changed = false
+        if type(char.getPrimaryHandItem) == "function" and char:getPrimaryHandItem() == item then
+            char:setPrimaryHandItem(nil)
+            changed = true
+        end
+        if type(char.getSecondaryHandItem) == "function" and char:getSecondaryHandItem() == item then
+            char:setSecondaryHandItem(nil)
+            changed = true
+        end
+        if changed and type(char.resetEquippedHandsModels) == "function" then
+            char:resetEquippedHandsModels()
+        end
+    end)
+end
+
 local function hasTag(item, tagName)
     if not item or type(item.hasTag) ~= "function" or not ItemTag then return false end
     local tag = ItemTag[tagName]
@@ -392,8 +540,8 @@ local function findWaterSquare(char, radius)
         end
     end
     if bestShore then return bestShore, nil end
-    if sawAnyWater then return nil, "requer margem acessível perto da água" end
-    return nil, "requer água dentro do raio"
+    if sawAnyWater then return nil, "requer margem acess" .. C_i_acute .. "vel perto da " .. C_a_acute .. "gua" end
+    return nil, "requer " .. C_a_acute .. "gua dentro do raio"
 end
 
 local function isFurnitureCandidate(object)
@@ -548,8 +696,8 @@ local function findNearestSinkPlan(char, radius)
         radius,
         4,
         isSinkObject,
-        "requer pia próxima",
-        "requer espaço livre em frente à pia"
+        "requer pia pr" .. C_o_acute .. "xima",
+        "requer espa" .. C_c_cedil .. "o livre em frente " .. C_a_grave .. " pia"
     )
 end
 
@@ -580,8 +728,8 @@ local function findNearestCookPlan(char, radius)
         radius,
         15,
         isCookingSurfaceObject,
-        "requer fogão, forno ou churrasqueira próxima",
-        "requer espaço livre em frente ao fogão"
+        "requer fog" .. C_a_tilde .. "o, forno ou churrasqueira pr" .. C_o_acute .. "xima",
+        "requer espa" .. C_c_cedil .. "o livre em frente ao fog" .. C_a_tilde .. "o"
     )
 end
 
@@ -593,7 +741,7 @@ local function isToiletObject(object)
 end
 
 local function findNearestToiletPlan(char, radius)
-    if not char then return nil, "requer vaso sanitário próximo" end
+    if not char then return nil, "requer vaso sanit" .. C_a_acute .. "rio pr" .. C_o_acute .. "ximo" end
     local searchR = math.max(1, tonumber(radius) or 12)
     local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
     local tileRadius = math.max(1, math.ceil(searchR))
@@ -612,7 +760,7 @@ local function findNearestToiletPlan(char, radius)
         end
     end
     if #candidates == 0 then
-        return nil, "requer vaso sanitário próximo"
+        return nil, "requer vaso sanit" .. C_a_acute .. "rio pr" .. C_o_acute .. "ximo"
     end
     table.sort(candidates, function(a, b) return a.distance < b.distance end)
 
@@ -631,9 +779,37 @@ local function findNearestToiletPlan(char, radius)
         end
     end
     if sawWithSeatingData then
-        return nil, "requer espaço livre ao redor do vaso sanitário"
+        return nil, "requer espa" .. C_c_cedil .. "o livre ao redor do vaso sanit" .. C_a_acute .. "rio"
     end
-    return nil, "vaso sem assento compatível com seating data"
+    return nil, "vaso sem assento compat" .. C_i_acute .. "vel com seating data"
+end
+
+local function getCardinalObjectFacing(object)
+    if not object then return nil end
+    local facingName = nil
+    pcall(function()
+        if type(object.getFacing) == "function" then
+            local facing = object:getFacing()
+            if ActorLib and type(ActorLib.dirToName) == "function" then
+                facingName = ActorLib.dirToName(facing)
+            elseif type(facing) == "string" then
+                facingName = facing
+            end
+        end
+    end)
+    if facingName == "N" or facingName == "S" or facingName == "E" or facingName == "W" then
+        return facingName
+    end
+
+    pcall(function()
+        local sprite = type(object.getSprite) == "function" and object:getSprite() or nil
+        local props = sprite and type(sprite.getProperties) == "function" and sprite:getProperties() or nil
+        local facing = props and type(props.get) == "function" and props:get("Facing") or nil
+        if type(facing) == "string" and (facing == "N" or facing == "S" or facing == "E" or facing == "W") then
+            facingName = facing
+        end
+    end)
+    return facingName
 end
 
 local function findSeatNearObject(char, target, radius, toiletOnly)
@@ -648,8 +824,20 @@ local function findSeatNearObject(char, target, radius, toiletOnly)
         if square then tx, ty, tz = square:getX(), square:getY(), square:getZ() end
     end)
     if tx == nil then return nil end
+    local tvFacing = getCardinalObjectFacing(target)
+    local frontDx, frontDy = nil, nil
+    if tvFacing == "N" then
+        frontDx, frontDy = 0, -1
+    elseif tvFacing == "S" then
+        frontDx, frontDy = 0, 1
+    elseif tvFacing == "E" then
+        frontDx, frontDy = 1, 0
+    elseif tvFacing == "W" then
+        frontDx, frontDy = -1, 0
+    end
+    if not frontDx then return nil end
     local seatRange = math.max(2, math.min(4, math.floor((tonumber(radius) or 4) / 2)))
-    local bestPlan, bestDistance = nil, math.huge
+    local bestPlan, bestDistance, bestLateralDistance = nil, math.huge, math.huge
     for x = tx - seatRange, tx + seatRange do
         for y = ty - seatRange, ty + seatRange do
             local square = getSquare(x, y, tz)
@@ -657,10 +845,16 @@ local function findSeatNearObject(char, target, radius, toiletOnly)
                 if isFurnitureCandidate(object) and not isToiletObject(object) then
                     local plan = resolveSeat(char, object)
                     if plan then
-                        local dx, dy = (tonumber(plan.seatX) or x) - tx, (tonumber(plan.seatY) or y) - ty
+                        local dx = (tonumber(plan.seatX) or (x + 0.5)) - (tx + 0.5)
+                        local dy = (tonumber(plan.seatY) or (y + 0.5)) - (ty + 0.5)
+                        local forwardDistance = dx * frontDx + dy * frontDy
                         local distance = math.sqrt(dx * dx + dy * dy)
-                        if distance < bestDistance then
-                            bestPlan, bestDistance = plan, distance
+                        local lateralDistance = math.abs(dx * frontDy - dy * frontDx)
+                        if forwardDistance > 0.01 and (
+                            distance < bestDistance - 0.0001
+                            or (math.abs(distance - bestDistance) <= 0.0001 and lateralDistance < bestLateralDistance)
+                        ) then
+                            bestPlan, bestDistance, bestLateralDistance = plan, distance, lateralDistance
                         end
                     end
                 end
@@ -733,7 +927,7 @@ end
 
 local function activityCondition(definition, char, survivor, params)
     if type(definition.condition) ~= "function" then
-        return nil, "atividade sem condição de início"
+        return nil, "atividade sem condi" .. C_c_cedil .. C_a_tilde .. "o de in" .. C_i_acute .. "cio"
     end
     return definition.condition(char, survivor, params)
 end
@@ -752,13 +946,18 @@ local disableActivityAndResetAction
 local definitions = {
     {
         id = "fishing", label = "Pescar", bumpType = "ALifeFishingIdle", targetKind = "water",
-        conditionText = "Vara de pesca equipada ou no inventário e água no raio.",
+        conditionText = "Vara de pesca equipada ou no invent" .. C_a_acute .. "rio e " .. C_a_acute .. "gua no raio.",
         defaultParams = { durationSec = 20, searchRadius = 8 }
     },
     {
         id = "exercise", label = "Exercitar-se", targetKind = "none", hideWeapon = true,
-        conditionText = "Sem combate ativo. O tipo de exercício escolhe o clipe do jogador.",
+        conditionText = "Sem combate ativo. O tipo de exerc" .. C_i_acute .. "cio escolhe o clipe do jogador.",
         defaultParams = { durationSec = 20, exerciseType = "squats" }
+    },
+    {
+        id = "dance", label = "Dan" .. C_c_cedil .. "ar", bumpType = "ALifeDance", targetKind = "none", hideWeapon = true,
+        conditionText = "Sem combate ativo. O NPC dan" .. C_c_cedil .. "a no local por alguns segundos.",
+        defaultParams = { durationSec = 30, danceType = "hiphop" }
     },
     {
         id = "wash_sink", label = "Lavar-se na pia", bumpType = "ALifeWashFace", targetKind = "sink", hideWeapon = true,
@@ -767,49 +966,59 @@ local definitions = {
     },
     {
         id = "scavenge", label = "Coletar recursos", targetKind = "outdoors",
-        conditionText = "NPC em área externa e sem zumbis próximos.",
+        conditionText = "NPC em " .. C_a_acute .. "rea externa e sem zumbis pr" .. C_o_acute .. "ximos.",
         defaultParams = { durationSec = 18, searchRadius = 50, focusCategory = "None" }
     },
     {
         id = "chop_tree", label = "Cortar arvore", bumpType = "ALifeChopTree", targetKind = "tree",
-        conditionText = "Machado disponível e árvore dentro do raio.",
+        conditionText = "Machado dispon" .. C_i_acute .. "vel e " .. C_a_acute .. "rvore dentro do raio.",
         defaultParams = { durationSec = 20, searchRadius = 10 }
     },
     {
         id = "watch_tv", label = "Assistir TV", targetKind = "television_seat", requiresSeat = true,
-        conditionText = "TV e assento com SeatingData próximos.",
+        conditionText = "TV e assento com SeatingData pr" .. C_o_acute .. "ximos.",
         defaultParams = { durationSec = 30, searchRadius = 8 }
     },
     {
         id = "cook", label = "Cozinhar", bumpType = "ALifeCook", targetKind = "cooking_surface",
         hideWeapon = true, faceBeforeStart = true,
-        conditionText = "Fogão, forno ou churrasqueira dentro do raio.",
+        conditionText = "Fog" .. C_a_tilde .. "o, forno ou churrasqueira dentro do raio.",
         defaultParams = { durationSec = 18, searchRadius = 15 }
     },
     {
         id = "self_treat", label = "Tratar ferimentos", targetKind = "bandage", hideWeapon = true,
-        conditionText = "Ferimento registrado no NPC. Usa atadura/tecido rasgado ou busca tecidos sem proteção próximos para rasgar.",
+        conditionText = "Ferimento registrado no NPC. Usa atadura/tecido rasgado ou busca tecidos sem prote" .. C_c_cedil .. C_a_tilde .. "o pr" .. C_o_acute .. "ximos para rasgar.",
         defaultParams = { durationSec = 6, searchRadius = 15 }
     },
     {
         id = "treat_player", label = "Tratar ferimento do player", bumpType = "ALifeSearchMid", targetKind = "player", hideWeapon = true,
-        conditionText = "Player ferido dentro do raio. Não requer itens no inventário.",
+        conditionText = "Player ferido dentro do raio. N" .. C_a_tilde .. "o requer itens no invent" .. C_a_acute .. "rio.",
         defaultParams = { durationSec = 5, searchRadius = 20 }
     },
     {
         id = "toilet", label = "Usar o banheiro", targetKind = "toilet_seat", requiresSeat = true,
-        conditionText = "Vaso sanitário com assento compatível com SeatingData.",
+        conditionText = "Vaso sanit" .. C_a_acute .. "rio com assento compat" .. C_i_acute .. "vel com SeatingData.",
         defaultParams = { durationSec = 15, searchRadius = 12 }
     },
     {
         id = "loot_house", label = "Lotear casa", targetKind = "loot_house",
-        conditionText = "Itens disponíveis na residência atual ou dentro do raio em área externa.",
+        conditionText = "Itens dispon" .. C_i_acute .. "veis na resid" .. string.char(234) .. "ncia atual ou dentro do raio em " .. C_a_acute .. "rea externa.",
         defaultParams = { durationSec = 120, searchRadius = 15 }
+    },
+    {
+        id = "eat", label = "Comer", bumpType = "ALifeSnackBite", targetKind = "inventory", hideWeapon = true, oneShot = true,
+        conditionText = "Comida segura no invent" .. C_a_acute .. "rio do NPC.",
+        defaultParams = { durationSec = 2.2 }
+    },
+    {
+        id = "drink", label = "Beber de lata/garrafa", bumpType = "ALifeBottleSip", targetKind = "inventory", hideWeapon = true, oneShot = true,
+        conditionText = "Bebida segura em lata ou garrafa no invent" .. C_a_acute .. "rio do NPC.",
+        defaultParams = { durationSec = 2.2 }
     },
     {
         id = "transfer_items", label = "Transferir itens", bumpType = "ALifeSearchMid", targetKind = "inventory",
         hideInDetailsUI = true,
-        conditionText = "Inventário do NPC contém pelo menos um item.",
+        conditionText = "Invent" .. C_a_acute .. "rio do NPC cont" .. C_e_acute .. "m pelo menos um item.",
         defaultParams = { durationSec = 8 }
     }
 }
@@ -1171,16 +1380,16 @@ local FORAGE_FOCUS_LABELS = {
     { id = "Clothing", label = "Roupas", level = 4 },
     { id = "JunkWeapons", label = "Armas improvisadas", level = 4 },
     { id = "Animals", label = "Animais", level = 5 },
-    { id = "Crops", label = "Plantações", level = 5 },
+    { id = "Crops", label = "Planta" .. C_c_cedil .. C_o_tilde .. "es", level = 5 },
     { id = "MedicinalPlants", label = "Plantas medicinais", level = 6 },
     { id = "Fruits", label = "Frutas", level = 7 },
     { id = "Vegetables", label = "Legumes", level = 7 },
     { id = "ForestRarities", label = "Raridades da floresta", level = 8 },
-    { id = "CraftingMaterials", label = "Materiais de criação", level = 8 },
+    { id = "CraftingMaterials", label = "Materiais de cria" .. C_c_cedil .. C_a_tilde .. "o", level = 8 },
     { id = "Bones", label = "Ossos", level = 8 },
     { id = "Artifacts", label = "Artefatos", level = 8 },
-    { id = "Ammunition", label = "Munição", level = 8 },
-    { id = "Medical", label = "Suprimentos médicos", level = 8 },
+    { id = "Ammunition", label = "Muni" .. C_c_cedil .. C_a_tilde .. "o", level = 8 },
+    { id = "Medical", label = "Suprimentos m" .. C_e_acute .. "dicos", level = 8 },
 }
 
 local FORAGE_FALLBACK_DROPS = {
@@ -1698,12 +1907,12 @@ end
 
 local function findTreatablePlayerTarget(char, params)
     local player = getMainPlayer()
-    if not player then return nil, "player indisponível" end
+    if not player then return nil, "player indispon" .. C_i_acute .. "vel" end
     local dead = false
     pcall(function()
         dead = (type(player.isDead) == "function" and player:isDead() == true)
     end)
-    if dead then return nil, "player indisponível" end
+    if dead then return nil, "player indispon" .. C_i_acute .. "vel" end
     local part, bd, label, isDirty = findPlayerPartNeedingBandage(player)
     if not part or not bd then
         return nil, "player sem ferimentos para tratar"
@@ -1713,7 +1922,7 @@ local function findTreatablePlayerTarget(char, params)
     pcall(function()
         px, py, pz = tonumber(player:getX()), tonumber(player:getY()), tonumber(player:getZ())
     end)
-    if not px or not py or not pz then return nil, "posição do player indisponível" end
+    if not px or not py or not pz then return nil, "posi" .. C_c_cedil .. C_a_tilde .. "o do player indispon" .. C_i_acute .. "vel" end
     local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
     local dist = math.sqrt((px - cx)^2 + (py - cy)^2)
     if dist > radius or math.abs(pz - cz) > 1.5 then
@@ -2614,7 +2823,7 @@ local function ensureLootContainerPopulated(container)
 end
 
 local function scanLootEnvironment(char, params)
-    if not char then return nil, "personagem indisponível" end
+    if not char then return nil, "personagem indispon" .. C_i_acute .. "vel" end
     local searchR = math.max(1, tonumber(params and params.searchRadius) or 15)
     local targetSquares, scope, usedRadius = collectLootTargetSquares(char, searchR)
 
@@ -2844,7 +3053,7 @@ local function scanLootEnvironment(char, params)
     end
 
     if worldItemCount < 1 then
-        return nil, "nenhum item encontrado próximo/na residência"
+        return nil, "nenhum item encontrado pr" .. C_o_acute .. "ximo/na resid" .. string.char(234) .. "ncia"
     end
 
     return {
@@ -3021,7 +3230,7 @@ local function startLootHouseRequest(char, state, params, target, survivor)
     if type(scanData) ~= "table" then
         state.lootHouseData = {
             phase = "error",
-            errorMsg = "nenhum item encontrado próximo/na residência"
+            errorMsg = "nenhum item encontrado pr" .. C_o_acute .. "ximo/na resid" .. string.char(234) .. "ncia"
         }
         return
     end
@@ -3060,7 +3269,7 @@ local function startLootHouseRequest(char, state, params, target, survivor)
     state.npcActivityBumpType = "ALifeSearchMid"
     state.lootHouseData = {
         phase = sent and "waiting_llm" or "error",
-        errorMsg = (not sent) and "Bridge indisponível para planejar loot" or nil,
+        errorMsg = (not sent) and ("Bridge indispon" .. C_i_acute .. "vel para planejar loot") or nil,
         requestId = requestId,
         itemRefs = scanData.itemRefs,
         startedAtMs = now,
@@ -3083,11 +3292,65 @@ local function startLootHouseRequest(char, state, params, target, survivor)
 end
 
 local activityBehaviors = {
+    eat = {
+        condition = function(char)
+            local item = findNpcConsumptionItem(char, "eat")
+            if item then return item end
+            return nil, "requer comida segura no invent" .. C_a_acute .. "rio"
+        end,
+        onStart = function(char, state, _, target)
+            equipActivityItem(char, state, target)
+        end,
+        onStop = function(char, state, _, target)
+            if not state or state.npcActivityCompleted ~= true then return end
+            local sid = getCharSurvivorId(char)
+            local itemName = "comida"
+            pcall(function()
+                itemName = tostring((target.getDisplayName and target:getDisplayName())
+                    or (target.getName and target:getName()) or itemName)
+            end)
+            if consumeNpcItem(char, sid, target, "eat") then
+                clearConsumedActivityItemFromHands(char, state, target)
+                if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                    pcall(LivingWorldNPC.sayNpcOverhead, sid, "Comeu " .. itemName .. ".")
+                end
+            elseif sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                pcall(LivingWorldNPC.sayNpcOverhead, sid, "N" .. C_a_tilde .. "o conseguiu comer o item do invent" .. C_a_acute .. "rio.")
+            end
+        end
+    },
+    drink = {
+        condition = function(char)
+            local item = findNpcConsumptionItem(char, "drink")
+            if item then return item end
+            return nil, "requer bebida segura em lata ou garrafa"
+        end,
+        onStart = function(char, state, _, target)
+            equipActivityItem(char, state, target)
+        end,
+        onStop = function(char, state, _, target)
+            if not state or state.npcActivityCompleted ~= true then return end
+            local sid = getCharSurvivorId(char)
+            local itemName = "bebida"
+            pcall(function()
+                itemName = tostring((target.getDisplayName and target:getDisplayName())
+                    or (target.getName and target:getName()) or itemName)
+            end)
+            if consumeNpcItem(char, sid, target, "drink") then
+                clearConsumedActivityItemFromHands(char, state, target)
+                if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                    pcall(LivingWorldNPC.sayNpcOverhead, sid, "Bebeu " .. itemName .. ".")
+                end
+            elseif sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                pcall(LivingWorldNPC.sayNpcOverhead, sid, "N" .. C_a_tilde .. "o conseguiu beber o item do invent" .. C_a_acute .. "rio.")
+            end
+        end
+    },
     fishing = {
         condition = function(char, _, params)
-            if not hasItem(char, isFishingRod) then return nil, "requer vara de pesca no inventário" end
+            if not hasItem(char, isFishingRod) then return nil, "requer vara de pesca no invent" .. C_a_acute .. "rio" end
             local water, waterReason = findWaterSquare(char, params.searchRadius)
-            if not water then return nil, waterReason or "requer água dentro do raio" end
+            if not water then return nil, waterReason or ("requer " .. C_a_acute .. "gua dentro do raio") end
             return water
         end,
         onStart = function(char, state, params)
@@ -3204,6 +3467,15 @@ local activityBehaviors = {
             end)
         end
     },
+    dance = {
+        condition = function() return true end,
+        getBumpType = function(params)
+            if string.lower(tostring(params.danceType or "hiphop")) == "gangnam" then
+                return "ALifeGangnamStyle"
+            end
+            return "ALifeDance"
+        end
+    },
     wash_sink = {
         condition = function(char, _, params)
             return findNearestSinkPlan(char, params.searchRadius)
@@ -3226,9 +3498,9 @@ local activityBehaviors = {
             local square = currentSquare(char)
             local outside = nil
             pcall(function() if square and square.isOutside then outside = square:isOutside() end end)
-            if outside == false then return nil, "requer área externa" end
+            if outside == false then return nil, "requer " .. C_a_acute .. "rea externa" end
             if isZombieNearbyForScavenge(char, 9.0) then
-                return nil, "zumbi próximo"
+                return nil, "zumbi pr" .. C_o_acute .. "ximo"
             end
             return true
         end,
@@ -3379,7 +3651,7 @@ local activityBehaviors = {
             local tree = findObject(char, params.searchRadius, function(object)
                 return isStandingTree(object)
             end)
-            if not tree then return nil, "requer árvore próxima" end
+            if not tree then return nil, "requer " .. C_a_acute .. "rvore pr" .. C_o_acute .. "xima" end
             return tree
         end,
         onStart = function(char, state, _, target)
@@ -3479,9 +3751,9 @@ local activityBehaviors = {
                 return isTv or string.find(name, "television", 1, true) ~= nil
                     or string.find(name, "tv", 1, true) ~= nil
             end)
-            if not tv then return nil, "requer televisão próxima" end
+            if not tv then return nil, "requer televis" .. C_a_tilde .. "o pr" .. C_o_acute .. "xima" end
             local plan = findSeatNearObject(char, tv, params.searchRadius, false)
-            if not plan then return nil, "requer assento utilizável perto da TV" end
+            if not plan then return nil, "requer assento utiliz" .. C_a_acute .. "vel perto da TV" end
             return { object = tv, seatPlan = plan }
         end,
         onStart = function(char, _, _, target)
@@ -3507,7 +3779,7 @@ local activityBehaviors = {
 
             if not canPower then
                 if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
-                    pcall(LivingWorldNPC.sayNpcOverhead, sid, "A TV está sem energia.")
+                    pcall(LivingWorldNPC.sayNpcOverhead, sid, "A TV est" .. C_a_acute .. " sem energia.")
                 end
                 return
             end
@@ -3598,7 +3870,7 @@ local activityBehaviors = {
             if bandage then return bandage end
             local clothTarget = findNearestZeroProtectionClothTarget(char, params and params.searchRadius)
             if clothTarget then return clothTarget end
-            return nil, "requer atadura, tecido rasgado ou tecido sem proteção próximo"
+            return nil, "requer atadura, tecido rasgado ou tecido sem prote" .. C_c_cedil .. C_a_tilde .. "o pr" .. C_o_acute .. "ximo"
         end,
         getBumpType = function(_, target, survivor)
             if isSelfTreatClothTarget(target) then
@@ -3618,8 +3890,8 @@ local activityBehaviors = {
                 return "ALifeHeadDressing"
             end
             if string.find(part, "antebr", 1, true) or string.find(part, "brac", 1, true)
-                or string.find(part, "braç", 1, true) or string.find(part, "arm", 1, true)
-                or string.find(part, "mao", 1, true) or string.find(part, "mão", 1, true)
+                or string.find(part, "bra" .. C_c_cedil, 1, true) or string.find(part, "arm", 1, true)
+                or string.find(part, "mao", 1, true) or string.find(part, "m" .. C_a_tilde .. "o", 1, true)
                 or string.find(part, "hand", 1, true) then
                 return "ALifeBandageArm"
             end
@@ -3833,8 +4105,18 @@ local activityBehaviors = {
                     ld.nextPollAtMs = now + 250
                     local resp = nil
                     if LivingBridgeClient and type(LivingBridgeClient.pollLootResponse) == "function" then
-                        local okPoll, resPoll = pcall(LivingBridgeClient.pollLootResponse, ld.requestId)
-                        if okPoll then resp = resPoll end
+                        local okPoll, resPoll, pollError = pcall(function()
+                            return LivingBridgeClient.pollLootResponse(ld.requestId)
+                        end)
+                        if okPoll then
+                            if pollError ~= nil then
+                                resp = { ok = false, error = pollError }
+                            else
+                                resp = resPoll
+                            end
+                        else
+                            resp = { ok = false, error = resPoll }
+                        end
                     end
                     if type(resp) == "table" then
                         if resp.ok == false then
@@ -4035,7 +4317,7 @@ local activityBehaviors = {
     transfer_items = {
         condition = function(char)
             local item = hasItem(char, function() return true end)
-            if not item then return nil, "inventário vazio" end
+            if not item then return nil, "invent" .. C_a_acute .. "rio vazio" end
             return item
         end,
         onStart = function(char, state, _, target) equipActivityItem(char, state, target) end
@@ -4126,7 +4408,7 @@ end
 
 local function notifyConditionUnmet(survivorId, state, definition, reason, forceNow)
     if not survivorId or not definition then return end
-    local cleanReason = tostring(reason or "condição indisponível")
+    local cleanReason = tostring(reason or ("condi" .. C_c_cedil .. C_a_tilde .. "o indispon" .. C_i_acute .. "vel"))
     if state then
         state.npcActivityReasons = state.npcActivityReasons or {}
         state.npcActivityReasons[definition.id] = cleanReason
@@ -4223,6 +4505,10 @@ function LivingWorldNPC.setNpcActivityParams(survivorId, activityId, values)
     local validExerciseTypes = { squats = true, pushups = true, situp = true, burpees = true }
     if not validExerciseTypes[exerciseType] then exerciseType = "squats" end
     if definition.id == "exercise" then config.params.exerciseType = exerciseType end
+    if definition.id == "dance" then
+        local danceType = string.lower(tostring(config.params.danceType or "hiphop"))
+        config.params.danceType = (danceType == "gangnam") and "gangnam" or "hiphop"
+    end
     LivingSurvivorData.syncToSave(survivor)
     return true
 end
@@ -4782,7 +5068,7 @@ function LivingWorldNPC.stepNpcActivities(char, survivorId, survivor, state)
             if now >= (tonumber(state.npcActivityApproachDeadlineMs) or 0) then
                 state.npcActivityCooldowns = state.npcActivityCooldowns or {}
                 state.npcActivityCooldowns[activeId] = now + 5000
-                notifyConditionUnmet(survivorId, state, definition, "não foi possível alcançar o local", true)
+                notifyConditionUnmet(survivorId, state, definition, "n" .. C_a_tilde .. "o foi poss" .. C_i_acute .. "vel alcan" .. C_c_cedil .. "ar o local", true)
                 LivingWorldNPC.stopNpcActivity(survivorId, state)
                 return false
             end
@@ -4845,6 +5131,9 @@ function LivingWorldNPC.stepNpcActivities(char, survivorId, survivor, state)
                     disableActivityAndResetAction(survivorId, "treat_player")
                     return false
                 end
+            elseif definition.oneShot == true then
+                disableActivityAndResetAction(survivorId, activeId)
+                return false
             end
             state.npcActivityCooldowns = state.npcActivityCooldowns or {}
             state.npcActivityCooldowns[activeId] = now + 2500
@@ -4873,6 +5162,10 @@ function LivingWorldNPC.stepNpcActivities(char, survivorId, survivor, state)
                 end
             else
                 notifyConditionUnmet(survivorId, state, definition, reason, false)
+                if definition.oneShot == true then
+                    disableActivityAndResetAction(survivorId, definition.id)
+                    return false
+                end
             end
         end
     end
@@ -4883,15 +5176,15 @@ function LivingWorldNPC.getNpcActivityStatus(survivorId, activityId)
     local survivor = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
     local definition = Activities.definitionsById[activityId]
     local config = survivor and getConfig(survivor, activityId) or nil
-    if not survivor or not definition or not config then return "Indisponível" end
+    if not survivor or not definition or not config then return "Indispon" .. C_i_acute .. "vel" end
     if not config.enabled then return "Desativada" end
     local state = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
     if state and state.npcActivityId == activityId then
-        if state.npcActivityPhase == "approach" then return "Indo até o local" end
+        if state.npcActivityPhase == "approach" then return "Indo at" .. C_e_acute .. " o local" end
         if state.npcActivityPhase == "face" then return "Posicionando-se" end
         return "Executando"
     end
-    if state and state.npcActivityId then return "Aguardando outra ação" end
+    if state and state.npcActivityId then return "Aguardando outra a" .. C_c_cedil .. C_a_tilde .. "o" end
     if state and state.npcActivityCooldowns
         and nowMs() < (tonumber(state.npcActivityCooldowns[activityId]) or 0) then
         return "Aguardando intervalo"
@@ -4899,7 +5192,7 @@ function LivingWorldNPC.getNpcActivityStatus(survivorId, activityId)
     local char = LivingWorldNPC.findExistingCompanion and LivingWorldNPC.findExistingCompanion(survivorId) or nil
     if not char then return "Aguardando NPC no mundo" end
     local target, reason = activityCondition(definition, char, survivor, config.params)
-    if not target then return "Aguardando: " .. tostring(reason or "condição") end
+    if not target then return "Aguardando: " .. tostring(reason or ("condi" .. C_c_cedil .. C_a_tilde .. "o")) end
     return "Pronta"
 end
 

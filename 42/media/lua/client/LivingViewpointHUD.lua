@@ -361,7 +361,9 @@ function ViewpointNpcCard:prerender()
     local order = (s and s.order) or "Aguardando"
     local isFollow = (order == "Seguindo")
     local combatOn = (type(LivingWorldNPC.isNpcCombatEnabled) == "function") and LivingWorldNPC.isNpcCombatEnabled(npc.id)
-    local isResting = (type(LivingWorldNPC.isNpcResting) == "function") and LivingWorldNPC.isNpcResting(npc.id)
+    local focusInfo = (type(LivingWorldNPC.getNpcCurrentFocusInfo) == "function")
+        and LivingWorldNPC.getNpcCurrentFocusInfo(npc.id)
+        or { kind = "none", fullText = "Nenhuma", active = false }
     local hr = (type(LivingWorldNPC.getNpcHealth) == "function") and LivingWorldNPC.getNpcHealth(npc.id) or nil
     local hpVal = math.max(0, math.min(100, math.floor((hr and tonumber(hr.hp)) or 100)))
     local isInfected = (hr and hr.knoxInfected == true)
@@ -369,6 +371,7 @@ function ViewpointNpcCard:prerender()
     local carryW = (type(LivingWorldNPC.getNpcCarryWeight) == "function") and LivingWorldNPC.getNpcCarryWeight(char) or 0
     local capInfo = (type(LivingWorldNPC.calculateNpcMaxCarry) == "function") and LivingWorldNPC.calculateNpcMaxCarry(char, npc.id) or nil
     local maxW = (capInfo and tonumber(capInfo.maxCarry)) or 13
+    local isOverloaded = (carryW > (maxW + 0.05))
 
     local inspectLabel = getKeyDisplayLabel(getInspectKeyCode(), "F")
     local followKeyCode = (LivingWorldNPC and tonumber(LivingWorldNPC.FOLLOW_TOGGLE_KEY)) or ((Keyboard and Keyboard.KEY_N) or 49)
@@ -384,7 +387,7 @@ function ViewpointNpcCard:prerender()
     local weightStr = string.format("%.1f / %.0f", carryW, maxW)
     local statusLine = (isFollow and "Seguindo" or "Aguardando")
         .. "  |  " .. (combatOn and "Combate: ON" or "Combate: OFF")
-        .. (isResting and "  |  Descansando" or "")
+    local focusLine = "Foco: " .. tostring((focusInfo and focusInfo.fullText) or "Nenhuma")
 
     local followLabel = "Seguir"
     local combatLabel = "Combate"
@@ -413,14 +416,15 @@ function ViewpointNpcCard:prerender()
     local headerW = 24 + textW(titleStr) + 20 + textW(weightStr) + padX * 2
     local actionMinW = padX + capFW + 10 + textW("Inspecionar NPC") + padX * 2
     local statusW = textW(statusLine) + padX * 2
-    local w = math.max(300, math.min(440, math.max(headerW, actionMinW, statusW, footerMinW)))
+    local focusW = textW(focusLine) + padX * 2
+    local w = math.max(300, math.min(460, math.max(headerW, actionMinW, statusW, focusW, footerMinW)))
 
     local headerH = math.max(28, fontH + 10)
     local actionPadTop = 6
     local actionH = capFH + 6
     local actionPadBot = 6
     local hpBarH = 8
-    local statusH = fontH + 6 + hpBarH + 10
+    local statusH = (fontH * 2) + 8 + hpBarH + 10
 
     local footPadY = 9
     local footerH = footPadY + capH + footPadY
@@ -456,7 +460,11 @@ function ViewpointNpcCard:prerender()
         clippedTitle = string.sub(clippedTitle, 1, string.len(clippedTitle) - 3) .. ".."
     end
     self:drawText(clippedTitle, titleX, headTextY, 0.96, 0.97, 0.99, 1.0, UIFont.Small)
-    self:drawTextRight(weightStr, w - padX, headTextY, 0.72, 0.75, 0.80, 0.95, UIFont.Small)
+    if isOverloaded then
+        self:drawTextRight(weightStr, w - padX, headTextY, 0.96, 0.42, 0.34, 1.0, UIFont.Small)
+    else
+        self:drawTextRight(weightStr, w - padX, headTextY, 0.72, 0.75, 0.80, 0.95, UIFont.Small)
+    end
     self:drawRect(8, headerH, w - 16, 1, 0.28, 0.70, 0.74, 0.80)
 
     -- Acao principal destacada com tecla [F] (sempre visivel)
@@ -467,14 +475,28 @@ function ViewpointNpcCard:prerender()
     drawKeyCap(self, tm, fontH, padX, capFY, capFW, capFH, inspectLabel)
     self:drawText("Inspecionar NPC", padX + capFW + 10, actionTextY, 0.96, 0.98, 1.0, 1.0, UIFont.Small)
 
-    -- Status compacto (ordem, combate, descanso) + barra de vida
+    -- Status compacto (ordem, combate) + foco atual por escrito + barra de vida
     local stY = rowY + actionH + actionPadBot
     local stTextY = stY + 2
     local sr, sg, sb = isFollow and 0.45 or 0.88, isFollow and 0.92 or 0.78, isFollow and 0.65 or 0.45
     self:drawText(statusLine, padX, stTextY, sr, sg, sb, 0.96, UIFont.Small)
 
+    local focusTextY = stTextY + fontH + 2
+    local maxFocusW = w - padX * 2
+    local clippedFocus = focusLine
+    while string.len(clippedFocus) > 10 and textW(clippedFocus) > maxFocusW do
+        clippedFocus = string.sub(clippedFocus, 1, string.len(clippedFocus) - 3) .. ".."
+    end
+    local fr, fg, fb = 0.64, 0.70, 0.78
+    if focusInfo and (focusInfo.kind == "fleeing" or focusInfo.kind == "hostile") then
+        fr, fg, fb = 0.98, 0.46, 0.42
+    elseif focusInfo and focusInfo.active then
+        fr, fg, fb = 0.54, 0.88, 0.98
+    end
+    self:drawText(clippedFocus, padX, focusTextY, fr, fg, fb, 0.96, UIFont.Small)
+
     local barX = padX
-    local barY = stTextY + fontH + 5
+    local barY = focusTextY + fontH + 5
     local barW = w - padX * 2
     self:drawRect(barX, barY, barW, hpBarH, 0.92, 0.06, 0.07, 0.09)
     local fillW = math.floor((barW - 2) * (hpVal / 100.0))

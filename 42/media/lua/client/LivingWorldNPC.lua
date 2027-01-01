@@ -46,6 +46,7 @@ require "LivingSurvivorData"
 LivingWorldNPC = LivingWorldNPC or {}
 LivingWorldNPC.companions = LivingWorldNPC.companions or {}
 LivingWorldNPC.immortalState = LivingWorldNPC.immortalState or {}
+LivingWorldNPC.immuneState = LivingWorldNPC.immuneState or {}
 LivingWorldNPC.tickCounter = 0
 LivingWorldNPC.followCheckInterval = 3
 LivingWorldNPC.DEFAULT_WANDER_RADIUS = 100
@@ -161,9 +162,14 @@ function LivingWorldNPC.resetNpcState(survivorId)
     local ch = LivingWorldNPC.findExistingCompanion(survivorId)
 
     if s then
-        s.resting = false
-        s.smokingActive = false
-        s.readingActive = false
+        if type(LivingSurvivorData.applyActiveAction) == "function" then
+            LivingSurvivorData.applyActiveAction(s, "none")
+        else
+            s.activeAction = "none"
+            s.resting = false
+            s.smokingActive = false
+            s.readingActive = false
+        end
     end
     if st then
         st.mode = "normal"
@@ -515,14 +521,21 @@ function LivingWorldNPC.replaceNpcAtCurrentLocation(survivorId)
     if LivingWorldNPC.immortalState then
         LivingWorldNPC.immortalState[survivorId] = nil
     end
+    if LivingWorldNPC.immuneState then
+        LivingWorldNPC.immuneState[survivorId] = nil
+    end
 
     local spawnX = exactTileMatch and x or (square:getX() + 0.5)
     local spawnY = exactTileMatch and y or (square:getY() + 0.5)
     local spawnZ = exactTileMatch and z or square:getZ()
 
     s.isDead = false
-    s.resting = false
-    s.order = prevOrder
+    if type(LivingSurvivorData.applyActiveAction) == "function" then
+        LivingSurvivorData.applyActiveAction(s, (prevOrder == "Seguindo") and "follow" or "none")
+    else
+        s.resting = false
+        s.order = prevOrder
+    end
     s.health = { hp = 100, knoxInfected = false, infectionProgress = 0, lastAttackKind = "", wounds = {} }
     s.worldPos = { x = spawnX, y = spawnY, z = math.floor(spawnZ + 0.5), active = true }
     LivingSurvivorData.syncToSave(s)
@@ -716,6 +729,415 @@ function LivingWorldNPC.syncRosterStatusesLive()
             end
         end
     end
+end
+
+-- =========================================================================
+-- EXCLUSIVIDADE MUTUA DE ACOES (19 ACOES) & FOCO ATUAL DO NPC
+-- =========================================================================
+
+local EXERCISE_LABELS = {
+    squats = "Agachamentos",
+    pushups = "Flexões",
+    situp = "Abdominais",
+    burpees = "Burpees"
+}
+
+function LivingWorldNPC.getNpcActiveAction(survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    if not s then return "none" end
+    if type(LivingSurvivorData.getActiveAction) == "function" then
+        return LivingSurvivorData.getActiveAction(s)
+    end
+    return tostring(s.activeAction or "none")
+end
+
+function LivingWorldNPC.setNpcAction(survivorId, actionId, opts)
+    if not survivorId then return false, "ID do NPC invalido" end
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if not s then return false, "Dados do NPC indisponiveis" end
+
+    local nextAction = tostring(actionId or "none")
+    if not (LivingSurvivorData.VALID_ACTIONS and LivingSurvivorData.VALID_ACTIONS[nextAction]) then
+        return false, "Acao invalida"
+    end
+
+    if nextAction == "aggressive_zombies" then
+        if not LivingWorldNPC.isNpcCombatEnabled(survivorId) then
+            return false, "Ative 'permitir combate com zumbis' primeiro"
+        end
+        if LivingWorldNPC.getNpcActiveAction(survivorId) == "follow_fear" or LivingWorldNPC.isNpcFearZombies(survivorId) then
+            return false, "Nao pode ativar agressivo contra zumbis com medo de zumbis ativo"
+        end
+    end
+
+    local prevAction = LivingWorldNPC.getNpcActiveAction(survivorId)
+    local st = LivingWorldNPC.getAiState(survivorId)
+    local char = LivingWorldNPC.findExistingCompanion and LivingWorldNPC.findExistingCompanion(survivorId) or nil
+    local aliveChar = (char and not char:isDead()) and char or nil
+
+    if st and st.npcActivityId and st.npcActivityId ~= nextAction then
+        if type(LivingWorldNPC.stopNpcActivity) == "function" then
+            LivingWorldNPC.stopNpcActivity(survivorId, st)
+        end
+    end
+
+    if st and (st.manualRestAction ~= nil or st.restActionName ~= nil) and st.restActionName ~= nextAction then
+        if type(LivingWorldNPC._internal.endRestActionItem) == "function" then
+            LivingWorldNPC._internal.endRestActionItem(aliveChar, st)
+        end
+        st.manualRestAction = nil
+        st.restActionName = nil
+        st.restActionUntilMs = nil
+        if aliveChar and LivingWorldNPC.ActorLib and type(LivingWorldNPC.ActorLib.clearPoseLock) == "function" then
+            local lock = LivingWorldNPC.ActorLib.getPoseLock and LivingWorldNPC.ActorLib.getPoseLock(aliveChar) or nil
+            if lock and lock.mode == "rest_action" then
+                LivingWorldNPC.ActorLib.clearPoseLock(aliveChar)
+            end
+        end
+        if aliveChar and type(LivingWorldNPC._internal.stopNpcRestVisual) == "function" then
+            LivingWorldNPC._internal.stopNpcRestVisual(aliveChar)
+        end
+    end
+
+    if nextAction ~= "rest" then
+        if st then st.restTriggeredByPlayer = false end
+        if nextAction ~= "smoke" and nextAction ~= "read_book" then
+            if type(LivingWorldNPC.clearNpcRestState) == "function" then
+                LivingWorldNPC.clearNpcRestState(st, aliveChar)
+            end
+            if aliveChar and type(LivingWorldNPC._internal.applyNpcStandUp) == "function" then
+                LivingWorldNPC._internal.applyNpcStandUp(aliveChar)
+            end
+        elseif st and (st.restPhase == "sitting" or st.restPhase == "walking" or st.restTargetX ~= nil) then
+            if type(LivingWorldNPC.clearNpcRestState) == "function" then
+                LivingWorldNPC.clearNpcRestState(st, aliveChar)
+            end
+            if aliveChar and type(LivingWorldNPC._internal.applyNpcStandUp) == "function" then
+                LivingWorldNPC._internal.applyNpcStandUp(aliveChar)
+            end
+        end
+    end
+
+    if aliveChar and nextAction ~= "follow" and nextAction ~= "follow_fear" then
+        local inVeh = (st and st.inVehicle) or (type(aliveChar.getVehicle) == "function" and aliveChar:getVehicle() ~= nil)
+        if inVeh and type(LivingWorldNPC.exitNpcFromVehicle) == "function" then
+            local p = (type(getPlayer) == "function" and getPlayer()) or nil
+            LivingWorldNPC.exitNpcFromVehicle(aliveChar, survivorId, p, 1)
+        end
+    end
+
+    if st then
+        if nextAction ~= "follow_fear" and st.mode == "fleeing" then
+            st.mode = "normal"
+            st.fleeTargetX = nil
+            st.fleeTargetY = nil
+            st.fleeTargetZ = nil
+            st.fleeRepathCooldown = 0
+        end
+        if nextAction ~= "follow" and st.mode == "evading" then
+            st.mode = "normal"
+            st.fleeTargetX = nil
+            st.fleeTargetY = nil
+            st.fleeTargetZ = nil
+            st.fleeRepathCooldown = 0
+        end
+        if nextAction ~= "hostile_player" and st.mode == "hostile" then
+            st.mode = "normal"
+        end
+        if nextAction ~= "aggressive_zombies" and st.mode == "combat" then
+            if aliveChar and type(LivingWorldNPC.finishZombieCombat) == "function" then
+                LivingWorldNPC.finishZombieCombat(aliveChar, st)
+            else
+                st.mode = "normal"
+            end
+        end
+        if nextAction == "none" and (st.mode == "returning" or st.mode == "wandering" or st.mode == "activity") then
+            st.mode = "normal"
+            st.wanderTargetX = nil
+            st.wanderTargetY = nil
+            st.wanderTargetZ = nil
+            st.stuckTicks = 0
+        end
+        if LivingSurvivorData.ACTIVITY_ACTION_IDS and LivingSurvivorData.ACTIVITY_ACTION_IDS[nextAction] then
+            if type(st.npcActivityCooldowns) == "table" then
+                st.npcActivityCooldowns[nextAction] = nil
+            end
+            if type(st.npcActivityReasons) == "table" then
+                st.npcActivityReasons[nextAction] = nil
+            end
+        end
+    end
+
+    if type(LivingSurvivorData.applyActiveAction) == "function" then
+        LivingSurvivorData.applyActiveAction(s, nextAction)
+    else
+        s.activeAction = nextAction
+    end
+
+    if type(opts) == "table" and type(opts.params) == "table"
+        and LivingSurvivorData.ACTIVITY_ACTION_IDS and LivingSurvivorData.ACTIVITY_ACTION_IDS[nextAction]
+        and type(LivingWorldNPC.setNpcActivityParams) == "function" then
+        LivingWorldNPC.setNpcActivityParams(survivorId, nextAction, opts.params)
+    end
+
+    if aliveChar then
+        local md = type(aliveChar.getModData) == "function" and aliveChar:getModData() or nil
+        if nextAction == "follow" or nextAction == "follow_fear" then
+            if md then
+                md.anchorX = nil
+                md.anchorY = nil
+                md.anchorZ = nil
+            end
+        else
+            if nextAction ~= prevAction and type(LivingWorldNPC.stopMove) == "function" then
+                LivingWorldNPC.stopMove(aliveChar)
+            end
+            if md then
+                md.isCrouching = false
+                md.anchorX = aliveChar:getX()
+                md.anchorY = aliveChar:getY()
+                md.anchorZ = aliveChar:getZ()
+            end
+        end
+        if (nextAction == "smoke" or nextAction == "read_book") and st
+            and type(LivingWorldNPC._internal.applyManualRestAction) == "function" then
+            LivingWorldNPC._internal.applyManualRestAction(aliveChar, st, nextAction)
+        end
+    elseif st and (nextAction == "smoke" or nextAction == "read_book") then
+        st.manualRestAction = nextAction
+    end
+
+    LivingSurvivorData.syncToSave(s)
+    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        LivingNpcDetailsUI.refreshIfOpen(survivorId)
+    end
+    return true
+end
+
+function LivingWorldNPC.clearOtherNpcActions(survivorId, keepKind, keepActivityId)
+    if not survivorId then return false end
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    local st = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
+    local char = LivingWorldNPC.findExistingCompanion and LivingWorldNPC.findExistingCompanion(survivorId) or nil
+    local aliveChar = (char and not char:isDead()) and char or nil
+
+    if keepKind == "activity" and not (LivingSurvivorData.ACTIVITY_ACTION_IDS and LivingSurvivorData.ACTIVITY_ACTION_IDS[keepActivityId]) then
+        return false
+    end
+
+    -- Nota: combatEnabled e uma das 5 variaveis independentes; nunca e desativada aqui.
+    if keepKind ~= "aggressive_zombies" and keepKind ~= "combat" then
+        if s then
+            s.aggressiveZombies = false
+        end
+        if st and st.mode == "combat" then
+            if aliveChar and type(LivingWorldNPC.finishZombieCombat) == "function" then
+                LivingWorldNPC.finishZombieCombat(aliveChar, st)
+            else
+                st.mode = "normal"
+            end
+        end
+    end
+
+    if keepKind ~= "hostile_player" then
+        if s then s.forceHostile = false end
+        if st and st.mode == "hostile" then st.mode = "normal" end
+    end
+
+    if keepKind ~= "follow" and keepKind ~= "follow_fear" then
+        if s then
+            s.order = "Aguardando"
+            s.fearZombies = false
+        end
+        if st and (st.mode == "fleeing" or st.mode == "evading") then
+            st.mode = "normal"
+            st.fleeTargetX = nil
+            st.fleeTargetY = nil
+            st.fleeTargetZ = nil
+            st.fleeRepathCooldown = 0
+        end
+        if aliveChar and type(LivingWorldNPC.exitNpcFromVehicle) == "function"
+            and ((st and st.inVehicle) or (aliveChar.getVehicle and aliveChar:getVehicle())) then
+            local p = (type(getPlayer) == "function" and getPlayer()) or nil
+            LivingWorldNPC.exitNpcFromVehicle(aliveChar, survivorId, p, 1)
+        end
+    end
+
+    if keepKind ~= "rest" then
+        if s then s.resting = false end
+        if st then st.restTriggeredByPlayer = false end
+        if keepKind ~= "smoke" and keepKind ~= "read_book" then
+            if type(LivingWorldNPC.clearNpcRestState) == "function" then
+                LivingWorldNPC.clearNpcRestState(st, aliveChar)
+            end
+            if aliveChar and type(LivingWorldNPC._internal.applyNpcStandUp) == "function" then
+                LivingWorldNPC._internal.applyNpcStandUp(aliveChar)
+            end
+        elseif st and (st.restPhase == "sitting" or st.restPhase == "walking" or st.restTargetX ~= nil) then
+            if type(LivingWorldNPC.clearNpcRestState) == "function" then
+                LivingWorldNPC.clearNpcRestState(st, aliveChar)
+            end
+            if aliveChar and type(LivingWorldNPC._internal.applyNpcStandUp) == "function" then
+                LivingWorldNPC._internal.applyNpcStandUp(aliveChar)
+            end
+        end
+    end
+
+    if keepKind ~= "smoke" then
+        if s then s.smokingActive = false end
+        if st and (st.manualRestAction == "smoke" or st.restActionName == "smoke") then
+            if type(LivingWorldNPC._internal.endRestActionItem) == "function" then
+                LivingWorldNPC._internal.endRestActionItem(aliveChar, st)
+            end
+            st.manualRestAction = nil
+            st.restActionName = nil
+            st.restActionUntilMs = nil
+            if aliveChar and LivingWorldNPC.ActorLib and type(LivingWorldNPC.ActorLib.clearPoseLock) == "function" then
+                LivingWorldNPC.ActorLib.clearPoseLock(aliveChar)
+            end
+            if aliveChar and type(LivingWorldNPC._internal.stopNpcRestVisual) == "function" then
+                LivingWorldNPC._internal.stopNpcRestVisual(aliveChar)
+            end
+        end
+    end
+
+    if keepKind ~= "read_book" then
+        if s then s.readingActive = false end
+        if st and (st.manualRestAction == "read_book" or st.restActionName == "read_book") then
+            if type(LivingWorldNPC._internal.endRestActionItem) == "function" then
+                LivingWorldNPC._internal.endRestActionItem(aliveChar, st)
+            end
+            st.manualRestAction = nil
+            st.restActionName = nil
+            st.restActionUntilMs = nil
+            if aliveChar and LivingWorldNPC.ActorLib and type(LivingWorldNPC.ActorLib.clearPoseLock) == "function" then
+                LivingWorldNPC.ActorLib.clearPoseLock(aliveChar)
+            end
+            if aliveChar and type(LivingWorldNPC._internal.stopNpcRestVisual) == "function" then
+                LivingWorldNPC._internal.stopNpcRestVisual(aliveChar)
+            end
+        end
+    end
+
+    if keepKind ~= "activity" or keepActivityId ~= nil then
+        if s and type(s.npcActivities) == "table" then
+            for actId, rec in pairs(s.npcActivities) do
+                if type(rec) == "table" and (keepKind ~= "activity" or actId ~= keepActivityId) then
+                    rec.enabled = false
+                end
+            end
+        end
+        if st and st.npcActivityId and (keepKind ~= "activity" or st.npcActivityId ~= keepActivityId) then
+            if type(LivingWorldNPC.stopNpcActivity) == "function" then
+                LivingWorldNPC.stopNpcActivity(survivorId, st)
+            end
+        end
+        if keepKind ~= "activity" and st and st.mode == "activity" then
+            st.mode = "normal"
+        end
+    end
+
+    if s then
+        if keepKind == "activity" and type(keepActivityId) == "string"
+            and LivingSurvivorData.ACTIVITY_ACTION_IDS and LivingSurvivorData.ACTIVITY_ACTION_IDS[keepActivityId] then
+            s.activeAction = keepActivityId
+            s.npcActivities = s.npcActivities or {}
+            s.npcActivities[keepActivityId] = s.npcActivities[keepActivityId] or { enabled = true, params = {} }
+            s.npcActivities[keepActivityId].enabled = true
+        elseif keepKind == "rest" or keepKind == "smoke" or keepKind == "read_book"
+            or keepKind == "follow" or keepKind == "follow_fear"
+            or keepKind == "hostile_player" or keepKind == "aggressive_zombies" or keepKind == "none" then
+            s.activeAction = keepKind
+        elseif keepKind ~= "combat" then
+            s.activeAction = "none"
+        end
+        LivingSurvivorData.syncToSave(s)
+    end
+    return true
+end
+
+function LivingWorldNPC.hasSelectedNpcAction(survivorId)
+    return LivingWorldNPC.getNpcActiveAction(survivorId) ~= "none"
+end
+
+function LivingWorldNPC.getNpcCurrentFocusInfo(survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    local st = survivorId and LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
+    local activeAction = LivingWorldNPC.getNpcActiveAction(survivorId)
+
+    if st then
+        if st.mode == "migrating" then
+            return { kind = "migrating", label = "Indo embora", detail = nil, fullText = "Indo embora", active = true }
+        elseif st.mode == "hostile" then
+            return { kind = "hostile_player", label = "Agressivo (player)", detail = "atacando jogador", fullText = "Agressivo (player) - atacando jogador", active = true }
+        elseif st.mode == "combat" then
+            local cLabel = (activeAction == "aggressive_zombies") and "Agressivo (zumbis)" or "Combate"
+            return { kind = "combat", label = cLabel, detail = "em luta", fullText = cLabel .. " (em luta)", active = true }
+        elseif st.mode == "fleeing" then
+            return { kind = "fleeing", label = "Fugindo", detail = "de zumbis", fullText = "Fugindo de zumbis", active = true }
+        elseif st.mode == "evading" then
+            return { kind = "evading", label = "Esquivando", detail = "de zumbis", fullText = "Esquivando de zumbis", active = true }
+        elseif st.mode == "eating" then
+            return { kind = "eating", label = "Comendo para curar", detail = nil, fullText = "Comendo para curar", active = true }
+        end
+    end
+
+    if activeAction == "hostile_player" then
+        return { kind = "hostile_player", label = "Agressivo (player)", detail = nil, fullText = "Agressivo (player)", active = true }
+    elseif activeAction == "aggressive_zombies" then
+        return { kind = "aggressive_zombies", label = "Agressivo (zumbis)", detail = nil, fullText = "Agressivo (zumbis)", active = true }
+    elseif activeAction == "follow" then
+        return { kind = "follow", label = "Seguir player", detail = nil, fullText = "Seguir player", active = true }
+    elseif activeAction == "follow_fear" then
+        return { kind = "follow_fear", label = "Seguir player (medo de zumbis)", detail = nil, fullText = "Seguir player (medo de zumbis)", active = true }
+    elseif activeAction == "smoke" then
+        return { kind = "smoke", label = "Fumar", detail = nil, fullText = "Fumar", active = true }
+    elseif activeAction == "read_book" then
+        return { kind = "read_book", label = "Ler livro", detail = nil, fullText = "Ler livro", active = true }
+    elseif activeAction == "rest" then
+        local detail = nil
+        if st and st.restPhase == "sitting" then
+            detail = tostring(st.restFurnitureName or "sentado")
+        elseif st and st.restPhase == "walking" then
+            detail = "indo sentar"
+        end
+        local full = detail and ("Descansar (" .. detail .. ")") or "Descansar"
+        return { kind = "rest", label = "Descansar", detail = detail, fullText = full, active = true }
+    elseif s and LivingSurvivorData.ACTIVITY_ACTION_IDS and LivingSurvivorData.ACTIVITY_ACTION_IDS[activeAction] then
+        local base = activeAction
+        if type(LivingWorldNPC.getNpcActivityDefinitions) == "function" then
+            for _, def in ipairs(LivingWorldNPC.getNpcActivityDefinitions()) do
+                if def.id == activeAction then
+                    base = tostring(def.label or def.id)
+                    break
+                end
+            end
+        end
+        if activeAction == "exercise" and type(LivingWorldNPC.getNpcActivityConfig) == "function" then
+            local cfg = LivingWorldNPC.getNpcActivityConfig(survivorId, "exercise")
+            local exKey = string.lower(tostring(cfg and cfg.params and cfg.params.exerciseType or "squats"))
+            local exLbl = EXERCISE_LABELS[exKey]
+            if exLbl then
+                base = base .. " (" .. exLbl .. ")"
+            end
+        end
+        local detail = nil
+        if st and st.npcActivityId == activeAction then
+            if st.npcActivityPhase == "approach" then
+                detail = "indo até o local"
+            elseif st.npcActivityPhase == "face" then
+                detail = "posicionando-se"
+            else
+                detail = "em andamento"
+            end
+        elseif st and type(st.npcActivityReasons) == "table" and st.npcActivityReasons[activeAction] then
+            detail = tostring(st.npcActivityReasons[activeAction])
+        end
+        local full = detail and (base .. " - " .. detail) or base
+        return { kind = "activity", activityId = activeAction, label = base, detail = detail, fullText = full, active = true }
+    end
+
+    return { kind = "none", label = "Nada", detail = nil, fullText = "Nada", active = false }
 end
 
 
@@ -995,9 +1417,21 @@ function LivingWorldNPC.onTick()
     end
 
     local pX, pY, pZ = p:getX(), p:getY(), p:getZ()
-    local playerRestingNow = (type(LivingWorldNPC.isPlayerRestingOrSleeping) == "function")
-        and LivingWorldNPC.isPlayerRestingOrSleeping(p)
-        or false
+    local nowTrackMs = getNowMs()
+    local playerMeasuredSpeed = 0
+    if LivingWorldNPC._lastPlayerTrackPos and LivingWorldNPC._lastPlayerTrackMs then
+        local dtMs = math.max(16, nowTrackMs - LivingWorldNPC._lastPlayerTrackMs)
+        local pdx = pX - LivingWorldNPC._lastPlayerTrackPos.x
+        local pdy = pY - LivingWorldNPC._lastPlayerTrackPos.y
+        playerMeasuredSpeed = (math.sqrt(pdx * pdx + pdy * pdy) * 1000) / dtMs
+    end
+    LivingWorldNPC._lastPlayerTrackPos = { x = pX, y = pY, z = pZ }
+    LivingWorldNPC._lastPlayerTrackMs = nowTrackMs
+    local playerRunningNow = (type(p.isRunning) == "function" and p:isRunning() == true)
+        or (playerMeasuredSpeed >= 3.4)
+    local playerSprintingNow = (type(p.isSprinting) == "function" and p:isSprinting() == true)
+        or (playerMeasuredSpeed >= 6.5)
+    playerRunningNow = playerRunningNow or playerSprintingNow
     for idx, npc in ipairs(LivingRoster.getNpcs(false)) do
         local char = LivingWorldNPC.findExistingCompanion(npc.id)
         if char and not char:isDead() then
@@ -1013,6 +1447,7 @@ function LivingWorldNPC.onTick()
             local md = type(char.getModData) == "function" and char:getModData() or nil
             local st = LivingWorldNPC.getAiState(npc.id)
             local immortal = LivingWorldNPC.isNpcImmortal(npc.id)
+            local immune = (type(LivingWorldNPC.isNpcImmune) == "function") and LivingWorldNPC.isNpcImmune(npc.id) or false
 
             -- Estilo Project Crossed: se esta caida/levantando, nao interfere no estado para o PZ
             -- permitir pisao (Espaco/Alt) e executar o levantar nativo sem travar no chao.
@@ -1033,7 +1468,7 @@ function LivingWorldNPC.onTick()
                 end
             elseif not busyFallingOrGettingUp then
 
-            if immortal then
+            if not immune then
                 local attractR = 18.0
                 if type(LivingWorldNPC.getNpcMovementModifiers) == "function" then
                     local mods = LivingWorldNPC.getNpcMovementModifiers(npc.id)
@@ -1103,18 +1538,21 @@ function LivingWorldNPC.onTick()
             end
 
             -- Inicia a animacao de ataque do zumbi e aplica o dano apenas quando o golpe conectar (ALifeBiteLanded)
-            if threat.nearestDist <= 1.10 and (st.attackCooldown or 0) <= 0
+            if (st.attackCooldown or 0) <= 0
                 and type(LivingWorldNPC.canZombieAttackNpcNow) == "function" then
                 local canAttack, attacker, attackerCount = LivingWorldNPC.canZombieAttackNpcNow(char, npc.id, st)
                 if canAttack then
                     local started = false
                     if type(LivingWorldNPC.startZombieAttackOnNpc) == "function" then
                         started = LivingWorldNPC.startZombieAttackOnNpc(char, npc.id, attacker, attackerCount) == true
+                        if started then
+                            st.attackCooldown = 10 -- retentativa curta; cooldown completo (36) aplicado quando o golpe conectar
+                        end
                     else
                         started = LivingWorldNPC.simulateZombieAttackOnNpc(char, npc.id, attacker, attackerCount) ~= false
-                    end
-                    if started then
-                        st.attackCooldown = 40 -- ~2s (onTick roda a cada 3 ticks)
+                        if started then
+                            st.attackCooldown = 40
+                        end
                     end
                 end
             end
@@ -1122,16 +1560,16 @@ function LivingWorldNPC.onTick()
             if not (md and md.livingNpcGrappleUntilMs) then
             -- Progressao suave da infeccao Knox (se infectado)
             local healthRec = ensureHealthRecord(s)
-            if healthRec and healthRec.knoxInfected and healthRec.infectionProgress < 100 then
+            if healthRec and healthRec.knoxInfected and healthRec.infectionProgress < 100 and (not immune) then
                 st.infectionTick = (st.infectionTick or 0) + 1
                 if st.infectionTick >= 200 then -- ~10s reais para demo/visibilidade
                     st.infectionTick = 0
                     healthRec.infectionProgress = math.min(100, healthRec.infectionProgress + 2)
-                    if not immortal then
+                    if (not immortal) and (not immune) then
                         healthRec.hp = math.max(0, healthRec.hp - 2)
                     end
                     LivingSurvivorData.syncToSave(s)
-                    if (not immortal) and healthRec.hp <= 0 then
+                    if (not immortal) and (not immune) and healthRec.hp <= 0 then
                         LivingWorldNPC.killNpc(npc.id, char)
                     elseif LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
                         LivingNpcDetailsUI.refreshIfOpen(npc.id)
@@ -1139,14 +1577,58 @@ function LivingWorldNPC.onTick()
                 end
             end
 
-            -- Histerese: inicia fuga ao entrar no raio seguro; so para quando sair de raioSeguro + 3m
-            -- Combate contra zumbis inicia se switch ligado E (jogador entrou em combate OU zumbis em 3m < npcs + player)
-            local fearZombies = (type(LivingWorldNPC.isNpcFearZombies) ~= "function")
-                or LivingWorldNPC.isNpcFearZombies(npc.id)
-            local shouldFlee = fearZombies and (threat.threatened or (st.mode == "fleeing" and not threat.shouldStopFlee))
+            local activeAction = LivingWorldNPC.getNpcActiveAction(npc.id)
             local combatEnabled = (type(LivingWorldNPC.isNpcCombatEnabled) == "function") and LivingWorldNPC.isNpcCombatEnabled(npc.id)
-            local aggressiveZombies = (type(LivingWorldNPC.isNpcAggressiveToZombies) == "function")
-                and LivingWorldNPC.isNpcAggressiveToZombies(npc.id) or false
+            if activeAction == "aggressive_zombies" and not combatEnabled then
+                LivingWorldNPC.setNpcAction(npc.id, "none", { silent = true })
+                activeAction = "none"
+                s = LivingSurvivorData.getOrCreateSurvivor(npc.id)
+            end
+
+            local proxLimit = math.max(5.5, idleSafeR)
+            local zombieApproaching = (threat.threatened == true)
+                or ((threat.visibleCount or 0) > 0 and (threat.nearestDist or 999) <= proxLimit)
+            local isStationaryTaskAction = (
+                activeAction == "rest"
+                or activeAction == "smoke"
+                or activeAction == "read_book"
+                or (LivingSurvivorData.ACTIVITY_ACTION_IDS and LivingSurvivorData.ACTIVITY_ACTION_IDS[activeAction] == true)
+            )
+            if zombieApproaching and activeAction ~= "hostile_player" and activeAction ~= "aggressive_zombies" then
+                local wasEatingNow = (md and type(md.livingEatAction) == "table")
+                if wasEatingNow and type(LivingWorldNPC.abortNpcEatToCure) == "function" then
+                    LivingWorldNPC.abortNpcEatToCure(char, npc.id)
+                end
+                if isStationaryTaskAction then
+                    LivingWorldNPC.setNpcAction(npc.id, "none", { silent = true })
+                    activeAction = "none"
+                    s = LivingSurvivorData.getOrCreateSurvivor(npc.id)
+                    cX, cY, cZ = char:getX(), char:getY(), char:getZ()
+                    dist = math.sqrt((pX - cX)^2 + (pY - cY)^2)
+                    if md then
+                        md.anchorX = cX
+                        md.anchorY = cY
+                        md.anchorZ = cZ
+                    end
+                    LivingWorldNPC.sayNpcOverhead(npc.id, "Zumbi proximo! Acao interrompida.")
+                    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+                        LivingNpcDetailsUI.refreshIfOpen(npc.id)
+                    end
+                elseif wasEatingNow then
+                    LivingWorldNPC.sayNpcOverhead(npc.id, "Zumbi proximo! Acao interrompida.")
+                    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+                        LivingNpcDetailsUI.refreshIfOpen(npc.id)
+                    end
+                end
+            end
+
+            order = (activeAction == "follow" or activeAction == "follow_fear") and "Seguindo" or "Aguardando"
+
+            -- Histerese: inicia fuga ao entrar no raio seguro; so para quando sair de raioSeguro + 3m
+            -- Combate contra zumbis inicia se switch ligado E (jogador entrou em combate, vantagem numerica, defesa direta ou modo agressivo)
+            local fearZombies = (activeAction == "follow_fear")
+            local shouldFlee = fearZombies and (threat.threatened or (st.mode == "fleeing" and not threat.shouldStopFlee))
+            local aggressiveZombies = (activeAction == "aggressive_zombies") and combatEnabled
             local playerInCombat = (type(LivingWorldNPC.isPlayerInCombat) == "function") and LivingWorldNPC.isPlayerInCombat(p) or false
             local engageRadius = LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(npc.id)
             local combatAdv = combatEnabled
@@ -1158,35 +1640,59 @@ function LivingWorldNPC.onTick()
             local continueExistingFight = (st.mode == "combat")
                 and (not overcrowdedNoPlayer)
                 and (threat.chased or threat.nearestDist <= 5.5)
-            local wantsCombat = threat.threatened and (aggressiveZombies or (combatEnabled and (playerInCombat or hasAdvantage or continueExistingFight) and (
-                hasAdvantage
-                or threat.chased
-                or (threat.nearestDist <= 6.5)
-                or (playerInCombat and threat.nearestDist <= 8.5)
-                or (st.mode == "combat" and threat.nearestDist <= 10.0)
-            )))
 
             local trustScore = (s and tonumber(s.trustScore)) or 0.5
-            local forceHostile = LivingWorldNPC.isNpcForceHostile(npc.id)
+            local forceHostile = (activeAction == "hostile_player")
             local isMigrating = (st.mode == "migrating" and st.migrationTargetX and st.migrationTargetY)
             local isHostileToPlayer = (not isMigrating) and (forceHostile or (trustScore < 0.20))
 
+            local wantsCombat = false
+            if aggressiveZombies then
+                wantsCombat = ((threat.visibleCount or 0) > 0) or (threat.threatened == true)
+            elseif combatEnabled and (not isHostileToPlayer) and (activeAction == "none" or activeAction == "follow" or activeAction == "follow_fear") then
+                if activeAction == "follow_fear" then
+                    wantsCombat = threat.threatened and (
+                        (playerInCombat and hasAdvantage and threat.nearestDist <= 6.0)
+                        or (threat.chased and threat.nearestDist <= 1.8)
+                    )
+                else
+                    wantsCombat = threat.threatened and (
+                        playerInCombat
+                        or hasAdvantage
+                        or continueExistingFight
+                        or threat.chased
+                        or (threat.nearestDist <= 3.5)
+                        or (st.mode == "combat" and threat.nearestDist <= 10.0)
+                    )
+                end
+            end
+
             local wasInCombat = st.mode == "combat"
+            local wasFleeing = (st.mode == "fleeing" or st.mode == "evading")
             local inActiveCombat = false
             if not isMigrating and not isHostileToPlayer and wantsCombat then
                 inActiveCombat = LivingWorldNPC.stepZombieCombat(char, npc.id, p, st, threat, order, followDist, dist)
             end
             if wasInCombat and not inActiveCombat then
                 LivingWorldNPC.finishZombieCombat(char, st)
+                if order ~= "Seguindo" and md then
+                    md.anchorX = cX
+                    md.anchorY = cY
+                    md.anchorZ = cZ
+                end
             end
 
-            local manualRestActivityRequested = s and (s.smokingActive == true or s.readingActive == true) or false
-            local configuredActivityRequested = type(LivingWorldNPC.hasEnabledNpcActivity) == "function"
-                and LivingWorldNPC.hasEnabledNpcActivity(npc.id) or false
+            local manualRestActivityRequested = (activeAction == "smoke" or activeAction == "read_book")
+            local configuredActivityRequested = (LivingSurvivorData.ACTIVITY_ACTION_IDS and LivingSurvivorData.ACTIVITY_ACTION_IDS[activeAction] == true)
+                and (type(LivingWorldNPC.hasEnabledNpcActivity) == "function" and LivingWorldNPC.hasEnabledNpcActivity(npc.id) == true)
+                or false
             local manualActivityRequested = manualRestActivityRequested or configuredActivityRequested
+            local isManualRestActive = (activeAction == "rest")
+            local hasNonCombatAction = manualRestActivityRequested or configuredActivityRequested or isManualRestActive
             local isBusyForEating = isMigrating
                 or isHostileToPlayer
                 or inActiveCombat
+                or zombieApproaching
                 or manualRestActivityRequested
                 or (st.npcActivityId ~= nil)
                 or shouldFlee
@@ -1206,9 +1712,11 @@ function LivingWorldNPC.onTick()
                 or inActiveCombat
                 or isEatingToCure
                 or shouldFlee
+                or zombieApproaching
                 or (order == "Seguindo" and dist > 10.0)
                 or (type(LivingWorldNPC.isTraversingFenceOrWindow) == "function" and LivingWorldNPC.isTraversingFenceOrWindow(char))
             local isManualActivity = manualActivityRequested and not manualActivityBlocked
+            local holdingActivitySpot = false
             if manualActivityBlocked then
                 if st.npcActivityId and type(LivingWorldNPC.stopNpcActivity) == "function" then
                     LivingWorldNPC.stopNpcActivity(npc.id, st)
@@ -1224,10 +1732,22 @@ function LivingWorldNPC.onTick()
                     isManualActivity = LivingWorldNPC.stepNpcManualActivity(char, npc.id, s, st) == true
                 elseif type(LivingWorldNPC.stepNpcActivities) == "function" then
                     isManualActivity = LivingWorldNPC.stepNpcActivities(char, npc.id, s, st) == true
+                    if not isManualActivity and configuredActivityRequested
+                        and type(LivingWorldNPC.isNpcActivityHoldingSpot) == "function"
+                        and LivingWorldNPC.isNpcActivityHoldingSpot(npc.id, st) == true then
+                        holdingActivitySpot = true
+                    end
                 else
                     isManualActivity = false
                 end
             end
+
+            local shouldCloseEvade = (activeAction == "follow")
+                and (not inActiveCombat)
+                and (not isHostileToPlayer)
+                and (not isMigrating)
+                and ((threat.visibleCount or 0) > 0)
+                and ((threat.nearestDist or 999) <= 3.2 or (st.mode == "evading" and (threat.nearestDist or 999) <= 4.0))
 
             if isMigrating then
                 local distMig = math.sqrt((st.migrationTargetX - cX)^2 + (st.migrationTargetY - cY)^2)
@@ -1266,11 +1786,14 @@ function LivingWorldNPC.onTick()
                 st.fleeTargetZ = nil
                 if md then md.isCrouching = false end
                 isRunningNow = false
-            elseif isManualActivity then
+            elseif isManualActivity or holdingActivitySpot then
                 st.mode = "activity"
                 st.fleeTargetX = nil
                 st.fleeTargetY = nil
                 st.fleeTargetZ = nil
+                if holdingActivitySpot then
+                    LivingWorldNPC.stopMove(char)
+                end
                 isRunningNow = false
             elseif isEatingToCure then
                 st.mode = "eating"
@@ -1278,43 +1801,116 @@ function LivingWorldNPC.onTick()
                 st.fleeTargetY = nil
                 st.fleeTargetZ = nil
                 if md then md.isCrouching = false end
-            elseif shouldFlee and (not combatEnabled) then
-                st.mode = "fleeing"
+            elseif shouldFlee or shouldCloseEvade then
+                st.mode = shouldFlee and "fleeing" or "evading"
                 local distToFleeTarget = (st.fleeTargetX and st.fleeTargetY)
                     and math.sqrt((st.fleeTargetX - cX)^2 + (st.fleeTargetY - cY)^2)
                     or 0
                 local stuck = updateStuckProgress(st, cX, cY)
                 local needNewFleeTarget = (not st.fleeTargetX)
-                    or (distToFleeTarget <= 2.5)
-                    or (stuck >= 6)
-                    or ((st.fleeRepathCooldown or 0) <= 0 and threat.nearestDist < math.max(3.5, threat.safeRadius * 0.45))
+                    or (distToFleeTarget <= 2.0)
+                    or (stuck >= 8)
+                    or ((st.fleeRepathCooldown or 0) <= 0 and threat.nearestDist < math.max(3.0, (threat.safeRadius or 8) * 0.40))
 
                 if needNewFleeTarget then
-                    local dx, dy = threat.repulseX, threat.repulseY
+                    local dx, dy = tonumber(threat.repulseX) or 0, tonumber(threat.repulseY) or 0
                     if math.abs(dx) < 0.01 and math.abs(dy) < 0.01 then
                         local ang = (ZombRand and (ZombRand(360) * math.pi / 180.0)) or (math.random() * math.pi * 2)
                         dx, dy = math.cos(ang), math.sin(ang)
+                    else
+                        local dLen = math.sqrt(dx * dx + dy * dy)
+                        if dLen > 0.001 then
+                            dx, dy = dx / dLen, dy / dLen
+                        end
                     end
-                    -- Se travou em parede/obstaculo, desvia o angulo em ~55 graus para contornar
-                    if stuck >= 6 then
-                        local turn = (ZombRand and ZombRand(2) == 0) and 0.96 or -0.96
-                        local cs, sn = math.cos(turn), math.sin(turn)
-                        dx, dy = dx * cs - dy * sn, dx * sn + dy * cs
+
+                    local followBias = (order == "Seguindo" and p ~= nil)
+                    local ux, uy = 0, 0
+                    if followBias and dist > 0.5 then
+                        ux = (pX - cX) / dist
+                        uy = (pY - cY) / dist
+                    else
+                        followBias = false
+                    end
+
+                    local stride = shouldFlee
+                        and math.max((tonumber(threat.safeRadius) or 8.0) + 6.0, 14.0)
+                        or 7.5
+                    local cell = type(getCell) == "function" and getCell() or nil
+                    local fz = math.floor((cZ or 0) + 0.5)
+                    local angles = (stuck >= 8)
+                        and { 0.96, -0.96, 1.57, -1.57, 2.09, -2.09, 0.45, -0.45 }
+                        or { 0, 0.52, -0.52, 1.05, -1.05, 1.57, -1.57, 1.78, -1.78 }
+                    if stuck >= 8 then
                         st.stuckTicks = 0
                     end
-                    local stride = math.max(threat.safeRadius + 6.0, 14.0)
-                    st.fleeTargetX = cX + dx * stride
-                    st.fleeTargetY = cY + dy * stride
+
+                    local bestRx, bestRy = dx, dy
+                    local bestScore = -999999
+                    for _, rad in ipairs(angles) do
+                        local cs, sn = math.cos(rad), math.sin(rad)
+                        local rx, ry = dx * cs - dy * sn, dx * sn + dy * cs
+                        local dotRepulse = rx * dx + ry * dy
+                        if dotRepulse >= -0.22 then
+                            local clearImmediate = 4
+                            if cell then
+                                clearImmediate = 0
+                                local prevSq = cell:getGridSquare(math.floor(cX), math.floor(cY), fz)
+                                for step = 1, 4 do
+                                    local px = cX + rx * step
+                                    local py = cY + ry * step
+                                    local sq = cell:getGridSquare(math.floor(px), math.floor(py), fz)
+                                    if sq and (type(LivingWorldNPC.isStandableSquare) ~= "function" or LivingWorldNPC.isStandableSquare(sq)) then
+                                        local blocked = false
+                                        if prevSq and prevSq ~= sq and type(prevSq.isBlockedTo) == "function" then
+                                            local okB, b = pcall(prevSq.isBlockedTo, prevSq, sq)
+                                            blocked = (okB and b == true)
+                                        end
+                                        if blocked then break end
+                                        clearImmediate = step
+                                        prevSq = sq
+                                    else
+                                        break
+                                    end
+                                end
+                            end
+
+                            local score = clearImmediate * 0.45 + dotRepulse * 1.0
+                            if followBias then
+                                local dotPlayer = rx * ux + ry * uy
+                                score = score + dotPlayer * 1.35
+                            end
+                            if clearImmediate < 2 then
+                                score = score - 3.0
+                            end
+                            if score > bestScore then
+                                bestScore = score
+                                bestRx, bestRy = rx, ry
+                            end
+                        end
+                    end
+
+                    st.fleeTargetX = cX + bestRx * stride
+                    st.fleeTargetY = cY + bestRy * stride
                     st.fleeTargetZ = cZ
-                    st.fleeRepathCooldown = 14
+                    st.fleeRepathCooldown = shouldFlee and 24 or 12
                 end
 
-                -- Regra: perseguido por 1 ou 2 zumbis -> anda; 3 ou mais -> corre
+                if md and md.anchorX then
+                    md.anchorX = cX
+                    md.anchorY = cY
+                    md.anchorZ = cZ
+                end
+
+                -- Regra: perseguido por 1 ou 2 zumbis -> anda (a menos que seguindo player em corrida/distante); 3+ -> corre
+                local pRunCheck = (type(p.isRunning) == "function" and p:isRunning() == true)
+                local pSprintCheck = (type(p.isSprinting) == "function" and p:isSprinting() == true)
                 isRunningNow = (threat.chaserCount or 0) >= 3
+                    or (order == "Seguindo" and (pRunCheck or pSprintCheck or dist > 6.0))
                 LivingWorldNPC.tryOpenDoorAhead(char, st.fleeTargetX, st.fleeTargetY)
-                LivingWorldNPC.issueMove(char, st.fleeTargetX, st.fleeTargetY, st.fleeTargetZ or cZ, isRunningNow)
+                LivingWorldNPC.issueMove(char, st.fleeTargetX, st.fleeTargetY, st.fleeTargetZ or cZ, isRunningNow, pSprintCheck and order == "Seguindo")
                 if md then md.isCrouching = false end
-            elseif (order ~= "Seguindo") and lostPlayer and st.lastSeenPlayerX and st.lastSeenPlayerY then
+            elseif activeAction ~= "none" and activeAction ~= "aggressive_zombies" and (order ~= "Seguindo") and (not hasNonCombatAction) and lostPlayer and st.lastSeenPlayerX and st.lastSeenPlayerY then
                 st.fleeTargetX = nil
                 st.fleeTargetY = nil
                 st.fleeTargetZ = nil
@@ -1361,80 +1957,29 @@ function LivingWorldNPC.onTick()
                 st.fleeTargetY = nil
                 st.fleeTargetZ = nil
                 st.stuckTicks = 0
-
-                -- Sincroniza descanso/sono do jogador com os NPCs proximos
-                local restRadiusSync = LivingWorldNPC.getNpcRestRadius(npc.id)
-                if playerRestingNow and dist <= restRadiusSync and dZ < 0.8 then
-                    if not LivingWorldNPC.isNpcResting(npc.id) then
-                        st.restTriggeredByPlayer = true
-                        if s then
-                            s.resting = true
-                            LivingSurvivorData.syncToSave(s)
-                        end
-                        if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
-                            LivingNpcDetailsUI.refreshIfOpen(npc.id)
-                        end
-                    end
-                elseif (not playerRestingNow) and st.restTriggeredByPlayer == true then
-                    st.restTriggeredByPlayer = false
-                    if s and s.resting == true then
-                        s.resting = false
-                        LivingSurvivorData.syncToSave(s)
-                    end
-                    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
-                        LivingNpcDetailsUI.refreshIfOpen(npc.id)
-                    end
+                if wasFleeing and md and md.anchorX then
+                    md.anchorX = cX
+                    md.anchorY = cY
+                    md.anchorZ = cZ
                 end
 
                 if order == "Seguindo" then
-                    local isManualRest = LivingWorldNPC.isNpcResting(npc.id)
-                    local restRadius = LivingWorldNPC.getNpcRestRadius(npc.id)
-                    if isManualRest and dist <= restRadius and dZ < 0.8 then
-                        -- Descanso manual ativado enquanto segue e o player esta perto: senta/descansa
-                        isRunningNow = LivingWorldNPC.updateNpcRestBehavior(char, npc, s, st, p, order, cX, cY, cZ, restRadius)
-                    else
-                        -- Player se afastou ou descanso desativado: corta descanso, levanta e corre atras do player
-                        if isManualRest then
-                            if s then
-                                s.resting = false
-                                LivingSurvivorData.syncToSave(s)
-                            end
-                            if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
-                                LivingNpcDetailsUI.refreshIfOpen(npc.id)
-                            end
-                        end
-                        clearNpcRestState(st, char)
-                        st.idleStartedMs = nil
-                        st.idleAnchorX = nil
-                        st.idleAnchorY = nil
-                        st.idleAnchorZ = nil
-                        if md then
-                            md.isCrouching = (type(p.isSneaking) == "function" and p:isSneaking() == true)
-                        end
-                        isRunningNow = isManualRest or p:isRunning() or p:isSprinting() or dist > 6.0
-                        LivingWorldNPC.stepFollowTowardPlayer(char, p, followDist, isRunningNow, idx)
+                    clearNpcRestState(st, char)
+                    st.idleStartedMs = nil
+                    st.idleAnchorX = nil
+                    st.idleAnchorY = nil
+                    st.idleAnchorZ = nil
+                    if md then
+                        md.isCrouching = (type(p.isSneaking) == "function" and p:isSneaking() == true)
                     end
+                    local overloadedNow = (type(LivingWorldNPC.isNpcOverloaded) == "function")
+                        and (LivingWorldNPC.isNpcOverloaded(char, npc.id) == true)
+                        or false
+                    isRunningNow = (not overloadedNow) and (playerRunningNow or playerSprintingNow or dist > 3.5)
+                    LivingWorldNPC.stepFollowTowardPlayer(char, p, followDist, isRunningNow, idx, (not overloadedNow) and playerSprintingNow, not overloadedNow)
                 else
-                    local nowMs = getNowMs()
-                    -- Reseta o cronometro se o NPC saiu do mesmo lugar (antes de entrar em descanso)
-                    local isManualRest = LivingWorldNPC.isNpcResting(npc.id)
-                    if not isManualRest and not st.restTargetX then
-                        if not st.idleAnchorX or not st.idleAnchorY then
-                            st.idleAnchorX, st.idleAnchorY, st.idleAnchorZ = cX, cY, cZ
-                            st.idleStartedMs = nowMs
-                        else
-                            local movedIdle = math.sqrt((cX - st.idleAnchorX)^2 + (cY - st.idleAnchorY)^2)
-                            local movedIdleZ = math.abs((cZ or 0) - (st.idleAnchorZ or cZ or 0))
-                            if movedIdle > 0.8 or movedIdleZ >= 0.8 then
-                                st.idleAnchorX, st.idleAnchorY, st.idleAnchorZ = cX, cY, cZ
-                                st.idleStartedMs = nowMs
-                            end
-                        end
-                    end
-                    if not st.idleStartedMs then st.idleStartedMs = nowMs end
-                    local wantsRest = isManualRest
-                        or ((nowMs - st.idleStartedMs) >= 60000)
-
+                    -- Quando activeAction == "none" ("nada"), NPC permanece parado na ancora sem auto-descansar e sem vagar.
+                    local wantsRest = (activeAction == "rest")
                     if wantsRest then
                         isRunningNow = LivingWorldNPC.updateNpcRestBehavior(char, npc, s, st, p, order, cX, cY, cZ, LivingWorldNPC.getNpcRestRadius(npc.id))
                     else
@@ -1442,7 +1987,11 @@ function LivingWorldNPC.onTick()
                         LivingWorldNPC.stopMove(char)
                         if md then
                             md.isCrouching = false
-                            if md.anchorX and md.anchorY then
+                            if not md.anchorX or not md.anchorY then
+                                md.anchorX = cX
+                                md.anchorY = cY
+                                md.anchorZ = cZ
+                            else
                                 local drift = math.sqrt((cX - md.anchorX)^2 + (cY - md.anchorY)^2)
                                 if drift > 0.75 or (md.anchorZ and math.floor(cZ or 0) ~= math.floor(md.anchorZ)) then
                                     LivingWorldNPC.moveCharacterInstant(char, md.anchorX, md.anchorY, md.anchorZ or cZ)
@@ -1458,7 +2007,7 @@ function LivingWorldNPC.onTick()
 
             local legState = LivingWorldNPC.getNpcLegInjuryState(npc.id)
             local tempInfo = LivingWorldNPC.getNpcTemperatureInfo(npc.id, char)
-            if tempInfo.hpDrain and not immortal then
+            if tempInfo.hpDrain and (not immortal) and (not immune) then
                 st.tempHpTick = (st.tempHpTick or 0) + 1
                 if st.tempHpTick >= 150 then
                     st.tempHpTick = 0
@@ -1491,18 +2040,24 @@ function LivingWorldNPC.onTick()
                 end
             end)
 
+            local overloaded = (type(LivingWorldNPC.isNpcOverloaded) == "function")
+                and (LivingWorldNPC.isNpcOverloaded(char, npc.id) == true)
+                or false
+            local effectiveFollowDist = (playerRunningNow or playerSprintingNow) and math.min(followDist, 1.35 + ((idx - 1) * 0.25)) or followDist
             local isMovingNow = (st.mode ~= "eating") and (
-                (md and md.isMoving == true) or st.mode == "hostile" or st.mode == "fleeing" or st.mode == "returning" or st.mode == "wandering" or (order == "Seguindo" and dist > followDist)
+                (md and md.isMoving == true) or st.mode == "hostile" or st.mode == "fleeing" or st.mode == "evading" or st.mode == "returning" or st.mode == "wandering" or (order == "Seguindo" and dist > effectiveFollowDist)
             )
             if inActiveCombat then isMovingNow = md and md.isMoving == true end
-            local canRun = (not legState.limping) and (not tempInfo.speedPenalty)
+            -- Unica trava de corrida: sobrecarga de inventario (suporta ate +50% alem do peso maximo)
+            local canRun = not overloaded
             local runNow = canRun and (
                 (st.mode == "hostile")
-                or ((st.mode == "fleeing") and isRunningNow)
-                or (isMovingNow and st.mode == "normal" and (isRunningNow or dist > 6.0 or p:isRunning() or p:isSprinting()))
+                or ((st.mode == "fleeing" or st.mode == "evading") and isRunningNow)
+                or (isMovingNow and st.mode == "normal" and (isRunningNow or dist > 3.5 or playerRunningNow or playerSprintingNow))
             )
+            local sprintNow = canRun and isMovingNow and st.mode == "normal" and order == "Seguindo" and (playerSprintingNow or dist > 12.0)
             if not (md and md.livingVisuallyResting) and not (LivingWorldNPC.ActorLib and LivingWorldNPC.ActorLib.isPoseLocked(char)) then
-                LivingWorldNPC.maintainHumanPosture(char, isMovingNow, runNow)
+                LivingWorldNPC.maintainHumanPosture(char, isMovingNow, runNow, sprintNow)
                 local crouchingNow = (md and md.isCrouching == true) or false
                 local walkingQuietNow = isMovingNow and (not runNow) and (not crouchingNow)
                 if type(LivingWorldNPC.stepNpcMovementSkillXp) == "function" then
@@ -1607,7 +2162,7 @@ function LivingWorldNPC.installLootContainerHook()
                                 end
                                 local capInfo = LivingWorldNPC.calculateNpcMaxCarry(ch, npc.id)
                                 if type(inv.setCapacity) == "function" then
-                                    inv:setCapacity(capInfo.maxCarry)
+                                    inv:setCapacity(capInfo.overloadCarry or math.floor(capInfo.maxCarry * 1.5 * 10 + 0.5) / 10)
                                 end
                                 if type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
                                     LivingWorldNPC.syncWornClothesFromInventory(ch, false)

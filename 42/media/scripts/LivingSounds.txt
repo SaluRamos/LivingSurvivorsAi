@@ -1,0 +1,72 @@
+module Base
+{
+    sound LivingNpcFart
+    {
+        category = Player,
+        is3D = true,
+        maxInstancesPerEmitter = 1,
+        clip
+        {
+            file = media/sound/living_fart_01.ogg,
+            distanceMin = 2,
+            distanceMax = 18,
+            volume = 0.85,
+        }
+        clip
+        {
+            file = media/sound/living_fart_02.ogg,
+            distanceMin = 2,
+            distanceMax = 18,
+            volume = 0.85,
+        }
+        clip
+        {
+            file = media/sound/living_fart_03.ogg,
+            distanceMin = 2,
+            distanceMax = 18,
+            volume = 0.85,
+        }
+        clip
+        {
+            file = media/sound/living_fart_04.ogg,
+            distanceMin = 2,
+            distanceMax = 18,
+            volume = 0.85,
+        }
+        clip
+        {
+            file = media/sound/living_fart_05.ogg,
+            distanceMin = 2,
+            distanceMax = 18,
+            volume = 0.85,
+        }
+        clip
+        {
+            file = media/sound/living_fart_06.ogg,
+            distanceMin = 2,
+            distanceMax = 18,
+            volume = 0.85,
+        }
+        clip
+        {
+            file = media/sound/living_fart_07.ogg,
+            distanceMin = 2,
+            distanceMax = 18,
+            volume = 0.85,
+        }
+        clip
+        {
+            file = media/sound/living_fart_08.ogg,
+            distanceMin = 2,
+            distanceMax = 18,
+            volume = 0.85,
+        }
+        clip
+        {
+            file = media/sound/living_fart_09.ogg,
+            distanceMin = 2,
+            distanceMax = 18,
+            volume = 0.85,
+        }
+    }
+}

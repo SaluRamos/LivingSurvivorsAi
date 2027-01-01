@@ -870,7 +870,37 @@ function ActorLib.getFurnitureFacingAndOffset(obj)
     }
 end
 
-function ActorLib.isFurnitureSpriteCandidate(obj)
+function ActorLib.isToiletObject(obj)
+    if not obj then return false end
+    local sprite = obj.getSprite and obj:getSprite() or nil
+    local spriteName = string.lower(tostring((sprite and sprite.getName and sprite:getName()) or ""))
+    if spriteName:find("^fixtures_bathroom_01_[0-7]$")
+        or spriteName:find("^fixtures_bathroom_02_[4-7]$") then
+        return true
+    end
+    local parts = { spriteName }
+    local props = sprite and sprite.getProperties and sprite:getProperties() or nil
+    if props and props.get then
+        local okG, gn = pcall(function() return props:get("GroupName") end)
+        if okG and type(gn) == "string" then table.insert(parts, string.lower(gn)) end
+        local okC, cn = pcall(function() return props:get("CustomName") end)
+        if okC and type(cn) == "string" then table.insert(parts, string.lower(cn)) end
+    end
+    pcall(function()
+        if obj.getObjectName then table.insert(parts, string.lower(tostring(obj:getObjectName() or ""))) end
+    end)
+    local combined = table.concat(parts, " ")
+    return combined:find("toilet", 1, true) ~= nil
+        or combined:find("latrine", 1, true) ~= nil
+        or combined:find("outhouse", 1, true) ~= nil
+        or combined:find("urinal", 1, true) ~= nil
+        or combined:find("vaso sanitario", 1, true) ~= nil
+        or combined:find("privada", 1, true) ~= nil
+        or combined:find(" wc ", 1, true) ~= nil
+        or combined:sub(1, 3) == "wc "
+end
+
+function ActorLib.isFurnitureSpriteCandidate(obj, allowBeds)
     if not obj then return false end
     local sprite = obj.getSprite and obj:getSprite() or nil
     if not sprite then return false end
@@ -898,6 +928,9 @@ function ActorLib.isFurnitureSpriteCandidate(obj)
     if propHas("IsChair") or propHas("IsCouch") or propHas("IsBench") or propHas("IsStool") then
         return true
     end
+    if allowBeds == true and propHas("BedType") then
+        return true
+    end
     local groupName = nil
     if props and props.get then
         local okG, gn = pcall(function() return props:get("GroupName") end)
@@ -909,14 +942,22 @@ function ActorLib.isFurnitureSpriteCandidate(obj)
         if okC and type(cn) == "string" then customName = string.lower(cn) end
     end
     local combined = (groupName or "") .. " " .. (customName or "")
+    local spriteName = string.lower(tostring((sprite.getName and sprite:getName()) or ""))
     if combined:find("chair") or combined:find("couch") or combined:find("sofa")
         or combined:find("armchair") or combined:find("stool") or combined:find("bench")
         or combined:find("pew") or combined:find("recliner") or combined:find("loveseat")
-        or combined:find("cadeira") or combined:find("poltrona") or combined:find("banco") then
+        or combined:find("toilet") or combined:find("cadeira") or combined:find("poltrona") or combined:find("banco")
+        or spriteName:find("^fixtures_bathroom_01_[0-7]$") then
+        return true
+    end
+    if allowBeds == true and (
+        combined:find("bed") or combined:find("cama") or combined:find("mattress")
+        or spriteName:find("furniture_bedding", 1, true)
+    ) then
         return true
     end
     -- Require seating data when sprite properties only classify generic bed/seat
-    if hasSeating and not propHas("BedType") then
+    if hasSeating and (allowBeds == true or not propHas("BedType")) then
         return true
     end
     return false
@@ -959,12 +1000,25 @@ function ActorLib.resolveFurnitureApproachSquare(objSq, facingStr, refX, refY)
             end
         end
     end
+    if bestSq then return bestSq end
+
+    -- Fallback diagonal for tight bathrooms if orthogonal sides are blocked by sinks/tubs
+    for _, off in ipairs({ {1,-1}, {1,1}, {-1,1}, {-1,-1} }) do
+        local sq = cell:getGridSquare(fx + off[1], fy + off[2], fz)
+        if ActorLib.isSquareWalkable(sq) and ActorLib.canStepBetween(sq, objSq) then
+            local d = ActorLib.dist2D(refX or (fx + 0.5), refY or (fy + 0.5), sq:getX() + 0.5, sq:getY() + 0.5)
+            if d < bestDist then
+                bestDist = d
+                bestSq = sq
+            end
+        end
+    end
     return bestSq
 end
 
-function ActorLib.resolveFurnitureSeatPlan(char, obj, isSpotReservedFn)
+function ActorLib.resolveFurnitureSeatPlan(char, obj, isSpotReservedFn, allowBeds)
     if not char or not obj then return nil end
-    if not ActorLib.isFurnitureSpriteCandidate(obj) then return nil end
+    if not ActorLib.isFurnitureSpriteCandidate(obj, allowBeds) then return nil end
 
     local okOcc, occupied = pcall(function()
         return obj.isFurnitureOccupied and obj:isFurnitureOccupied(char)

@@ -2,9 +2,9 @@
     Living Survivors AI (Fork) - Project Zomboid Build 42
     Arquivo: 42/media/lua/client/LivingNpcDetailsUI.lua
     Descricao: Janela "Inspecionar NPC" no estilo Character Info do PZ:
-      - Informacoes: relacionamento, switches (Seguir e Imortalidade) e raios customizaveis;
+      - Informacoes: relacionamento, variaveis configuraveis, raios e acoes exclusivas;
       - Habilidades: categorias estilo PZ com barra de 10 blocos dourados (Forca=5, Aptidao Fisica=5, demais=0);
-      - Saude: barra vertical de vida, estado geral, partes feridas e Curar Tudo.
+      - Saude: barra vertical de vida, estado geral, partes feridas, Curar Tudo e Causar Ferimento.
       - Protecao: defesa contra mordidas e arranhoes por parte do corpo.
     Nota: o inventario do NPC e acessado por proximidade no painel nativo de Loot do PZ.
 --]]
@@ -167,6 +167,288 @@ end
 
 local DetailsWindow = ISCollapsableWindow:derive("LivingNpcDetailsWindow")
 
+local ACTION_RADIO_ITEMS = {
+    { id = "none", label = "Nada (ficar parado)" },
+    { id = "hostile_player", label = "Agressivo (atacar player ativamente)" },
+    { id = "aggressive_zombies", label = "Agressivo (atacar zumbis ativamente)" },
+    { id = "rest", label = "Descansar" },
+    { id = "follow", label = "Seguir player [N]" },
+    { id = "follow_fear", label = "Seguir player, com medo de zumbis" },
+    { id = "smoke", label = "Fumar" },
+    { id = "read_book", label = "Ler livro" },
+    { id = "fishing", label = "Pescar", isActivity = true },
+    { id = "exercise", label = "Exercitar", isActivity = true },
+    { id = "wash_sink", label = "Lavar-se na pia", isActivity = true },
+    { id = "scavenge", label = "Coletar recursos", isActivity = true },
+    { id = "chop_tree", label = "Cortar arvore", isActivity = true },
+    { id = "watch_tv", label = "Assistir TV", isActivity = true },
+    { id = "cook", label = "Cozinhar", isActivity = true },
+    { id = "self_treat", label = "Tratar ferimentos", isActivity = true },
+    { id = "treat_player", label = "Tratar ferimentos (player)", isActivity = true },
+    { id = "toilet", label = "Usar banheiro", isActivity = true },
+    { id = "loot_house", label = "Lotear casa", isActivity = true }
+}
+
+local FALLBACK_ACTIVITY_PARAMS = {
+    fishing = { durationSec = 20, searchRadius = 8 },
+    exercise = { durationSec = 20, exerciseType = "squats" },
+    wash_sink = { durationSec = 12, searchRadius = 4 },
+    scavenge = { durationSec = 18, searchRadius = 50, focusCategory = "None" },
+    chop_tree = { durationSec = 20, searchRadius = 10 },
+    watch_tv = { durationSec = 30, searchRadius = 8 },
+    cook = { durationSec = 18, searchRadius = 15 },
+    self_treat = { durationSec = 6, searchRadius = 15 },
+    treat_player = { durationSec = 5, searchRadius = 20 },
+    toilet = { durationSec = 15, searchRadius = 12 },
+    loot_house = { durationSec = 120, searchRadius = 15 }
+}
+
+local ActionRadioBox = ISTickBox:derive("LivingNpcActionRadio")
+
+function ActionRadioBox:new(x, y, width, height, target, method, arg1)
+    local o = ISTickBox.new(self, x, y, width, height, "", target, method, arg1)
+    o.boxSize = 16
+    o.textGap = 8
+    o.itemHgt = math.max(18, (tonumber(o.fontHgt) or 15) + 4)
+    o.circleTexture = (type(getTexture) == "function") and getTexture("media/ui/RadioButtonCircle.png") or nil
+    o.indicatorTexture = (type(getTexture) == "function") and getTexture("media/ui/RadioButtonIndicator.png") or nil
+    return o
+end
+
+function ActionRadioBox:render()
+    local y = 0
+    local totalHgt = #self.options * (self.itemHgt + 10) - 10
+    y = y + (self.height - totalHgt) / 2
+    local fontHgt = tonumber(self.fontHgt) or 15
+    local textDY = (self.itemHgt - fontHgt) / 2
+    local boxDY = (self.itemHgt - self.boxSize) / 2
+
+    for i, v in ipairs(self.options) do
+        local isSel = (self.selected[i] == true)
+        local disabled = (not self.enable) or (self.disabledOptions[v] == true)
+        local isHover = (not disabled) and self:isMouseOver() and (self.mouseOverOption == i)
+
+        if self.circleTexture and self.indicatorTexture then
+            local cr, cg, cb, ca = 0.44, 0.48, 0.56, 0.95
+            if isHover then
+                cr, cg, cb, ca = 0.78, 0.86, 0.96, 1.0
+            elseif isSel then
+                cr, cg, cb, ca = 0.44, 0.84, 0.98, 1.0
+            end
+            self:drawTextureScaled(self.circleTexture, self.leftMargin, y + boxDY, self.boxSize, self.boxSize, ca, cr, cg, cb)
+            if isSel then
+                self:drawTextureScaled(self.indicatorTexture, self.leftMargin, y + boxDY, self.boxSize, self.boxSize, 1.0, 0.36, 0.86, 1.0)
+            end
+        else
+            local bx = self.leftMargin + 1
+            local by = y + boxDY + 1
+            local sz = math.max(10, self.boxSize - 2)
+            if isHover then
+                self:drawRect(bx, by, sz, sz, 0.95, 0.24, 0.28, 0.34)
+            else
+                self:drawRect(bx, by, sz, sz, 0.85, 0.08, 0.09, 0.12)
+            end
+            self:drawRectBorder(bx, by, sz, sz, 0.95, isSel and 0.44 or 0.48, isSel and 0.84 or 0.52, isSel and 0.98 or 0.60)
+            if isSel then
+                local inner = math.max(4, sz - 6)
+                self:drawRect(bx + 3, by + 3, inner, inner, 1.0, 0.36, 0.86, 1.0)
+            end
+        end
+
+        local tr, tg, tb, ta = 0.80, 0.84, 0.90, 1.0
+        if disabled then
+            tr, tg, tb, ta = 0.48, 0.50, 0.54, 1.0
+        elseif isSel then
+            tr, tg, tb, ta = 0.58, 0.92, 1.0, 1.0
+        elseif isHover then
+            tr, tg, tb, ta = 0.98, 0.98, 1.0, 1.0
+        end
+        self:drawText(v, self.leftMargin + self.boxSize + self.textGap, y + textDY, tr, tg, tb, ta, self.font)
+        y = y + self.itemHgt + 10
+    end
+
+    if self:isMouseOver() and self.mouseOverOption and self.mouseOverOption ~= 0 and self.tooltip then
+        local text = self.tooltip
+        if not self.tooltipUI then
+            self.tooltipUI = ISToolTip:new()
+            self.tooltipUI:setOwner(self)
+            self.tooltipUI:setVisible(false)
+            self.tooltipUI:setAlwaysOnTop(true)
+        end
+        if not self.tooltipUI:getIsVisible() then
+            if string.find(tostring(self.tooltip), "\n", 1, true) then
+                self.tooltipUI.maxLineWidth = 1000
+            else
+                self.tooltipUI.maxLineWidth = 300
+            end
+            self.tooltipUI:addToUIManager()
+            self.tooltipUI:setVisible(true)
+        end
+        self.tooltipUI.description = text
+        self.tooltipUI:setX(self:getMouseX() + 23)
+        self.tooltipUI:setY(self:getMouseY() + 23)
+    else
+        if self.tooltipUI and self.tooltipUI:getIsVisible() then
+            self.tooltipUI:setVisible(false)
+            self.tooltipUI:removeFromUIManager()
+        end
+    end
+end
+
+function ActionRadioBox:setVisible(vis)
+    if not vis and self.tooltipUI and self.tooltipUI:getIsVisible() then
+        self.tooltipUI:setVisible(false)
+        self.tooltipUI:removeFromUIManager()
+    end
+    ISTickBox.setVisible(self, vis)
+end
+
+local function isEntryFocusedSafe(entry)
+    if not entry then return false end
+    local focused = false
+    pcall(function()
+        if entry.isFocused then focused = entry:isFocused() == true end
+        if not focused and entry.getIsFocused then focused = entry:getIsFocused() == true end
+    end)
+    return focused
+end
+
+local function setEntryTextSafe(entry, text, force)
+    if not entry then return end
+    if force or not isEntryFocusedSafe(entry) then
+        entry:setText(tostring(text or ""))
+    end
+end
+
+local function notifyActionBlocked(npcId, msg)
+    local text = tostring(msg or "Acao bloqueada para este NPC.")
+    if npcId and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+        pcall(LivingWorldNPC.sayNpcOverhead, npcId, text)
+    end
+    local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+        or (type(getPlayer) == "function" and getPlayer() or nil)
+    if player and type(player.Say) == "function" then
+        pcall(player.Say, player, text)
+    end
+end
+
+local function applyNpcActionFallback(npcId, actionId, combatOn)
+    local s = npcId and LivingSurvivorData.getOrCreateSurvivor(npcId) or nil
+    if not s then return false end
+
+    local preserveCombat = (combatOn == true)
+    if actionId ~= "hostile_player" then
+        if s.forceHostile == true and type(LivingWorldNPC.setNpcForceHostile) == "function" then
+            LivingWorldNPC.setNpcForceHostile(npcId, false)
+        else
+            s.forceHostile = false
+        end
+    end
+
+    if actionId ~= "follow" and actionId ~= "follow_fear" and s.order == "Seguindo" then
+        if type(LivingWorldNPC.setFollowOrder) == "function" then
+            LivingWorldNPC.setFollowOrder(npcId, false)
+        else
+            s.order = "Aguardando"
+        end
+    end
+
+    if actionId ~= "follow_fear" then
+        s.fearZombies = false
+        if LivingWorldNPC.aiState and LivingWorldNPC.aiState[npcId] then
+            local st = LivingWorldNPC.aiState[npcId]
+            if st.mode == "fleeing" then st.mode = "normal" end
+            st.fleeTargetX, st.fleeTargetY, st.fleeTargetZ, st.fleeRepathCooldown = nil, nil, nil, 0
+        end
+    end
+
+    if type(LivingWorldNPC.clearOtherNpcActions) == "function" then
+        local keepKind = "none"
+        local keepAct = nil
+        if actionId == "aggressive_zombies" then
+            keepKind = "combat"
+        elseif actionId == "rest" then
+            keepKind = "rest"
+        elseif actionId == "smoke" or actionId == "read_book" then
+            keepKind = actionId
+        elseif actionId ~= "none" and actionId ~= "hostile_player" and actionId ~= "follow" and actionId ~= "follow_fear" then
+            keepKind = "activity"
+            keepAct = actionId
+        end
+        LivingWorldNPC.clearOtherNpcActions(npcId, keepKind, keepAct)
+    end
+
+    s.combatEnabled = preserveCombat
+    if actionId ~= "aggressive_zombies" then
+        s.aggressiveZombies = false
+    end
+
+    if actionId == "none" then
+        s.activeAction = "none"
+    elseif actionId == "hostile_player" then
+        s.activeAction = "hostile_player"
+        if type(LivingWorldNPC.setNpcForceHostile) == "function" then
+            LivingWorldNPC.setNpcForceHostile(npcId, true)
+        else
+            s.forceHostile = true
+        end
+    elseif actionId == "aggressive_zombies" then
+        s.activeAction = "aggressive_zombies"
+        if type(LivingWorldNPC.setNpcAggressiveToZombies) == "function" then
+            LivingWorldNPC.setNpcAggressiveToZombies(npcId, true)
+        else
+            s.aggressiveZombies = true
+        end
+        s.combatEnabled = true
+        preserveCombat = true
+    elseif actionId == "rest" then
+        s.activeAction = "rest"
+        if type(LivingWorldNPC.setNpcResting) == "function" then
+            LivingWorldNPC.setNpcResting(npcId, true)
+        else
+            s.resting = true
+        end
+    elseif actionId == "follow" then
+        s.activeAction = "follow"
+        s.fearZombies = false
+        if type(LivingWorldNPC.setFollowOrder) == "function" then
+            LivingWorldNPC.setFollowOrder(npcId, true)
+        else
+            s.order = "Seguindo"
+        end
+    elseif actionId == "follow_fear" then
+        s.activeAction = "follow_fear"
+        if type(LivingWorldNPC.setNpcFearZombies) == "function" then
+            LivingWorldNPC.setNpcFearZombies(npcId, true)
+        else
+            s.fearZombies = true
+        end
+        if type(LivingWorldNPC.setFollowOrder) == "function" then
+            LivingWorldNPC.setFollowOrder(npcId, true)
+        else
+            s.order = "Seguindo"
+        end
+    elseif actionId == "smoke" or actionId == "read_book" then
+        s.activeAction = actionId
+        if type(LivingWorldNPC.setNpcRestActivity) == "function" then
+            LivingWorldNPC.setNpcRestActivity(npcId, actionId, true)
+        elseif actionId == "smoke" then
+            s.smokingActive = true
+        else
+            s.readingActive = true
+        end
+    else
+        s.activeAction = actionId
+        if type(LivingWorldNPC.setNpcActivityEnabled) == "function" then
+            LivingWorldNPC.setNpcActivityEnabled(npcId, actionId, true)
+        end
+    end
+
+    s.combatEnabled = preserveCombat
+    LivingSurvivorData.syncToSave(s)
+    return true
+end
+
 -- Slider horizontal simples (0.00 .. 1.00) compativel com qualquer versao do PZ B42
 local StatusSlider = ISPanel:derive("LivingNpcStatusSlider")
 
@@ -293,6 +575,21 @@ local function formatScoreWithLabel(score, label)
     return sTxt
 end
 
+function DetailsWindow:refreshFocusLabel()
+    if not self.focusLbl then return end
+    local info = (type(LivingWorldNPC.getNpcCurrentFocusInfo) == "function")
+        and LivingWorldNPC.getNpcCurrentFocusInfo(self.npcId)
+        or { kind = "none", fullText = "Nenhuma", active = false }
+    self.focusLbl:setName("Foco/Acao atual: " .. tostring((info and info.fullText) or "Nenhuma"))
+    if info and (info.kind == "fleeing" or info.kind == "hostile") then
+        self.focusLbl:setColor(0.98, 0.46, 0.42, 1.0)
+    elseif info and info.active then
+        self.focusLbl:setColor(0.54, 0.88, 0.98, 1.0)
+    else
+        self.focusLbl:setColor(0.68, 0.74, 0.82, 1.0)
+    end
+end
+
 function DetailsWindow:refreshPanicWidgets()
     local panicVal = (type(LivingWorldNPC.getNpcPanic) == "function")
         and LivingWorldNPC.getNpcPanic(self.npcId)
@@ -343,7 +640,141 @@ local function buildNpcInfoHeaderText(s, maxW)
     return rawTitle
 end
 
-function DetailsWindow:refreshStatusLabels(skipExtraPanels)
+function DetailsWindow:getActiveActionId()
+    if type(LivingWorldNPC.getNpcAction) == "function" then
+        local act = LivingWorldNPC.getNpcAction(self.npcId)
+        if type(act) == "string" and act ~= "" then
+            if not self.actionBoxes or self.actionBoxes[act] then
+                return act
+            end
+            return "none"
+        end
+    end
+    local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+    if not s then return "none" end
+    if s.forceHostile == true then return "hostile_player" end
+    if s.smokingActive == true then return "smoke" end
+    if s.readingActive == true then return "read_book" end
+    for activityId in pairs(self.activityControls or {}) do
+        local cfg = (type(LivingWorldNPC.getNpcActivityConfig) == "function")
+            and LivingWorldNPC.getNpcActivityConfig(self.npcId, activityId)
+            or nil
+        if cfg and cfg.enabled == true then
+            return activityId
+        end
+    end
+    if s.resting == true then return "rest" end
+    if s.aggressiveZombies == true then return "aggressive_zombies" end
+    if s.order == "Seguindo" then
+        if s.fearZombies == true and s.activeAction ~= "follow" then
+            return "follow_fear"
+        end
+        return "follow"
+    end
+    if type(s.activeAction) == "string" and self.actionBoxes and self.actionBoxes[s.activeAction] then
+        return s.activeAction
+    end
+    return "none"
+end
+
+function DetailsWindow:collectActivityParams(activityId)
+    local controls = self.activityControls and self.activityControls[activityId] or nil
+    if not controls then return nil end
+    local params = {}
+    for key, entry in pairs(controls.params or {}) do
+        params[key] = entry and entry:getText() or nil
+    end
+    if controls.focusCombo and controls.focusCombo.options then
+        local sel = controls.focusCombo.options[controls.focusCombo.selected]
+        if sel and sel.data ~= nil then
+            params.focusCategory = sel.data
+        end
+    end
+    if controls.exerciseOptions then
+        for _, option in ipairs(controls.exerciseOptions) do
+            if option.box and option.box:isSelected(1) == true then
+                params.exerciseType = option.type
+                break
+            end
+        end
+    end
+    return params
+end
+
+function DetailsWindow:syncActivityParams(activityId)
+    if type(LivingWorldNPC.setNpcActivityParams) ~= "function" then return end
+    local params = self:collectActivityParams(activityId)
+    if params then
+        LivingWorldNPC.setNpcActivityParams(self.npcId, activityId, params)
+    end
+end
+
+function DetailsWindow:isCombatToggleEnabled()
+    if self.combatBox then
+        return self.combatBox:isSelected(1) == true
+    end
+    if type(LivingWorldNPC.isNpcCombatEnabled) == "function" then
+        return LivingWorldNPC.isNpcCombatEnabled(self.npcId) == true
+    end
+    local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+    return (s ~= nil and s.combatEnabled ~= false)
+end
+
+function DetailsWindow:canActivateAggressiveZombies()
+    local combatOn = self:isCombatToggleEnabled()
+    if combatOn and type(LivingWorldNPC.isNpcCombatEnabled) == "function" then
+        combatOn = (LivingWorldNPC.isNpcCombatEnabled(self.npcId) == true)
+    end
+    if not combatOn then
+        return false, "Ative 'Permitir combate com zumbis' antes de usar 'Agressivo (atacar zumbis ativamente)'."
+    end
+
+    local curAction = self:getActiveActionId()
+    local hasFear = (curAction == "follow_fear")
+    if not hasFear and type(LivingWorldNPC.isNpcFearZombies) == "function" then
+        if type(LivingWorldNPC.getNpcAction) == "function" then
+            hasFear = (LivingWorldNPC.isNpcFearZombies(self.npcId) == true)
+        end
+    end
+    if hasFear then
+        return false, "Desative 'Seguir player, com medo de zumbis' antes de usar 'Agressivo (atacar zumbis ativamente)'."
+    end
+    return true, nil
+end
+
+function DetailsWindow:applyNpcAction(actionId)
+    if type(actionId) ~= "string" then return false end
+    if actionId == "aggressive_zombies" then
+        local canRun, blockReason = self:canActivateAggressiveZombies()
+        if not canRun then
+            notifyActionBlocked(self.npcId, blockReason)
+            self:refreshStatusLabels()
+            return false
+        end
+    end
+
+    if self.activityControls and self.activityControls[actionId] then
+        self:syncActivityParams(actionId)
+    end
+
+    if type(LivingWorldNPC.setNpcAction) == "function" then
+        local ok, err = LivingWorldNPC.setNpcAction(self.npcId, actionId)
+        if ok == false then
+            notifyActionBlocked(self.npcId, err or "Nao foi possivel ativar esta acao.")
+            self:refreshStatusLabels()
+            return false
+        end
+        self:refreshStatusLabels()
+        return true
+    end
+
+    local combatOn = self:isCombatToggleEnabled()
+    applyNpcActionFallback(self.npcId, actionId, combatOn)
+    self:refreshStatusLabels()
+    return true
+end
+
+function DetailsWindow:refreshStatusLabels(skipExtraPanels, forceEntries)
     local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
     if not s then return end
     if type(LivingSurvivorData.refreshEnumLabels) == "function" then
@@ -365,6 +796,7 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels)
     if self.romanceLbl then
         self.romanceLbl:setName("Romance:    " .. formatScoreWithLabel(s.romanceScore, s.romanceLabel))
     end
+    self:refreshFocusLabel()
     self:refreshPanicWidgets()
     if skipExtraPanels then
         return
@@ -378,75 +810,78 @@ function DetailsWindow:refreshStatusLabels(skipExtraPanels)
     if self.romanceSlider and not self.romanceSlider.dragging then
         self.romanceSlider:setValue(s.romanceScore)
     end
-    if self.followBox then
-        self.followBox:setSelected(1, s.order == "Seguindo")
+
+    local combatEnabled = LivingWorldNPC.isNpcCombatEnabled(self.npcId) == true
+    if self.eatToCureBox then
+        self.eatToCureBox:setSelected(1, LivingWorldNPC.isNpcEatToCureEnabled(self.npcId))
     end
     if self.immortalBox then
         self.immortalBox:setSelected(1, LivingWorldNPC.isNpcImmortal(self.npcId))
     end
+    if self.immuneBox and type(LivingWorldNPC.isNpcImmune) == "function" then
+        self.immuneBox:setSelected(1, LivingWorldNPC.isNpcImmune(self.npcId))
+    end
     if self.combatBox then
-        self.combatBox:setSelected(1, LivingWorldNPC.isNpcCombatEnabled(self.npcId))
+        self.combatBox:setSelected(1, combatEnabled)
     end
-    if self.aggressiveZombiesBox then
-        self.aggressiveZombiesBox:setSelected(1, LivingWorldNPC.isNpcAggressiveToZombies(self.npcId))
+    if self.breakEquipmentBox and type(LivingWorldNPC.isNpcBreakEquipmentEnabled) == "function" then
+        self.breakEquipmentBox:setSelected(1, LivingWorldNPC.isNpcBreakEquipmentEnabled(self.npcId))
     end
-    if self.fearZombiesBox and type(LivingWorldNPC.isNpcFearZombies) == "function" then
-        self.fearZombiesBox:setSelected(1, LivingWorldNPC.isNpcFearZombies(self.npcId))
+
+    local activeAction = self:getActiveActionId()
+    if activeAction == "aggressive_zombies" and not combatEnabled then
+        if type(LivingWorldNPC.setNpcAction) == "function" then
+            LivingWorldNPC.setNpcAction(self.npcId, "none")
+        else
+            s.aggressiveZombies = false
+            s.activeAction = "none"
+            LivingSurvivorData.syncToSave(s)
+        end
+        activeAction = "none"
     end
-    if self.hostileBox then
-        self.hostileBox:setSelected(1, LivingWorldNPC.isNpcForceHostile(self.npcId))
+    if not self.actionBoxes or not self.actionBoxes[activeAction] then
+        activeAction = "none"
     end
-    if self.restBox then
-        self.restBox:setSelected(1, LivingWorldNPC.isNpcResting(self.npcId))
+    for actionId, box in pairs(self.actionBoxes or {}) do
+        if box then
+            box:setSelected(1, actionId == activeAction)
+        end
     end
-    if self.eatToCureBox then
-        self.eatToCureBox:setSelected(1, LivingWorldNPC.isNpcEatToCureEnabled(self.npcId))
-    end
-    if self.smokeBox then self.smokeBox:setSelected(1, s.smokingActive == true) end
-    if self.readBookBox then self.readBookBox:setSelected(1, s.readingActive == true) end
+
     for activityId, controls in pairs(self.activityControls or {}) do
         local config = LivingWorldNPC.getNpcActivityConfig(self.npcId, activityId)
         if config then
-            if controls.box then controls.box:setSelected(1, config.enabled == true) end
             if controls.exerciseOptions then
                 local exerciseType = tostring(config.params and config.params.exerciseType or "squats")
                 for _, option in ipairs(controls.exerciseOptions) do
                     if option.box then option.box:setSelected(1, exerciseType == option.type) end
                 end
             end
+            if controls.focusCombo and controls.focusCombo.options then
+                local focusCat = tostring(config.params and config.params.focusCategory or "None")
+                for idxOpt, opt in ipairs(controls.focusCombo.options) do
+                    if opt and opt.data == focusCat then
+                        controls.focusCombo.selected = idxOpt
+                        break
+                    end
+                end
+            end
             for key, entry in pairs(controls.params or {}) do
-                local focused = false
-                pcall(function()
-                    if entry.isFocused then focused = entry:isFocused() == true end
-                    if not focused and entry.getIsFocused then focused = entry:getIsFocused() == true end
-                end)
-                if not focused then entry:setText(tostring(config.params[key] or "")) end
+                setEntryTextSafe(entry, config.params[key] or "", forceEntries)
             end
         end
     end
-    if self.chaseRadiusEntry then
-        self.chaseRadiusEntry:setText(tostring(LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)))
-    end
-    if self.idleRadiusEntry then
-        self.idleRadiusEntry:setText(tostring(LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)))
-    end
-    if self.wanderRadiusEntry then
-        self.wanderRadiusEntry:setText(tostring(LivingWorldNPC.getNpcWanderRadius(self.npcId)))
-    end
-    if self.restRadiusEntry then
-        self.restRadiusEntry:setText(tostring(LivingWorldNPC.getNpcRestRadius(self.npcId)))
-    end
-    if self.zombieSwitchEntry then
-        self.zombieSwitchEntry:setText(string.format("%.2f", LivingWorldNPC.getZombieChangeTargetChance(self.npcId)))
-    end
-    if self.engageRadiusEntry then
-        self.engageRadiusEntry:setText(formatRadiusNumber(LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(self.npcId)))
-    end
+    setEntryTextSafe(self.chaseRadiusEntry, LivingWorldNPC.getNpcChaseSafeRadius(self.npcId), forceEntries)
+    setEntryTextSafe(self.idleRadiusEntry, LivingWorldNPC.getNpcIdleSafeRadius(self.npcId), forceEntries)
+    setEntryTextSafe(self.wanderRadiusEntry, LivingWorldNPC.getNpcWanderRadius(self.npcId), forceEntries)
+    setEntryTextSafe(self.restRadiusEntry, LivingWorldNPC.getNpcRestRadius(self.npcId), forceEntries)
+    setEntryTextSafe(self.zombieSwitchEntry, string.format("%.2f", LivingWorldNPC.getZombieChangeTargetChance(self.npcId)), forceEntries)
+    setEntryTextSafe(self.engageRadiusEntry, formatRadiusNumber(LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(self.npcId)), forceEntries)
     if self.mapResEntry and type(LivingWorldNPC.getNpcMapResolution) == "function" then
-        self.mapResEntry:setText(tostring(LivingWorldNPC.getNpcMapResolution(self.npcId)))
+        setEntryTextSafe(self.mapResEntry, LivingWorldNPC.getNpcMapResolution(self.npcId), forceEntries)
     end
     if self.mapRadiusEntry and type(LivingWorldNPC.getNpcMapRadius) == "function" then
-        self.mapRadiusEntry:setText(tostring(LivingWorldNPC.getNpcMapRadius(self.npcId)))
+        setEntryTextSafe(self.mapRadiusEntry, LivingWorldNPC.getNpcMapRadius(self.npcId), forceEntries)
     end
 
     self:refreshHealthTab()
@@ -535,6 +970,12 @@ function DetailsWindow:layoutBottomButtons(targetW, targetH)
         self.healBtn:setY(btnY)
         self.healBtn:setWidth(120)
         self.healBtn:setHeight(btnH)
+    end
+    if self.inflictWoundBtn then
+        self.inflictWoundBtn:setX(pad + 120 + gap)
+        self.inflictWoundBtn:setY(btnY)
+        self.inflictWoundBtn:setWidth(140)
+        self.inflictWoundBtn:setHeight(btnH)
     end
 end
 
@@ -1218,6 +1659,19 @@ function DetailsWindow:prerender()
         end
     end
 
+    if self.activeTab == "info" then
+        local now = nil
+        if type(getTimestampMs) == "function" then
+            local ok, value = pcall(getTimestampMs)
+            if ok then now = tonumber(value) end
+        end
+        now = now or ((os.time and os.time() or 0) * 1000)
+        if now - (tonumber(self.focusRefreshAtMs) or 0) >= 350 then
+            self.focusRefreshAtMs = now
+            self:refreshFocusLabel()
+        end
+    end
+
     if self.activeTab == "info" and self.infoScrollControls then
         local topY = self:titleBarHeight() + 2 + 24 + 10
         local bottomY = self:getHeight() - 46
@@ -1404,101 +1858,176 @@ function DetailsWindow:createChildren()
 
     iy = iy + 6
 
-    self.followBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onFollowToggle)
-    self.followBox:initialise()
-    self.followBox:instantiate()
-    self.followBox:addOption("Seguir [N]")
-    addInfo(self.followBox)
-    iy = iy + 22
+    self.focusLbl = ISLabel:new(pad, iy, 18, "Foco/Acao atual: Nenhuma", 0.54, 0.88, 0.98, 1.0, UIFont.Small, true)
+    self.focusLbl:initialise()
+    addInfo(self.focusLbl)
+    iy = iy + 24
 
-    self.immortalBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onImmortalToggle)
-    self.immortalBox:initialise()
-    self.immortalBox:instantiate()
-    self.immortalBox:addOption("Imortalidade")
-    addInfo(self.immortalBox)
-    iy = iy + 22
+    local function addSectionHeader(titleText, r, g, b, ruleR, ruleG, ruleB)
+        local hdr = ISLabel:new(pad, iy, 20, titleText, r, g, b, 1.0, UIFont.Medium, true)
+        hdr:initialise()
+        addInfo(hdr)
+        iy = iy + 20
 
-    self.combatBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onCombatToggle)
-    self.combatBox:initialise()
-    self.combatBox:instantiate()
-    self.combatBox:addOption("Permitir combate com zumbis")
-    addInfo(self.combatBox)
-    iy = iy + 22
+        local rule = ISPanel:new(pad, iy, self.width - pad * 2 - 10, 1)
+        rule:initialise()
+        rule:instantiate()
+        rule.backgroundColor = { r = ruleR, g = ruleG, b = ruleB, a = 0.90 }
+        rule.borderColor = { r = 0, g = 0, b = 0, a = 0 }
+        addInfo(rule)
+        iy = iy + 8
+    end
 
-    self.aggressiveZombiesBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onAggressiveZombiesToggle)
-    self.aggressiveZombiesBox:initialise()
-    self.aggressiveZombiesBox:instantiate()
-    self.aggressiveZombiesBox:addOption("Agressivo (atacar ativamente todos os zumbis visiveis)")
-    addInfo(self.aggressiveZombiesBox)
-    iy = iy + 22
+    -- Secao 1: Variaveis independentes e parametros numericos
+    addSectionHeader("Variaveis", 0.60, 0.88, 1.0, 0.34, 0.52, 0.70)
 
-    self.fearZombiesBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onFearZombiesToggle)
-    self.fearZombiesBox:initialise()
-    self.fearZombiesBox:instantiate()
-    self.fearZombiesBox:addOption("Medo de zumbis (manter distancia e fugir)")
-    addInfo(self.fearZombiesBox)
-    iy = iy + 22
+    local mainInputW = 72
+    local mainInputX = self.width - pad - mainInputW
 
-    self.hostileBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onHostileToggle)
-    self.hostileBox:initialise()
-    self.hostileBox:instantiate()
-    self.hostileBox:addOption("Agressivo (atacar ativamente o jogador)")
-    addInfo(self.hostileBox)
-    iy = iy + 22
-
-    self.restBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onRestToggle)
-    self.restBox:initialise()
-    self.restBox:instantiate()
-    self.restBox:addOption("Descansar (sentar/deitar)")
-    addInfo(self.restBox)
-    iy = iy + 22
-
-    self.eatToCureBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onEatToCureToggle)
+    self.eatToCureBox = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, self.onEatToCureToggle)
     self.eatToCureBox:initialise()
     self.eatToCureBox:instantiate()
     self.eatToCureBox:addOption("eatToCure (250 kcal = 10% vida)")
     addInfo(self.eatToCureBox)
     iy = iy + 22
 
-    self.smokeBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onSmokeToggle)
-    self.smokeBox:initialise()
-    self.smokeBox:instantiate()
-    self.smokeBox:addOption("Fumar")
-    addInfo(self.smokeBox)
+    self.immortalBox = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, self.onImmortalToggle)
+    self.immortalBox:initialise()
+    self.immortalBox:instantiate()
+    self.immortalBox:addOption("Imortalidade")
+    addInfo(self.immortalBox)
     iy = iy + 22
 
-    self.readBookBox = ISTickBox:new(pad, iy, self.width - pad * 2, 22, "", self, self.onReadBookToggle)
-    self.readBookBox:initialise()
-    self.readBookBox:instantiate()
-    self.readBookBox:addOption("Ler livro")
-    addInfo(self.readBookBox)
+    self.immuneBox = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, self.onImmuneToggle)
+    self.immuneBox:initialise()
+    self.immuneBox:instantiate()
+    self.immuneBox:addOption("Imunidade (nao recebe nenhum dano)")
+    addInfo(self.immuneBox)
+    iy = iy + 22
+
+    self.combatBox = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, self.onCombatToggle)
+    self.combatBox:initialise()
+    self.combatBox:instantiate()
+    self.combatBox:addOption("Permitir combate com zumbis")
+    addInfo(self.combatBox)
+    iy = iy + 22
+
+    local engageRadLbl = ISLabel:new(pad + 16, iy + 3, 18, "engageZombiesRadiusWhenOutnumbered (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    engageRadLbl:initialise()
+    addInfo(engageRadLbl)
+    self.engageRadiusEntry = ISTextEntryBox:new(formatRadiusNumber(LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(self.npcId)), mainInputX, iy, mainInputW, 22)
+    self.engageRadiusEntry:initialise()
+    self.engageRadiusEntry:instantiate()
+    addInfo(self.engageRadiusEntry)
+    iy = iy + 25
+
+    self.breakEquipmentBox = ISTickBox:new(pad, iy, self.width - pad * 2 - 12, 22, "", self, self.onBreakEquipmentToggle)
+    self.breakEquipmentBox:initialise()
+    self.breakEquipmentBox:instantiate()
+    self.breakEquipmentBox:addOption("enableBreakEquipment (desgastar equipamentos)")
+    addInfo(self.breakEquipmentBox)
     iy = iy + 26
 
-    self.activityControls = {}
+    local chaseLbl = ISLabel:new(pad, iy + 3, 18, "Distancia fuga perseguida (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    chaseLbl:initialise()
+    addInfo(chaseLbl)
+    self.chaseRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)), mainInputX, iy, mainInputW, 22)
+    self.chaseRadiusEntry:initialise()
+    self.chaseRadiusEntry:instantiate()
+    self.chaseRadiusEntry:setOnlyNumbers(true)
+    addInfo(self.chaseRadiusEntry)
+    iy = iy + 25
+
+    local idleLbl = ISLabel:new(pad, iy + 3, 18, "Distancia segura sem perseg. (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    idleLbl:initialise()
+    addInfo(idleLbl)
+    self.idleRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)), mainInputX, iy, mainInputW, 22)
+    self.idleRadiusEntry:initialise()
+    self.idleRadiusEntry:instantiate()
+    self.idleRadiusEntry:setOnlyNumbers(true)
+    addInfo(self.idleRadiusEntry)
+    iy = iy + 25
+
+    local restRadLbl = ISLabel:new(pad, iy + 3, 18, "Alcance do descanso (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    restRadLbl:initialise()
+    addInfo(restRadLbl)
+    self.restRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcRestRadius(self.npcId)), mainInputX, iy, mainInputW, 22)
+    self.restRadiusEntry:initialise()
+    self.restRadiusEntry:instantiate()
+    self.restRadiusEntry:setOnlyNumbers(true)
+    addInfo(self.restRadiusEntry)
+    iy = iy + 25
+
+    local radiusLbl = ISLabel:new(pad, iy + 3, 18, "Raio de vagar perdido (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    radiusLbl:initialise()
+    addInfo(radiusLbl)
+    self.wanderRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcWanderRadius(self.npcId)), mainInputX, iy, mainInputW, 22)
+    self.wanderRadiusEntry:initialise()
+    self.wanderRadiusEntry:instantiate()
+    self.wanderRadiusEntry:setOnlyNumbers(true)
+    addInfo(self.wanderRadiusEntry)
+    iy = iy + 25
+
+    local zSwitchLbl = ISLabel:new(pad, iy + 3, 18, "zombieChangeTargetChanceWhenProvocated:", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
+    zSwitchLbl:initialise()
+    addInfo(zSwitchLbl)
+    self.zombieSwitchEntry = ISTextEntryBox:new(string.format("%.2f", LivingWorldNPC.getZombieChangeTargetChance(self.npcId)), mainInputX, iy, mainInputW, 22)
+    self.zombieSwitchEntry:initialise()
+    self.zombieSwitchEntry:instantiate()
+    addInfo(self.zombieSwitchEntry)
+    iy = iy + 32
+
+    -- Secao 2: Acoes mutuamente exclusivas (radio buttons)
+    addSectionHeader("Acoes (apenas uma ativa)", 0.98, 0.82, 0.44, 0.66, 0.54, 0.28)
+
+    local definitionsById = {}
     if type(LivingWorldNPC.getNpcActivityDefinitions) == "function" then
         for _, definition in ipairs(LivingWorldNPC.getNpcActivityDefinitions()) do
-            local config = LivingWorldNPC.getNpcActivityConfig(self.npcId, definition.id)
-            local activityId = definition.id
-            local box = ISTickBox:new(
-                pad,
-                iy,
-                self.width - pad * 2 - 12,
-                22,
-                "",
-                self,
-                self.onNpcActivityToggle,
-                activityId
-            )
-            box:initialise()
-            box:instantiate()
-            box:addOption(definition.label)
-            if type(box.setTooltip) == "function" then box:setTooltip(definition.conditionText or "") end
+            if definition and definition.id
+                and definition.id ~= "mechanics"
+                and definition.id ~= "transfer_items"
+                and definition.hideInDetailsUI ~= true then
+                definitionsById[definition.id] = definition
+            end
+        end
+    end
+
+    self.actionBoxes = {}
+    self.activityControls = {}
+    for _, item in ipairs(ACTION_RADIO_ITEMS) do
+        local actionId = item.id
+        local box = ActionRadioBox:new(
+            pad,
+            iy,
+            self.width - pad * 2 - 12,
+            20,
+            self,
+            self.onActionRadioToggle,
+            actionId
+        )
+        box:initialise()
+        box:instantiate()
+        box:addOption(item.label)
+
+        if item.isActivity then
+            local definition = definitionsById[actionId]
+            local defaultParams = (definition and definition.defaultParams) or FALLBACK_ACTIVITY_PARAMS[actionId] or {}
+            local config = (type(LivingWorldNPC.getNpcActivityConfig) == "function")
+                and LivingWorldNPC.getNpcActivityConfig(self.npcId, actionId)
+                or nil
+            if type(box.setTooltip) == "function" and definition and definition.conditionText then
+                box:setTooltip(definition.conditionText)
+            end
             addInfo(box)
+            self.actionBoxes[actionId] = box
 
             local params = {}
             local exerciseOptionControls = nil
-            local isExercise = activityId == "exercise"
+            local focusComboControl = nil
+            local isExercise = (actionId == "exercise")
+            local isScavenge = (actionId == "scavenge")
             local paramStartY = iy + 22
+
             if isExercise then
                 local exerciseOptions = {
                     { type = "squats", label = "Agachamentos" },
@@ -1509,10 +2038,10 @@ function DetailsWindow:createChildren()
                 exerciseOptionControls = {}
                 for optionIndex, option in ipairs(exerciseOptions) do
                     local optionBox = ISTickBox:new(
-                        pad + 8,
-                        iy + 22 + ((optionIndex - 1) * 22),
-                        self.width - pad * 2 - 24,
-                        22,
+                        pad + 20,
+                        paramStartY + ((optionIndex - 1) * 21),
+                        self.width - pad * 2 - 34,
+                        20,
                         "",
                         self,
                         self.onExerciseOptionToggle,
@@ -1530,14 +2059,36 @@ function DetailsWindow:createChildren()
                         box = optionBox
                     }
                 end
-                paramStartY = paramStartY + (#exerciseOptions * 22)
+                paramStartY = paramStartY + (#exerciseOptions * 21) + 2
+            elseif isScavenge and type(LivingWorldNPC.getForagingFocusCategories) == "function" then
+                local focusLbl = ISLabel:new(pad + 20, paramStartY + 3, 18, "Foco:", 0.70, 0.74, 0.80, 1.0, UIFont.Small, true)
+                focusLbl:initialise()
+                addInfo(focusLbl)
+                local comboW = math.max(150, self.width - pad * 2 - 80)
+                local combo = ISComboBox:new(pad + 64, paramStartY, comboW, 21, self, self.onScavengeFocusChange)
+                combo:initialise()
+                combo:instantiate()
+                local focusOpts = LivingWorldNPC.getForagingFocusCategories(self.npcId)
+                local curFocus = tostring(config and config.params and config.params.focusCategory or "None")
+                for idxOpt, opt in ipairs(focusOpts) do
+                    combo:addOptionWithData(opt.label, opt.id)
+                    if opt.id == curFocus then
+                        combo.selected = idxOpt
+                    end
+                end
+                addInfo(combo)
+                focusComboControl = combo
+                paramStartY = paramStartY + 25
             end
 
-            local paramLabels = { durationSec = "Dur. (s)", searchRadius = "Raio", exerciseType = "Exercício" }
-            local paramLabelWidths = { durationSec = 58, searchRadius = 40, exerciseType = 62 }
+            local paramLabels = { durationSec = "Dur. (s)", searchRadius = "Raio", exerciseType = "Exercício", focusCategory = "Foco" }
+            local paramLabelWidths = { durationSec = 58, searchRadius = 40, exerciseType = 62, focusCategory = 44 }
             local paramKeys = {}
-            for key in pairs(definition.defaultParams or {}) do
-                if not (isExercise and key == "exerciseType") then table.insert(paramKeys, key) end
+            for key in pairs(defaultParams) do
+                if not (isExercise and key == "exerciseType")
+                    and not (isScavenge and key == "focusCategory") then
+                    table.insert(paramKeys, key)
+                end
             end
             table.sort(paramKeys, function(a, b)
                 if a == "durationSec" then return b ~= "durationSec" end
@@ -1546,11 +2097,11 @@ function DetailsWindow:createChildren()
                 if b == "searchRadius" then return false end
                 return a < b
             end)
-            local paramX, paramY = pad + 2, paramStartY
-            local paramRows = (#paramKeys > 0) and 1 or 0
-            local paramRight = self.width - pad - 2
+
+            local paramX, paramY = pad + 20, paramStartY
+            local paramRight = self.width - pad - 12
             for _, key in ipairs(paramKeys) do
-                local defaultValue = definition.defaultParams[key]
+                local defaultValue = defaultParams[key]
                 local label = paramLabels[key] or string.gsub(key, "([a-z])([A-Z])", "%1 %2")
                 local labelWidth = paramLabelWidths[key] or 72
                 local textManager = type(getTextManager) == "function" and getTextManager() or nil
@@ -1559,13 +2110,13 @@ function DetailsWindow:createChildren()
                 end
                 local entryWidth = type(defaultValue) == "string" and 82 or 52
                 local groupWidth = labelWidth + entryWidth + 10
-                if paramX + groupWidth > paramRight and paramX > pad + 2 then
-                    paramX = pad + 2
+                if paramX + groupWidth > paramRight and paramX > pad + 20 then
+                    paramX = pad + 20
                     paramY = paramY + 24
-                    paramRows = paramRows + 1
                 end
 
                 local labelControl = ISLabel:new(paramX, paramY + 3, 18, label, 0.70, 0.74, 0.80, 1.0, UIFont.Small, true)
+                labelControl:initialise()
                 addInfo(labelControl)
                 local configuredValue = config and config.params and config.params[key]
                 local entry = ISTextEntryBox:new(
@@ -1583,81 +2134,28 @@ function DetailsWindow:createChildren()
                 paramX = paramX + groupWidth
             end
 
-            self.activityControls[activityId] = {
+            self.activityControls[actionId] = {
                 box = box,
                 params = params,
-                exerciseOptions = exerciseOptionControls
+                exerciseOptions = exerciseOptionControls,
+                focusCombo = focusComboControl
             }
-            local optionRows = exerciseOptionControls and #exerciseOptionControls or 0
-            iy = iy + math.max(50, 22 + (optionRows * 22) + (paramRows * 24) + 6)
+            if #paramKeys > 0 then
+                iy = paramY + 26
+            else
+                iy = paramStartY + 4
+            end
+        else
+            if actionId == "aggressive_zombies" and type(box.setTooltip) == "function" then
+                box:setTooltip("Requer 'Permitir combate com zumbis' ativado e medo desativado.")
+            end
+            addInfo(box)
+            self.actionBoxes[actionId] = box
+            iy = iy + 23
         end
     end
 
-    local inputW = 72
-    local inputX = self.width - pad - inputW
-
-    local chaseLbl = ISLabel:new(pad, iy + 3, 18, "Distancia fuga perseguida (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
-    chaseLbl:initialise()
-    addInfo(chaseLbl)
-    self.chaseRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcChaseSafeRadius(self.npcId)), inputX, iy, inputW, 22)
-    self.chaseRadiusEntry:initialise()
-    self.chaseRadiusEntry:instantiate()
-    self.chaseRadiusEntry:setOnlyNumbers(true)
-    addInfo(self.chaseRadiusEntry)
-    iy = iy + 26
-
-    local idleLbl = ISLabel:new(pad, iy + 3, 18, "Distancia segura sem perseg. (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
-    idleLbl:initialise()
-    addInfo(idleLbl)
-    self.idleRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcIdleSafeRadius(self.npcId)), inputX, iy, inputW, 22)
-    self.idleRadiusEntry:initialise()
-    self.idleRadiusEntry:instantiate()
-    self.idleRadiusEntry:setOnlyNumbers(true)
-    addInfo(self.idleRadiusEntry)
-    iy = iy + 26
-
-    local radiusLbl = ISLabel:new(pad, iy + 3, 18, "Raio de vagar perdido (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
-    radiusLbl:initialise()
-    addInfo(radiusLbl)
-    self.wanderRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcWanderRadius(self.npcId)), inputX, iy, inputW, 22)
-    self.wanderRadiusEntry:initialise()
-    self.wanderRadiusEntry:instantiate()
-    self.wanderRadiusEntry:setOnlyNumbers(true)
-    addInfo(self.wanderRadiusEntry)
-    iy = iy + 26
-
-    local restRadLbl = ISLabel:new(pad, iy + 3, 18, "Alcance do descanso (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
-    restRadLbl:initialise()
-    addInfo(restRadLbl)
-    self.restRadiusEntry = ISTextEntryBox:new(tostring(LivingWorldNPC.getNpcRestRadius(self.npcId)), inputX, iy, inputW, 22)
-    self.restRadiusEntry:initialise()
-    self.restRadiusEntry:instantiate()
-    self.restRadiusEntry:setOnlyNumbers(true)
-    addInfo(self.restRadiusEntry)
-    iy = iy + 26
-
-    local zSwitchLbl = ISLabel:new(pad, iy + 3, 18, "zombieChangeTargetChanceWhenProvocated:", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
-    zSwitchLbl:initialise()
-    addInfo(zSwitchLbl)
-    self.zombieSwitchEntry = ISTextEntryBox:new(string.format("%.2f", LivingWorldNPC.getZombieChangeTargetChance(self.npcId)), inputX, iy, inputW, 22)
-    self.zombieSwitchEntry:initialise()
-    self.zombieSwitchEntry:instantiate()
-    addInfo(self.zombieSwitchEntry)
-    iy = iy + 26
-
-    local engageRadLbl = ISLabel:new(pad, iy + 3, 18, "engageZombiesRadiusWhenOutnumbered (m):", 0.86, 0.88, 0.92, 1.0, UIFont.Small, true)
-    engageRadLbl:initialise()
-    addInfo(engageRadLbl)
-    self.engageRadiusEntry = ISTextEntryBox:new(formatRadiusNumber(LivingWorldNPC.getEngageZombiesRadiusWhenOutnumbered(self.npcId)), inputX, iy, inputW, 22)
-    self.engageRadiusEntry:initialise()
-    self.engageRadiusEntry:instantiate()
-    addInfo(self.engageRadiusEntry)
-    iy = iy + 28
-
-    local micHint = ISLabel:new(pad, iy, 16, "Falar: segure [V] perto do NPC | Loot: aproxime-se.", 0.65, 0.72, 0.80, 1.0, UIFont.Small, true)
-    micHint:initialise()
-    addInfo(micHint)
-    self.infoContentBottom = iy + 18
+    self.infoContentBottom = iy + 16
 
     self.saveRadiusBtn = ISButton:new(pad, self.height - 36, 96, 24, "Salvar", self, function()
         self:onSaveAll()
@@ -1913,6 +2411,20 @@ function DetailsWindow:createChildren()
     self.healBtn.borderColor = { r = 0.42, g = 0.88, b = 0.54, a = 1.0 }
     addHealth(self.healBtn)
 
+    self.inflictWoundBtn = ISButton:new(pad + 132, self.height - 36, 140, 24, "Causar Ferimento", self, function()
+        if type(LivingWorldNPC.inflictRandomWoundOnNpc) == "function" then
+            LivingWorldNPC.inflictRandomWoundOnNpc(self.npcId)
+        end
+        if self:isVisible() then
+            self:refreshStatusLabels()
+        end
+    end)
+    self.inflictWoundBtn:initialise()
+    self.inflictWoundBtn:instantiate()
+    self.inflictWoundBtn.backgroundColor = { r = 0.52, g = 0.16, b = 0.16, a = 0.96 }
+    self.inflictWoundBtn.borderColor = { r = 0.90, g = 0.38, b = 0.34, a = 1.0 }
+    addHealth(self.inflictWoundBtn)
+
     -- ===== ABA PROTECAO =====
     local function addProtection(widget)
         self:addChild(widget)
@@ -2072,87 +2584,98 @@ function DetailsWindow:createChildren()
     self:switchTab("info")
 end
 
-function DetailsWindow:onFollowToggle(index, selected)
-    LivingWorldNPC.setFollowOrder(self.npcId, selected == true)
-end
-
 function DetailsWindow:onImmortalToggle(index, selected)
     LivingWorldNPC.setNpcImmortal(self.npcId, selected == true)
 end
 
-function DetailsWindow:onCombatToggle(index, selected)
-    LivingWorldNPC.setNpcCombatEnabled(self.npcId, selected == true)
-end
-
-function DetailsWindow:onAggressiveZombiesToggle(index, selected)
-    LivingWorldNPC.setNpcAggressiveToZombies(self.npcId, selected == true)
-end
-
-function DetailsWindow:onFearZombiesToggle(index, selected)
-    if type(LivingWorldNPC.setNpcFearZombies) == "function" then
-        LivingWorldNPC.setNpcFearZombies(self.npcId, selected == true)
+function DetailsWindow:onImmuneToggle(index, selected)
+    if type(LivingWorldNPC.setNpcImmune) == "function" then
+        LivingWorldNPC.setNpcImmune(self.npcId, selected == true)
     end
 end
 
-function DetailsWindow:onHostileToggle(index, selected)
-    LivingWorldNPC.setNpcForceHostile(self.npcId, selected == true)
-end
-
-function DetailsWindow:onRestToggle(index, selected)
-    LivingWorldNPC.setNpcResting(self.npcId, selected == true)
+function DetailsWindow:onCombatToggle(index, selected)
+    local enabled = (selected == true)
+    LivingWorldNPC.setNpcCombatEnabled(self.npcId, enabled)
+    if (not enabled) and self:getActiveActionId() == "aggressive_zombies" then
+        if type(LivingWorldNPC.setNpcAction) == "function" then
+            LivingWorldNPC.setNpcAction(self.npcId, "none")
+        else
+            local s = LivingSurvivorData.getOrCreateSurvivor(self.npcId)
+            if s then
+                s.aggressiveZombies = false
+                s.activeAction = "none"
+                LivingSurvivorData.syncToSave(s)
+            end
+        end
+    end
+    self:refreshStatusLabels()
 end
 
 function DetailsWindow:onEatToCureToggle(index, selected)
     LivingWorldNPC.setNpcEatToCureEnabled(self.npcId, selected == true)
 end
 
-function DetailsWindow:onSmokeToggle(index, selected)
-    if type(LivingWorldNPC.setNpcRestActivity) == "function" then
-        LivingWorldNPC.setNpcRestActivity(self.npcId, "smoke", selected == true)
+function DetailsWindow:onBreakEquipmentToggle(index, selected)
+    if type(LivingWorldNPC.setNpcBreakEquipmentEnabled) == "function" then
+        LivingWorldNPC.setNpcBreakEquipmentEnabled(self.npcId, selected == true)
     end
-    self:refreshStatusLabels()
 end
 
-function DetailsWindow:onReadBookToggle(index, selected)
-    if type(LivingWorldNPC.setNpcRestActivity) == "function" then
-        LivingWorldNPC.setNpcRestActivity(self.npcId, "read_book", selected == true)
+function DetailsWindow:onActionRadioToggle(index, selected, actionId)
+    if type(actionId) ~= "string" then return end
+    if selected ~= true then
+        if self.actionBoxes and self.actionBoxes[actionId] then
+            self.actionBoxes[actionId]:setSelected(1, true)
+        end
+        self:refreshStatusLabels()
+        return
     end
-    self:refreshStatusLabels()
+    self:applyNpcAction(actionId)
 end
 
-function DetailsWindow:onNpcActivityToggle(index, selected, activityId)
-    if type(activityId) == "string" and type(LivingWorldNPC.setNpcActivityEnabled) == "function" then
-        local controls = self.activityControls and self.activityControls[activityId] or nil
-        local params = {}
-        for key, entry in pairs((controls and controls.params) or {}) do
-            params[key] = entry and entry:getText() or nil
-        end
-        if type(LivingWorldNPC.setNpcActivityParams) == "function" then
-            LivingWorldNPC.setNpcActivityParams(self.npcId, activityId, params)
-        end
-        LivingWorldNPC.setNpcActivityEnabled(self.npcId, activityId, selected == true)
+function DetailsWindow:onScavengeFocusChange(combo)
+    local targetCombo = combo
+    if not targetCombo and self.activityControls and self.activityControls.scavenge then
+        targetCombo = self.activityControls.scavenge.focusCombo
     end
-    self:refreshStatusLabels()
+    if not targetCombo or not targetCombo.options then return end
+    local opt = targetCombo.options[targetCombo.selected]
+    if opt and opt.data ~= nil and type(LivingWorldNPC.setNpcActivityParams) == "function" then
+        LivingWorldNPC.setNpcActivityParams(self.npcId, "scavenge", { focusCategory = tostring(opt.data) })
+    end
 end
 
 function DetailsWindow:onExerciseOptionToggle(index, selected, exerciseType)
     if type(exerciseType) ~= "string" then return end
-    if type(LivingWorldNPC.setNpcActivityParams) ~= "function"
-        or type(LivingWorldNPC.setNpcActivityEnabled) ~= "function" then
+    if type(LivingWorldNPC.setNpcActivityParams) ~= "function" then return end
+    if selected ~= true then
+        self:refreshStatusLabels()
         return
     end
 
-    local config = LivingWorldNPC.getNpcActivityConfig(self.npcId, "exercise")
+    local controls = self.activityControls and self.activityControls.exercise or nil
+    local params = { exerciseType = exerciseType }
+    if controls and controls.params and controls.params.durationSec then
+        params.durationSec = controls.params.durationSec:getText()
+    end
+
+    local config = (type(LivingWorldNPC.getNpcActivityConfig) == "function")
+        and LivingWorldNPC.getNpcActivityConfig(self.npcId, "exercise")
+        or nil
     local currentExerciseType = tostring(config and config.params and config.params.exerciseType or "squats")
-    local wasEnabled = config and config.enabled == true
-    if selected == true then
-        if wasEnabled and currentExerciseType ~= exerciseType then
-            LivingWorldNPC.setNpcActivityEnabled(self.npcId, "exercise", false)
-        end
-        LivingWorldNPC.setNpcActivityParams(self.npcId, "exercise", { exerciseType = exerciseType })
-        LivingWorldNPC.setNpcActivityEnabled(self.npcId, "exercise", true)
-    elseif wasEnabled and currentExerciseType == exerciseType then
+    local wasActive = (self:getActiveActionId() == "exercise")
+    if wasActive and currentExerciseType ~= exerciseType and type(LivingWorldNPC.setNpcActivityEnabled) == "function" then
         LivingWorldNPC.setNpcActivityEnabled(self.npcId, "exercise", false)
+    end
+    LivingWorldNPC.setNpcActivityParams(self.npcId, "exercise", params)
+    if type(LivingWorldNPC.setNpcAction) == "function" then
+        LivingWorldNPC.setNpcAction(self.npcId, "exercise")
+    elseif type(LivingWorldNPC.setNpcActivityEnabled) == "function" then
+        LivingWorldNPC.setNpcActivityEnabled(self.npcId, "exercise", true)
+    else
+        self:applyNpcAction("exercise")
+        return
     end
     self:refreshStatusLabels()
 end
@@ -2184,57 +2707,55 @@ function DetailsWindow:onSaveAll()
                 or math.max(0.0, math.min(1.0, tonumber(self.romanceSlider.value) or s.romanceScore or 0.0))
         end
 
-        if self.followBox then s.order = self.followBox:isSelected(1) and "Seguindo" or "Aguardando" end
+        if self.eatToCureBox then s.eatToCure = (self.eatToCureBox:isSelected(1) == true) end
         if self.immortalBox then
             s.immortal = (self.immortalBox:isSelected(1) == true)
-            LivingWorldNPC.immortalState[self.npcId] = s.immortal
-        end
-        if self.combatBox then s.combatEnabled = (self.combatBox:isSelected(1) == true) end
-        if self.aggressiveZombiesBox then
-            s.aggressiveZombies = (self.aggressiveZombiesBox:isSelected(1) == true)
-        end
-        if self.fearZombiesBox then
-            s.fearZombies = (self.fearZombiesBox:isSelected(1) == true)
-            if not s.fearZombies and LivingWorldNPC.aiState and LivingWorldNPC.aiState[self.npcId] then
-                local st = LivingWorldNPC.aiState[self.npcId]
-                if st.mode == "fleeing" then st.mode = "normal" end
-                st.fleeTargetX = nil
-                st.fleeTargetY = nil
-                st.fleeTargetZ = nil
-                st.fleeRepathCooldown = 0
+            if LivingWorldNPC.immortalState then
+                LivingWorldNPC.immortalState[self.npcId] = s.immortal
             end
         end
-        if self.hostileBox then s.forceHostile = (self.hostileBox:isSelected(1) == true) end
-        if self.restBox then s.resting = (self.restBox:isSelected(1) == true) end
-        if self.eatToCureBox then s.eatToCure = (self.eatToCureBox:isSelected(1) == true) end
-        local wantSmoke = self.smokeBox and (self.smokeBox:isSelected(1) == true) or false
-        local wantRead = (not wantSmoke) and (self.readBookBox and (self.readBookBox:isSelected(1) == true) or false)
-        if type(LivingWorldNPC.setNpcRestActivity) == "function" then
-            if wantSmoke then
-                LivingWorldNPC.setNpcRestActivity(self.npcId, "smoke", true)
-            elseif wantRead then
-                LivingWorldNPC.setNpcRestActivity(self.npcId, "read_book", true)
-            else
-                LivingWorldNPC.setNpcRestActivity(self.npcId, "smoke", false)
-                LivingWorldNPC.setNpcRestActivity(self.npcId, "read_book", false)
+        if self.immuneBox then
+            s.immune = (self.immuneBox:isSelected(1) == true)
+            if LivingWorldNPC.immuneState then
+                LivingWorldNPC.immuneState[self.npcId] = s.immune
+            end
+        end
+        if self.breakEquipmentBox then s.enableBreakEquipment = (self.breakEquipmentBox:isSelected(1) == true) end
+
+        local wantCombat = self:isCombatToggleEnabled()
+        if type(LivingWorldNPC.setNpcCombatEnabled) == "function" then
+            if (s.combatEnabled ~= false) ~= wantCombat then
+                LivingWorldNPC.setNpcCombatEnabled(self.npcId, wantCombat)
             end
         else
-            s.smokingActive = wantSmoke
-            s.readingActive = wantRead
+            s.combatEnabled = wantCombat
         end
 
-        if type(LivingWorldNPC.setNpcActivityEnabled) == "function" then
-            for activityId, controls in pairs(self.activityControls or {}) do
-                if controls.box then
-                    LivingWorldNPC.setNpcActivityEnabled(self.npcId, activityId, controls.box:isSelected(1) == true)
-                end
-                local params = {}
-                for key, entry in pairs(controls.params or {}) do
-                    params[key] = entry and entry:getText() or nil
-                end
-                if type(LivingWorldNPC.setNpcActivityParams) == "function" then
-                    LivingWorldNPC.setNpcActivityParams(self.npcId, activityId, params)
-                end
+        if type(LivingWorldNPC.setNpcActivityParams) == "function" then
+            for activityId in pairs(self.activityControls or {}) do
+                self:syncActivityParams(activityId)
+            end
+        end
+
+        local selectedAction = "none"
+        for _, item in ipairs(ACTION_RADIO_ITEMS) do
+            local box = self.actionBoxes and self.actionBoxes[item.id] or nil
+            if box and box:isSelected(1) == true then
+                selectedAction = item.id
+                break
+            end
+        end
+        if selectedAction == "aggressive_zombies" and not wantCombat then
+            selectedAction = "none"
+        end
+        local currentAction = self:getActiveActionId()
+        if selectedAction ~= currentAction then
+            self:applyNpcAction(selectedAction)
+        elseif selectedAction == "aggressive_zombies" then
+            local canRun, blockReason = self:canActivateAggressiveZombies()
+            if not canRun then
+                notifyActionBlocked(self.npcId, blockReason)
+                self:applyNpcAction("none")
             end
         end
 
@@ -2258,7 +2779,7 @@ function DetailsWindow:onSaveAll()
         LivingBridgeClient.sendStatusUpdate(self.npcId, s.trustScore, s.friendshipScore, s.romanceScore)
     end
 
-    self:refreshStatusLabels()
+    self:refreshStatusLabels(false, true)
     local player = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
         or (type(getPlayer) == "function" and getPlayer() or nil)
     if player and type(player.Say) == "function" then
@@ -2272,6 +2793,14 @@ end
 
 function DetailsWindow:close()
     self:hideSkillTooltip()
+    for _, box in pairs(self.actionBoxes or {}) do
+        if box and box.tooltipUI and box.tooltipUI:getIsVisible() then
+            pcall(function()
+                box.tooltipUI:setVisible(false)
+                box.tooltipUI:removeFromUIManager()
+            end)
+        end
+    end
     self:setVisible(false)
     self:removeFromUIManager()
     LivingNpcDetailsUI.windows = LivingNpcDetailsUI.windows or {}

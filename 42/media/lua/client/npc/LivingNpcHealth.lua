@@ -800,6 +800,34 @@ function LivingWorldNPC.healNpc(survivorId)
     return s.health
 end
 
+local RANDOM_WOUND_POOL = {
+    { kind = "Arranhao",          minHpDmg = 5,  maxHpDmg = 10, partDmg = 16, canInfect = false, infectionChance = 0,   weight = 18 },
+    { kind = "Hematoma",          minHpDmg = 7,  maxHpDmg = 14, partDmg = 22, canInfect = false, infectionChance = 0,   weight = 16 },
+    { kind = "Corte",             minHpDmg = 9,  maxHpDmg = 16, partDmg = 26, canInfect = false, infectionChance = 0,   weight = 16 },
+    { kind = "Laceracao",         minHpDmg = 13, maxHpDmg = 22, partDmg = 34, canInfect = false, infectionChance = 0,   weight = 14 },
+    { kind = "Perfuracao",        minHpDmg = 15, maxHpDmg = 24, partDmg = 38, canInfect = false, infectionChance = 0,   weight = 10 },
+    { kind = "Corte profundo",    minHpDmg = 18, maxHpDmg = 28, partDmg = 46, canInfect = false, infectionChance = 0,   weight = 9 },
+    { kind = "Fratura",           minHpDmg = 20, maxHpDmg = 30, partDmg = 54, canInfect = false, infectionChance = 0,   weight = 8 },
+    { kind = "Ferimento de bala", minHpDmg = 24, maxHpDmg = 36, partDmg = 64, canInfect = false, infectionChance = 0,   weight = 5 },
+    { kind = "Mordida",           minHpDmg = 18, maxHpDmg = 28, partDmg = 48, canInfect = true,  infectionChance = 100, weight = 4 }
+}
+
+local function chooseRandomWoundProfile()
+    local totalWeight = 0
+    for _, entry in ipairs(RANDOM_WOUND_POOL) do
+        totalWeight = totalWeight + (tonumber(entry.weight) or 1)
+    end
+    local roll = randomIntInclusiveMinExclusiveMax(0, math.max(1, totalWeight))
+    local acc = 0
+    for _, entry in ipairs(RANDOM_WOUND_POOL) do
+        acc = acc + (tonumber(entry.weight) or 1)
+        if roll < acc then
+            return entry
+        end
+    end
+    return RANDOM_WOUND_POOL[1]
+end
+
 local function getNpcAttackSide(char, attacker)
     if char and attacker and type(char.testDotSide) == "function" then
         local ok, side = pcall(char.testDotSide, char, attacker)
@@ -1035,6 +1063,38 @@ local function applyVanillaInfectionChance(h, partIndex, kind, chance, canInfect
     return causedInfection, fakeInfection
 end
 
+local function recordWoundOnHealth(h, partIndex, kind, infectionChance, canInfect, partDamageAmount, overrideHpDamage)
+    local part = VANILLA_BODY_PARTS[partIndex + 1] or VANILLA_BODY_PARTS[7]
+    local bodyPartDamage = ensureBodyPartDamage(h)
+    local currentPartDamage = tonumber(bodyPartDamage[partIndex + 1]) or 0
+    local appliedDamage = math.min(tonumber(partDamageAmount) or 0, math.max(0, 100 - currentPartDamage))
+    bodyPartDamage[partIndex + 1] = currentPartDamage + appliedDamage
+    local overallDamage = overrideHpDamage ~= nil
+        and math.max(0, tonumber(overrideHpDamage) or 0)
+        or math.max(1.0, appliedDamage * part.damageModifier)
+    h.hp = math.max(0, (tonumber(h.hp) or 100) - overallDamage)
+
+    local causedInfection, fakeInfection = applyVanillaInfectionChance(h, partIndex, kind, infectionChance, canInfect)
+    h.lastAttackKind = kind .. " (" .. part.name .. ")"
+    table.insert(h.wounds, 1, {
+        part = part.name,
+        kind = kind,
+        chance = infectionChance,
+        causedInfection = causedInfection,
+        fakeInfection = fakeInfection,
+        dmg = appliedDamage,
+        bodyPartIndex = partIndex
+    })
+    while #h.wounds > 12 do table.remove(h.wounds) end
+    return {
+        applied = true,
+        kind = kind,
+        part = part.name,
+        chance = infectionChance,
+        causedInfection = causedInfection
+    }
+end
+
 -- Port of B42 BodyDamage.AddRandomDamageFromZombie for the NPC's IsoZombie shell.
 -- The game gives IsoZombie no BodyDamage instance, so this keeps the exact attack
 -- rolls, location selection, sandbox modifiers, clothing defense, and body-part
@@ -1063,34 +1123,9 @@ local function applyVanillaZombieAttackWound(char, attacker, h, canInfect, fallb
         return { applied = false, blocked = true, draggedDown = attackParams.draggedDown }
     end
 
-    local part = VANILLA_BODY_PARTS[partIndex + 1] or VANILLA_BODY_PARTS[7]
-    local bodyPartDamage = ensureBodyPartDamage(h)
-    local currentPartDamage = tonumber(bodyPartDamage[partIndex + 1]) or 0
-    local appliedDamage = math.min(damage, math.max(0, 100 - currentPartDamage))
-    bodyPartDamage[partIndex + 1] = currentPartDamage + appliedDamage
-    local overallDamage = appliedDamage * part.damageModifier
-    h.hp = math.max(0, (tonumber(h.hp) or 100) - overallDamage)
-
-    local causedInfection, fakeInfection = applyVanillaInfectionChance(h, partIndex, kind, infectionChance, canInfect)
-    h.lastAttackKind = kind .. " (" .. part.name .. ")"
-    table.insert(h.wounds, 1, {
-        part = part.name,
-        kind = kind,
-        chance = infectionChance,
-        causedInfection = causedInfection,
-        fakeInfection = fakeInfection,
-        dmg = appliedDamage,
-        bodyPartIndex = partIndex
-    })
-    while #h.wounds > 12 do table.remove(h.wounds) end
-    return {
-        applied = true,
-        kind = kind,
-        part = part.name,
-        chance = infectionChance,
-        causedInfection = causedInfection,
-        draggedDown = attackParams.draggedDown
-    }
+    local result = recordWoundOnHealth(h, partIndex, kind, infectionChance, canInfect, damage, nil)
+    result.draggedDown = attackParams.draggedDown
+    return result
 end
 
 local painSuffix = {
@@ -1123,6 +1158,10 @@ end
 function LivingWorldNPC.simulateZombieAttackOnNpc(char, survivorId, attacker, attackerCount)
     local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
     if not s or not char or not attacker then return false end
+    if type(LivingWorldNPC.isNpcImmune) == "function" and LivingWorldNPC.isNpcImmune(survivorId) then
+        LivingWorldNPC.clearNpcVisualDamage(char)
+        return true
+    end
     local h = ensureHealthRecord(s)
     local immortal = LivingWorldNPC.isNpcImmortal(survivorId)
     local canInfect = true
@@ -1137,7 +1176,10 @@ function LivingWorldNPC.simulateZombieAttackOnNpc(char, survivorId, attacker, at
     end
     if (not immortal) and h.hp <= 0 then
         LivingWorldNPC.killNpc(survivorId, char)
-        return
+        return true
+    end
+    if type(char.setHealth) == "function" then
+        pcall(char.setHealth, char, math.max(0.5, h.hp / 10.0))
     end
 
     if result.applied then
@@ -1152,6 +1194,70 @@ function LivingWorldNPC.simulateZombieAttackOnNpc(char, survivorId, attacker, at
         LivingNpcDetailsUI.refreshIfOpen(survivorId)
     end
     return true
+end
+
+function LivingWorldNPC.inflictRandomWoundOnNpc(survivorId)
+    local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    if not s or s.isDead == true then return nil end
+
+    local ch = LivingWorldNPC.findExistingCompanion(survivorId)
+    if ch and type(ch.isDead) == "function" and ch:isDead() then
+        return nil
+    end
+
+    local h = ensureHealthRecord(s)
+    if not h then return nil end
+
+    local partIndex = randomIntInclusiveMinExclusiveMax(0, #VANILLA_BODY_PARTS)
+    local part = VANILLA_BODY_PARTS[partIndex + 1] or VANILLA_BODY_PARTS[7]
+    local profile = chooseRandomWoundProfile()
+    local baseHpDmg = randomIntInclusiveMinExclusiveMax(profile.minHpDmg, profile.maxHpDmg + 1)
+    local partScale = 0.75 + ((tonumber(part.damageModifier) or 0.3) * 0.75)
+    local hpDamage = math.max(1, math.floor(baseHpDmg * partScale + 0.5))
+
+    local result = recordWoundOnHealth(
+        h,
+        partIndex,
+        profile.kind,
+        profile.infectionChance,
+        profile.canInfect,
+        profile.partDmg,
+        hpDamage
+    )
+
+    local immortal = type(LivingWorldNPC.isNpcImmortal) == "function" and LivingWorldNPC.isNpcImmortal(survivorId)
+    if immortal then
+        h.hp = math.max(10, h.hp)
+    end
+
+    if type(LivingWorldNPC.addNpcPanic) == "function" then
+        LivingWorldNPC.addNpcPanic(survivorId, 8, true)
+    end
+    if ch and not ch:isDead() then
+        LivingWorldNPC.playNpcPainReaction(ch, result.kind)
+    end
+
+    LivingSurvivorData.syncToSave(s)
+    if (not immortal) and h.hp <= 0 then
+        if type(LivingWorldNPC.killNpc) == "function" then
+            LivingWorldNPC.killNpc(survivorId, ch)
+        end
+        result.killed = true
+        result.hp = 0
+        return result
+    end
+
+    if result.causedInfection then
+        LivingWorldNPC.sayNpcOverhead(survivorId, result.kind .. " em " .. result.part .. "! INFECTADO!")
+    else
+        LivingWorldNPC.sayNpcOverhead(survivorId, result.kind .. " em " .. result.part .. " (Vida: " .. tostring(math.floor(h.hp)) .. "%)")
+    end
+
+    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        LivingNpcDetailsUI.refreshIfOpen(survivorId)
+    end
+    result.hp = h.hp
+    return result
 end
 
 

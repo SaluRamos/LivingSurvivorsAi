@@ -177,23 +177,230 @@ local function copySkillXp(skills, savedXp)
     return out
 end
 
-local function copyNpcActivities(source)
+LivingSurvivorData.ACTION_IDS = {
+    "none",
+    "hostile_player",
+    "aggressive_zombies",
+    "rest",
+    "follow",
+    "follow_fear",
+    "smoke",
+    "read_book",
+    "fishing",
+    "exercise",
+    "wash_sink",
+    "scavenge",
+    "chop_tree",
+    "watch_tv",
+    "cook",
+    "self_treat",
+    "treat_player",
+    "toilet",
+    "loot_house"
+}
+
+LivingSurvivorData.VALID_ACTIONS = {}
+for _, actionId in ipairs(LivingSurvivorData.ACTION_IDS) do
+    LivingSurvivorData.VALID_ACTIONS[actionId] = true
+end
+
+LivingSurvivorData.ACTIVITY_ACTION_IDS = {
+    fishing = true,
+    exercise = true,
+    wash_sink = true,
+    scavenge = true,
+    chop_tree = true,
+    watch_tv = true,
+    cook = true,
+    self_treat = true,
+    treat_player = true,
+    toilet = true,
+    loot_house = true
+}
+
+local function copyNpcActivities(source, singleEnabled)
     local out = {}
-    if type(source) ~= "table" then return out end
+    local foundEnabled = false
+    if type(source) ~= "table" then return out, false end
+    local ids = {}
     for activityId, record in pairs(source) do
-        if type(activityId) == "string" and type(record) == "table" then
-            local params = {}
-            if type(record.params) == "table" then
-                for key, value in pairs(record.params) do
-                    if type(key) == "string" and (type(value) == "number" or type(value) == "string" or type(value) == "boolean") then
-                        params[key] = value
-                    end
-                end
-            end
-            out[activityId] = { enabled = record.enabled == true, params = params }
+        if type(activityId) == "string" and LivingSurvivorData.ACTIVITY_ACTION_IDS[activityId]
+            and type(record) == "table" then
+            table.insert(ids, activityId)
         end
     end
-    return out
+    table.sort(ids)
+    for _, activityId in ipairs(ids) do
+        local record = source[activityId]
+        local params = {}
+        if type(record.params) == "table" then
+            for key, value in pairs(record.params) do
+                if type(key) == "string" and (type(value) == "number" or type(value) == "string" or type(value) == "boolean") then
+                    params[key] = value
+                end
+            end
+        end
+        local isEnabled = (LivingSurvivorData.ACTIVITY_ACTION_IDS[activityId] == true) and (record.enabled == true)
+        if singleEnabled and isEnabled then
+            if foundEnabled then
+                isEnabled = false
+            else
+                foundEnabled = true
+            end
+        elseif isEnabled then
+            foundEnabled = true
+        end
+        out[activityId] = { enabled = isEnabled, params = params }
+    end
+    return out, foundEnabled
+end
+
+local function findFirstEnabledActivityId(npcActivities)
+    if type(npcActivities) ~= "table" then return nil end
+    local ids = {}
+    for activityId, rec in pairs(npcActivities) do
+        if type(activityId) == "string" and LivingSurvivorData.ACTIVITY_ACTION_IDS[activityId]
+            and type(rec) == "table" and rec.enabled == true then
+            table.insert(ids, activityId)
+        end
+    end
+    table.sort(ids)
+    return ids[1]
+end
+
+function LivingSurvivorData.deriveActionFromLegacyFields(rec)
+    if type(rec) ~= "table" then return "none" end
+    if rec.forceHostile == true then return "hostile_player" end
+    if rec.smokingActive == true then return "smoke" end
+    if rec.readingActive == true then return "read_book" end
+    local enabledAct = findFirstEnabledActivityId(rec.npcActivities)
+    if enabledAct then return enabledAct end
+    if rec.resting == true then return "rest" end
+    if rec.aggressiveZombies == true and rec.combatEnabled ~= false and rec.fearZombies ~= true then
+        return "aggressive_zombies"
+    end
+    if rec.order == "Seguindo" then
+        return (rec.fearZombies == true) and "follow_fear" or "follow"
+    end
+    return "none"
+end
+
+function LivingSurvivorData.applyActiveAction(rec, actionId)
+    if type(rec) ~= "table" then return "none" end
+    local action = (type(actionId) == "string" and LivingSurvivorData.VALID_ACTIONS[actionId])
+        and actionId or "none"
+    if action == "aggressive_zombies" and rec.combatEnabled == false then
+        action = "none"
+    end
+
+    rec.activeAction = action
+    rec.order = "Aguardando"
+    rec.fearZombies = false
+    rec.forceHostile = false
+    rec.aggressiveZombies = false
+    rec.resting = false
+    rec.smokingActive = false
+    rec.readingActive = false
+
+    rec.npcActivities = copyNpcActivities(rec.npcActivities, false)
+    for _, entry in pairs(rec.npcActivities) do
+        if type(entry) == "table" then
+            entry.enabled = false
+        end
+    end
+
+    if action == "follow" then
+        rec.order = "Seguindo"
+        rec.fearZombies = false
+    elseif action == "follow_fear" then
+        rec.order = "Seguindo"
+        rec.fearZombies = true
+    elseif action == "hostile_player" then
+        rec.forceHostile = true
+    elseif action == "aggressive_zombies" then
+        rec.aggressiveZombies = true
+    elseif action == "rest" then
+        rec.resting = true
+    elseif action == "smoke" then
+        rec.smokingActive = true
+    elseif action == "read_book" then
+        rec.readingActive = true
+    elseif LivingSurvivorData.ACTIVITY_ACTION_IDS[action] then
+        local existing = rec.npcActivities[action]
+        if type(existing) ~= "table" then
+            existing = { enabled = true, params = {} }
+            rec.npcActivities[action] = existing
+        else
+            existing.enabled = true
+        end
+    end
+    return action
+end
+
+function LivingSurvivorData.getActiveAction(rec)
+    if type(rec) ~= "table" then return "none" end
+    if type(rec.activeAction) == "string" and LivingSurvivorData.VALID_ACTIONS[rec.activeAction] then
+        if rec.activeAction == "aggressive_zombies"
+            and (rec.combatEnabled == false or rec.fearZombies == true) then
+            return "none"
+        end
+        return rec.activeAction
+    end
+    return LivingSurvivorData.deriveActionFromLegacyFields(rec)
+end
+
+local function sanitizeExclusiveActionFields(rec)
+    if type(rec) ~= "table" then return end
+    rec.npcActivities = copyNpcActivities(rec.npcActivities, true)
+    local enabledAct = findFirstEnabledActivityId(rec.npcActivities)
+    local action = rec.activeAction
+    if type(action) ~= "string" or not LivingSurvivorData.VALID_ACTIONS[action] then
+        action = LivingSurvivorData.deriveActionFromLegacyFields(rec)
+    else
+        -- Detecta mutacoes legadas feitas diretamente em campos antigos sem passar por setNpcAction
+        if action ~= "hostile_player" and rec.forceHostile == true then
+            action = "hostile_player"
+        elseif action ~= "smoke" and rec.smokingActive == true then
+            action = "smoke"
+        elseif action ~= "read_book" and rec.readingActive == true then
+            action = "read_book"
+        elseif enabledAct and enabledAct ~= action then
+            action = enabledAct
+        elseif action ~= "rest" and rec.resting == true then
+            action = "rest"
+        elseif action ~= "aggressive_zombies" and rec.aggressiveZombies == true
+            and rec.combatEnabled ~= false and rec.fearZombies ~= true then
+            action = "aggressive_zombies"
+        elseif action ~= "follow" and action ~= "follow_fear" and rec.order == "Seguindo" then
+            action = (rec.fearZombies == true) and "follow_fear" or "follow"
+        elseif action == "follow" then
+            if rec.order ~= "Seguindo" then
+                action = LivingSurvivorData.deriveActionFromLegacyFields(rec)
+            elseif rec.fearZombies == true then
+                action = "follow_fear"
+            end
+        elseif action == "follow_fear" then
+            if rec.order ~= "Seguindo" then
+                action = LivingSurvivorData.deriveActionFromLegacyFields(rec)
+            elseif rec.fearZombies ~= true then
+                action = "follow"
+            end
+        elseif action == "hostile_player" and rec.forceHostile ~= true then
+            action = LivingSurvivorData.deriveActionFromLegacyFields(rec)
+        elseif action == "aggressive_zombies" and (rec.aggressiveZombies ~= true or rec.combatEnabled == false or rec.fearZombies == true) then
+            action = LivingSurvivorData.deriveActionFromLegacyFields(rec)
+        elseif action == "rest" and rec.resting ~= true then
+            action = LivingSurvivorData.deriveActionFromLegacyFields(rec)
+        elseif action == "smoke" and rec.smokingActive ~= true then
+            action = LivingSurvivorData.deriveActionFromLegacyFields(rec)
+        elseif action == "read_book" and rec.readingActive ~= true then
+            action = LivingSurvivorData.deriveActionFromLegacyFields(rec)
+        elseif LivingSurvivorData.ACTIVITY_ACTION_IDS[action] and enabledAct ~= action then
+            action = LivingSurvivorData.deriveActionFromLegacyFields(rec)
+        end
+    end
+
+    LivingSurvivorData.applyActiveAction(rec, action)
 end
 
 function LivingSurvivorData.syncToSave(survivor)
@@ -208,18 +415,31 @@ function LivingSurvivorData.syncToSave(survivor)
     rec.friendshipLabel = tostring(survivor.friendshipLabel or rec.friendshipLabel or "")
     rec.romanceLabel = (age < 18) and "" or tostring(survivor.romanceLabel or rec.romanceLabel or "")
     rec.nickname = tostring(survivor.nickname or rec.nickname or "")
+    rec.activeAction = survivor.activeAction
     rec.order = (survivor.order == "Seguindo") and "Seguindo" or "Aguardando"
     rec.immortal = (survivor.immortal ~= false)
+    rec.immune = (survivor.immune == true)
+    rec.enableBreakEquipment = (survivor.enableBreakEquipment ~= false)
     rec.combatEnabled = (survivor.combatEnabled ~= false)
     rec.aggressiveZombies = (survivor.aggressiveZombies == true)
-    rec.fearZombies = (survivor.fearZombies ~= false)
+    rec.fearZombies = (survivor.fearZombies == true)
     rec.eatToCure = (survivor.eatToCure ~= false)
     rec.forceHostile = (survivor.forceHostile == true)
     rec.resting = (survivor.resting == true)
     rec.canBeInfected = (survivor.canBeInfected == true)
     rec.smokingActive = (survivor.smokingActive == true)
     rec.readingActive = (survivor.readingActive == true and not rec.smokingActive)
-    rec.npcActivities = copyNpcActivities(survivor.npcActivities)
+    rec.npcActivities = copyNpcActivities(survivor.npcActivities, true)
+    sanitizeExclusiveActionFields(rec)
+    survivor.activeAction = rec.activeAction
+    survivor.order = rec.order
+    survivor.fearZombies = rec.fearZombies
+    survivor.forceHostile = rec.forceHostile
+    survivor.aggressiveZombies = rec.aggressiveZombies
+    survivor.resting = rec.resting
+    survivor.smokingActive = rec.smokingActive
+    survivor.readingActive = rec.readingActive
+    survivor.npcActivities = copyNpcActivities(rec.npcActivities, true)
     rec.skills = copyDefaultSkills(survivor.skills)
     rec.skillXp = copySkillXp(rec.skills, survivor.skillXp)
     rec.panic = math.max(0.0, math.min(100.0, tonumber(survivor.panic) or 0.0))
@@ -343,7 +563,7 @@ local function buildFromRoster(npc, fallbackId)
     local fLabel = (npc and npc.friendshipLabel ~= "" and npc.friendshipLabel) or (saved and saved.friendshipLabel) or ""
     local rLabel = (age < 18) and "" or ((npc and npc.romanceLabel ~= "" and npc.romanceLabel) or (saved and saved.romanceLabel) or "")
 
-    return {
+    local entry = {
         id = id,
         fullname = (npc and npc.fullname) or "Sobrevivente",
         nickname = tostring((npc and npc.nickname and npc.nickname ~= "" and npc.nickname) or (saved and saved.nickname) or ""),
@@ -361,18 +581,21 @@ local function buildFromRoster(npc, fallbackId)
         trustLabel = tLabel,
         friendshipLabel = fLabel,
         romanceLabel = rLabel,
+        activeAction = (saved and saved.activeAction) or (saved == nil and "none" or nil),
         order = (saved and saved.order == "Seguindo") and "Seguindo" or "Aguardando",
         immortal = (saved == nil or saved.immortal ~= false),
+        immune = (saved ~= nil and saved.immune == true) or false,
+        enableBreakEquipment = (saved == nil or saved.enableBreakEquipment ~= false),
         combatEnabled = (saved == nil or saved.combatEnabled ~= false),
         aggressiveZombies = (saved and saved.aggressiveZombies == true) or false,
-        fearZombies = (saved == nil or saved.fearZombies ~= false),
+        fearZombies = (saved ~= nil and saved.fearZombies == true) or false,
         eatToCure = (saved == nil or saved.eatToCure ~= false),
         forceHostile = (saved and saved.forceHostile == true) or false,
         resting = (saved and saved.resting == true) or false,
         canBeInfected = (saved and saved.canBeInfected == true) or false,
         smokingActive = (saved and saved.smokingActive == true) or false,
         readingActive = (saved and saved.readingActive == true and not (saved and saved.smokingActive == true)) or false,
-        npcActivities = copyNpcActivities(saved and saved.npcActivities),
+        npcActivities = copyNpcActivities(saved and saved.npcActivities, true),
         skills = copyDefaultSkills(saved and saved.skills),
         skillXp = copySkillXp(copyDefaultSkills(saved and saved.skills), saved and saved.skillXp),
         panic = math.max(0.0, math.min(100.0, tonumber(saved and saved.panic) or 0.0)),
@@ -434,6 +657,8 @@ local function buildFromRoster(npc, fallbackId)
         } or nil,
         worldPos = (saved and type(saved.worldPos) == "table") and saved.worldPos or nil
     }
+    sanitizeExclusiveActionFields(entry)
+    return entry
 end
 
 function LivingSurvivorData.getOrCreateSurvivor(survivorId)

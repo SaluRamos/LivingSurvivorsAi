@@ -570,7 +570,7 @@ function LivingWorldNPC.tryOpenDoorAhead(shell, targetX, targetY, recordForClose
     return opened
 end
 
-function LivingWorldNPC.maintainHumanPosture(shell, isMoving, isRunning)
+function LivingWorldNPC.maintainHumanPosture(shell, isMoving, isRunning, isSprinting)
     if not shell or shell:isDead() then return end
     if ActorLib and ActorLib.isPoseLocked(shell) then
         ActorLib.ensureHumanVariables(shell)
@@ -589,29 +589,39 @@ function LivingWorldNPC.maintainHumanPosture(shell, isMoving, isRunning)
             return
         end
 
-        local pace = isRunning and "run" or "walk"
+        local sprintingNow = (isSprinting == true)
+        local runningNow = (isRunning == true) or sprintingNow
+        local pace = sprintingNow and "sprint" or (runningNow and "run" or "walk")
         local sneaking = (md and md.isCrouching == true) or false
         local visuallyResting = (md and md.livingVisuallyResting == true) and (not isMoving)
         safeSetVar(shell, "ALifeSneak", sneaking)
         safeSetVar(shell, "bSneaking", sneaking)
         safeCall(shell, "setSneaking", sneaking)
+        safeCall(shell, "setRunning", isMoving == true and runningNow)
+        safeCall(shell, "setSprinting", isMoving == true and sprintingNow)
 
-        local walkStr = "1.02"
-        local runStr = "1.02"
+        local walkNum = 1.00
+        local runNum = 1.00
         local sId = md and md.livingSurvivorId or nil
         if sId and type(LivingWorldNPC.getNpcMovementModifiers) == "function" then
             local mods = LivingWorldNPC.getNpcMovementModifiers(sId)
             if mods then
-                walkStr = string.format("%.2f", mods.walkSpeed or 1.02)
-                runStr = string.format("%.2f", mods.runSpeed or 1.02)
+                walkNum = math.max(0.95, math.min(1.12, tonumber(mods.walkSpeed) or 1.00))
+                runNum = math.max(0.98, math.min(1.12, tonumber(mods.runSpeed) or 1.00))
             end
         end
+        local catchupBoost = (md and tonumber(md.livingFollowCatchupMul)) or 1.0
+        local effRun = math.min(1.14, runNum * catchupBoost)
+        local effSprint = math.min(1.16, math.max(effRun, 1.00) * 1.04)
+        local walkStr = string.format("%.2f", walkNum)
+        local runStr = string.format("%.2f", effRun)
+        local sprintStr = string.format("%.2f", effSprint)
 
         safeSetVar(shell, "ALifeActor", true)
         safeSetVar(shell, "ALifePace", pace)
         safeSetVar(shell, "ALifeWalkSpeed", walkStr)
         safeSetVar(shell, "ALifeRunSpeed", runStr)
-        safeSetVar(shell, "ALifeSprintSpeed", runStr)
+        safeSetVar(shell, "ALifeSprintSpeed", sprintStr)
         local hideActivityWeapon = (md and md.livingActivityHideWeapon == true)
         if hideActivityWeapon then
             safeSetVar(shell, "ALifeWeaponHeld", false)
@@ -690,7 +700,8 @@ function LivingWorldNPC.maintainHumanPosture(shell, isMoving, isRunning)
         safeCall(shell, "setWalkType", "ALifeHuman")
         safeCall(shell, "setZombieWalkType", "ALifeHuman")
         local aiming = md and md.livingWeaponStance and md.livingWeaponStance.aimWalk
-        safeCall(shell, "setSpeedMod", aiming and 0.68 or 1.02)
+        local speedModVal = aiming and 0.68 or 1.00
+        safeCall(shell, "setSpeedMod", speedModVal)
         safeCall(shell, "setUseless", true)
         safeCall(shell, "setNoTeeth", true)
         safeCall(shell, "setCrawler", false)
@@ -945,7 +956,7 @@ local function holdNpcAfterPathFailure(shell, md, untilMs)
     end)
 end
 
-function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
+function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning, isSprinting)
     if not shell or shell:isDead() then return false end
     if ActorLib and ActorLib.isPoseLocked(shell) then return false end
     local mdPre = type(shell.getModData) == "function" and shell:getModData() or nil
@@ -1039,7 +1050,9 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
         local inPathState = (PathFindState ~= nil and curState == PathFindState.instance())
             or (WalkTowardState ~= nil and curState == WalkTowardState.instance())
         local remaining = math.sqrt((routeX - cX)^2 + (routeY - cY)^2)
-        if inPathState and remaining <= 0.55 then
+        local tight = md and md.livingTightApproachUntilMs and now < md.livingTightApproachUntilMs
+        local stopThresh = (isRunning == true or isSprinting == true) and 0.35 or (tight and 0.14 or 0.55)
+        if inPathState and remaining <= stopThresh then
             keepMoving = false
             LivingWorldNPC.stopMove(shell)
             return
@@ -1069,10 +1082,13 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
         end
 
         local aiming = md and md.livingWeaponStance and md.livingWeaponStance.aimWalk
-        if targetShift > (aiming and 0.18 or 1.0) or not inPathState then
-            behavior:cancel()
-            pcall(function() behavior:reset() end)
-            safeCall(shell, "setPath2", nil)
+        local repathThreshold = aiming and 0.18 or ((isRunning == true or isSprinting == true) and 3.8 or 1.0)
+        if targetShift > repathThreshold or (inPathState and remaining <= 1.2 and targetShift > 1.2) or not inPathState then
+            if (not inPathState) or aiming then
+                behavior:cancel()
+                pcall(function() behavior:reset() end)
+                safeCall(shell, "setPath2", nil)
+            end
             if md then
                 md.lastTargetX = routeX
                 md.lastTargetY = routeY
@@ -1091,10 +1107,13 @@ function LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
         safeCall(shell, "setTarget", nil)
         safeCall(shell, "clearAggroList")
         safeCall(shell, "setUseless", true)
-        LivingWorldNPC.maintainHumanPosture(shell, true, isRunning == true)
+        LivingWorldNPC.maintainHumanPosture(shell, true, isRunning == true, isSprinting == true)
 
         if type(shell.setRunning) == "function" then
-            shell:setRunning(isRunning == true)
+            shell:setRunning(isRunning == true or isSprinting == true)
+        end
+        if type(shell.setSprinting) == "function" then
+            shell:setSprinting(isSprinting == true)
         end
         if PathFindState ~= nil and not inPathState then
             shell:changeState(PathFindState.instance())
@@ -2054,11 +2073,11 @@ local function getFollowTrailWaypoint(shell, md)
     return waypoint
 end
 
-function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, offsetIdx)
+function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, offsetIdx, isSprinting, canRun)
     if not shell or shell:isDead() or not p then return end
     syncLowClimbCompletion(shell)
     if LivingWorldNPC.isTraversingFenceOrWindow(shell) then
-        LivingWorldNPC.maintainHumanPosture(shell, true, false)
+        LivingWorldNPC.maintainHumanPosture(shell, true, false, false)
         return
     end
     if ActorLib and ActorLib.isPoseLocked(shell) then
@@ -2083,20 +2102,85 @@ function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, 
 
     LivingWorldNPC.updatePendingCloseDoors(shell, p)
 
-    if dist > followDist or dZ >= 0.8 then
+    local sId = md and md.livingSurvivorId or nil
+    local allowRun = (canRun ~= false) and not (sId and type(LivingWorldNPC.isNpcOverloaded) == "function" and LivingWorldNPC.isNpcOverloaded(shell, sId))
+    local pRunning = (type(p.isRunning) == "function" and p:isRunning() == true)
+    local pSprinting = (type(p.isSprinting) == "function" and p:isSprinting() == true) or (isSprinting == true)
+    local pMovingFast = pRunning or pSprinting or (isRunning == true)
+    local pWalking = (type(p.isPlayerMoving) == "function" and p:isPlayerMoving() == true) or false
+    local baseFollowDist = tonumber(followDist) or 2.2
+    local effectiveFollowDist = pMovingFast and math.min(baseFollowDist, 1.35 + ((offsetIdx or 1) - 1) * 0.25) or baseFollowDist
+    local wantSprint = allowRun and (pSprinting or dist > 12.0)
+    local wantRun = allowRun and (pMovingFast or dist > 3.5)
+
+    if md then
+        if wantRun and dist > 5.0 then
+            md.livingFollowCatchupMul = math.min(1.08, 1.0 + ((dist - 5.0) * 0.01))
+        else
+            md.livingFollowCatchupMul = 1.0
+        end
+    end
+
+    if dist > effectiveFollowDist or (pMovingFast and (pWalking or pRunning or pSprinting) and dist > 1.05) or dZ >= 0.8 then
         if tryHopFenceTowardPlayer(shell, pX, pY, pZ) then
-            LivingWorldNPC.maintainHumanPosture(shell, true, false)
+            LivingWorldNPC.maintainHumanPosture(shell, true, false, false)
             return
         end
 
-        -- Do not path into the occupied player tile. Keep a clear follow gap so
-        -- PathFindBehavior2 does not fail WalkingOnTheSpot against the player.
-        local targetGap = math.max(1.0, (tonumber(followDist) or 2.2) - 0.65)
         local targetX, targetY, targetZ = pX, pY, pZ
-        if dist > 0.01 then
-            targetX = pX + ((cX - pX) / dist) * targetGap
-            targetY = pY + ((cY - pY) / dist) * targetGap
+        local usedLeadTarget = false
+        if (pRunning or pSprinting or isRunning == true) and dZ < 0.8 then
+            local fx, fy = nil, nil
+            pcall(function()
+                if type(p.getForwardDirection) == "function" then
+                    local fwd = p:getForwardDirection()
+                    if fwd and fwd.getX and fwd.getY then
+                        fx, fy = tonumber(fwd:getX()), tonumber(fwd:getY())
+                    end
+                elseif type(p.getLookAngleRadians) == "function" then
+                    local ang = tonumber(p:getLookAngleRadians())
+                    if ang then
+                        fx, fy = math.cos(ang), math.sin(ang)
+                    end
+                end
+            end)
+            if (not fx or not fy or (fx * fx + fy * fy) < 0.01) and dist > 0.01 then
+                fx, fy = dx / dist, dy / dist
+            end
+            if fx and fy then
+                local fLen = math.sqrt(fx * fx + fy * fy)
+                if fLen > 0.01 then
+                    fx, fy = fx / fLen, fy / fLen
+                    local sideSign = (((offsetIdx or 1) % 2) == 0) and -1 or 1
+                    local perpX, perpY = -fy * sideSign, fx * sideSign
+                    local sideOffset = 1.2 + math.floor(((offsetIdx or 1) - 1) / 2) * 0.65
+                    local leadDist = (pSprinting or dist > 6.5) and 5.2 or 4.0
+                    local candX = pX + fx * leadDist + perpX * sideOffset
+                    local candY = pY + fy * leadDist + perpY * sideOffset
+                    local cell = type(getCell) == "function" and getCell() or nil
+                    local fz = math.floor((tonumber(pZ) or 0) + 0.5)
+                    local candSq = cell and cell:getGridSquare(math.floor(candX), math.floor(candY), fz) or nil
+                    local npcSq = cell and cell:getGridSquare(math.floor(cX), math.floor(cY), math.floor((tonumber(cZ) or 0) + 0.5)) or nil
+                    local candClear = candSq
+                        and LivingWorldNPC.isStandableSquare(candSq)
+                        and (not hasWindowEdgeOnStraightRay(cX, cY, candX, candY, fz))
+                        and (not npcSq or npcSq == candSq or type(npcSq.isBlockedTo) ~= "function" or not npcSq:isBlockedTo(candSq))
+                    if candClear then
+                        targetX, targetY, targetZ = candX, candY, pZ
+                        usedLeadTarget = true
+                    end
+                end
+            end
         end
+
+        if not usedLeadTarget then
+            local targetGap = pMovingFast and 0.70 or math.max(1.0, baseFollowDist - 0.65)
+            if dist > 0.01 then
+                targetX = pX + ((cX - pX) / dist) * targetGap
+                targetY = pY + ((cY - pY) / dist) * targetGap
+            end
+        end
+
         local pendingClimb = findPendingClimbForNpc(shell, cX, cY, math.floor((cZ or 0) + 0.5), pX, pY, pZ)
         if pendingClimb then
             local dNpcToClimb = ActorLib.dist2D(cX, cY, pendingClimb.x, pendingClimb.y)
@@ -2115,16 +2199,16 @@ function LivingWorldNPC.stepFollowTowardPlayer(shell, p, followDist, isRunning, 
         end
 
         LivingWorldNPC.tryOpenDoorAhead(shell, targetX, targetY, true)
-        local moveAccepted = LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, isRunning)
+        local moveAccepted = LivingWorldNPC.issueMove(shell, targetX, targetY, targetZ, wantRun, wantSprint)
         if not moveAccepted and md then
             local waypoint = getFollowTrailWaypoint(shell, md)
             if waypoint then
                 local startedTrailClimb = tryHopFenceTowardPlayer(shell, waypoint.x, waypoint.y, waypoint.z)
                 if startedTrailClimb then
-                    LivingWorldNPC.maintainHumanPosture(shell, true, false)
+                    LivingWorldNPC.maintainHumanPosture(shell, true, false, false)
                 else
                     LivingWorldNPC.tryOpenDoorAhead(shell, waypoint.x, waypoint.y, true)
-                    LivingWorldNPC.issueMove(shell, waypoint.x, waypoint.y, waypoint.z, isRunning)
+                    LivingWorldNPC.issueMove(shell, waypoint.x, waypoint.y, waypoint.z, wantRun, wantSprint)
                 end
             end
         end
@@ -2178,9 +2262,23 @@ end
 
 function LivingWorldNPC.setFollowOrder(survivorId, shouldFollow)
     if not survivorId then return false end
-    local normalized = shouldFollow and "Seguindo" or "Aguardando"
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
-    if s then
+    local curAction = (type(LivingWorldNPC.getNpcActiveAction) == "function")
+        and LivingWorldNPC.getNpcActiveAction(survivorId) or "none"
+    local normalized = shouldFollow and "Seguindo" or "Aguardando"
+
+    if type(LivingWorldNPC.setNpcAction) == "function" then
+        if shouldFollow then
+            local nextFollowAction = (curAction == "follow_fear" or (s and s.fearZombies == true))
+                and "follow_fear" or "follow"
+            LivingWorldNPC.setNpcAction(survivorId, nextFollowAction, { silent = true })
+        elseif curAction == "follow" or curAction == "follow_fear" then
+            LivingWorldNPC.setNpcAction(survivorId, "none", { silent = true })
+        elseif s then
+            s.order = "Aguardando"
+            LivingSurvivorData.syncToSave(s)
+        end
+    elseif s then
         s.order = normalized
         LivingSurvivorData.syncToSave(s)
     end
@@ -2191,16 +2289,6 @@ function LivingWorldNPC.setFollowOrder(survivorId, shouldFollow)
     if char and not char:isDead() then
         local md = type(char.getModData) == "function" and char:getModData() or nil
         if normalized == "Seguindo" then
-            if type(LivingWorldNPC.clearNpcRestState) == "function" then
-                LivingWorldNPC.clearNpcRestState(st, char)
-            elseif ActorLib then
-                ActorLib.clearPoseLock(char)
-            end
-            if md then
-                md.anchorX = nil
-                md.anchorY = nil
-                md.anchorZ = nil
-            end
             if p then
                 if type(char.faceThisObject) == "function" then pcall(char.faceThisObject, char, p) end
                 LivingWorldNPC.issueMove(char, p:getX(), p:getY(), p:getZ(), false)

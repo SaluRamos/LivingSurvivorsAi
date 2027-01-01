@@ -58,8 +58,25 @@ local function objectDescription(object)
         if object.getObjectName then table.insert(parts, tostring(object:getObjectName() or "")) end
     end)
     pcall(function()
+        if object.getName then table.insert(parts, tostring(object:getName() or "")) end
+    end)
+    pcall(function()
         local sprite = object.getSprite and object:getSprite() or nil
-        if sprite and sprite.getName then table.insert(parts, tostring(sprite:getName() or "")) end
+        if sprite then
+            if sprite.getName then table.insert(parts, tostring(sprite:getName() or "")) end
+            local props = sprite.getProperties and sprite:getProperties() or nil
+            if props and props.get then
+                table.insert(parts, tostring(props:get("GroupName") or ""))
+                table.insert(parts, tostring(props:get("CustomName") or ""))
+            end
+        end
+    end)
+    pcall(function()
+        local props = object.getProperties and object:getProperties() or nil
+        if props and props.get then
+            table.insert(parts, tostring(props:get("GroupName") or ""))
+            table.insert(parts, tostring(props:get("CustomName") or ""))
+        end
     end)
     pcall(function()
         if object.getClass then table.insert(parts, tostring(object:getClass() or "")) end
@@ -93,15 +110,17 @@ end
 
 local function withinRadius(char, object, radius)
     local x, y, z = nil, nil, nil
-    pcall(function()
-        if object.getX then x = object:getX() end
-        if object.getY then y = object:getY() end
-        if object.getZ then z = object:getZ() end
-    end)
-    if x == nil and object.getSquare then
+    if object and object.getSquare then
         pcall(function()
             local square = object:getSquare()
             if square then x, y, z = square:getX() + 0.5, square:getY() + 0.5, square:getZ() end
+        end)
+    end
+    if x == nil then
+        pcall(function()
+            if object.getX then x = object:getX() end
+            if object.getY then y = object:getY() end
+            if object.getZ then z = object:getZ() end
         end)
     end
     if x == nil then return nil end
@@ -153,6 +172,15 @@ local function isItemBroken(item)
 end
 
 local function hasItem(char, predicate)
+    if not char or type(predicate) ~= "function" then return nil end
+    local handPrimary, handSecondary = nil, nil
+    pcall(function()
+        if type(char.getPrimaryHandItem) == "function" then handPrimary = char:getPrimaryHandItem() end
+        if type(char.getSecondaryHandItem) == "function" then handSecondary = char:getSecondaryHandItem() end
+    end)
+    if handPrimary and predicate(handPrimary) then return handPrimary end
+    if handSecondary and predicate(handSecondary) then return handSecondary end
+
     local inventory = nil
     pcall(function() inventory = char:getInventory() end)
     if not inventory then return nil end
@@ -217,27 +245,108 @@ local function isFishingRod(item)
     return string.find(lower(text), "fishingrod", 1, true) ~= nil
 end
 
-local function hasBandage(item)
-    if hasTag(item, "BANDAGE") then return true end
+local function isDirtyBandageName(text)
+    return string.find(text, "dirty", 1, true) ~= nil
+end
+
+local function isCleanBandage(item)
+    if not item or isItemBroken(item) then return false end
     local text = ""
     pcall(function()
-        text = tostring((item.getFullType and item:getFullType()) or (item.getType and item:getType()) or "")
+        text = lower((item.getFullType and item:getFullType()) or (item.getType and item:getType()) or "")
     end)
-    text = lower(text)
+    if isDirtyBandageName(text) then return false end
+    if hasTag(item, "REUSABLE_BANDAGE") or hasTag(item, "BANDAGE") then return true end
+    local power = 0
+    pcall(function()
+        if type(item.getBandagePower) == "function" then power = tonumber(item:getBandagePower()) or 0 end
+    end)
+    if power > 0 then return true end
     return string.find(text, "bandage", 1, true) ~= nil
         or string.find(text, "rippedsheets", 1, true) ~= nil
         or string.find(text, "rippedcloth", 1, true) ~= nil
+        or string.find(text, "denimstrips", 1, true) ~= nil
+        or string.find(text, "leatherstrips", 1, true) ~= nil
+end
+
+local function hasBandage(item)
+    if isCleanBandage(item) then return true end
+    if not item or isItemBroken(item) then return false end
+    local power = 0
+    pcall(function()
+        if type(item.getBandagePower) == "function" then power = tonumber(item:getBandagePower()) or 0 end
+    end)
+    if power > 0 then return true end
+    local text = ""
+    pcall(function()
+        text = lower((item.getFullType and item:getFullType()) or (item.getType and item:getType()) or "")
+    end)
+    return string.find(text, "bandage", 1, true) ~= nil
+        or string.find(text, "rippedsheets", 1, true) ~= nil
+        or string.find(text, "rippedcloth", 1, true) ~= nil
+        or string.find(text, "denimstrips", 1, true) ~= nil
+        or string.find(text, "leatherstrips", 1, true) ~= nil
 end
 
 local function hasWound(survivor)
     local health = survivor and survivor.health or nil
-    return type(health) == "table"
-        and ((tonumber(health.hp) or 100) < 100 or (type(health.wounds) == "table" and #health.wounds > 0))
+    if type(health) ~= "table" then return false end
+    if (tonumber(health.hp) or 100) < 99.5 then return true end
+    if type(health.wounds) == "table" and #health.wounds > 0 then return true end
+    if type(health.bodyPartDamage) == "table" then
+        for _, dmg in pairs(health.bodyPartDamage) do
+            if (tonumber(dmg) or 0) > 0 then return true end
+        end
+    end
+    return false
 end
 
 local function isWaterSquare(square)
-    local ok, water = pcall(function() return square and square.isWater and square:isWater() end)
-    return ok and water == true
+    if not square then return false end
+    local water = false
+    pcall(function()
+        if type(square.hasFloorOverWater) == "function" and square:hasFloorOverWater() == true then
+            return
+        end
+        if IsoFlagType and IsoFlagType.water ~= nil and type(square.getProperties) == "function" then
+            local props = square:getProperties()
+            if props and type(props.has) == "function" and props:has(IsoFlagType.water) == true then
+                water = true
+                return
+            end
+        end
+        if type(square.isWaterSquare) == "function" and square:isWaterSquare() == true then
+            water = true
+            return
+        end
+        if type(square.getWaterObject) == "function" and square:getWaterObject() ~= nil then
+            water = true
+            return
+        end
+    end)
+    return water
+end
+
+local function findBestAdjacentStandable(char, tx, ty, tz, avoidWater)
+    local cx, cy = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0
+    local floorZ = math.floor((tonumber(tz) or 0) + 0.5)
+    local standFn = LivingWorldNPC and LivingWorldNPC.isStandableSquare
+    local bestSq, bestDist = nil, math.huge
+    local offsets = {
+        { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+        { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 }
+    }
+    for _, off in ipairs(offsets) do
+        local sq = getSquare(tx + off[1], ty + off[2], floorZ)
+        if sq and (not avoidWater or not isWaterSquare(sq)) and (not standFn or standFn(sq)) then
+            local ax, ay = sq:getX() + 0.5, sq:getY() + 0.5
+            local d = math.sqrt((ax - cx)^2 + (ay - cy)^2)
+            if d < bestDist then
+                bestSq, bestDist = sq, d
+            end
+        end
+    end
+    return bestSq, bestDist
 end
 
 local function hasAdjacentStandableShore(square)
@@ -261,48 +370,30 @@ end
 
 local function findWaterSquare(char, radius)
     local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
-    local tileRadius = math.max(1, math.ceil(tonumber(radius) or 1))
+    local searchR = math.max(1, tonumber(radius) or 1)
+    local tileRadius = math.max(1, math.ceil(searchR))
     local bestShore, bestShoreDist = nil, math.huge
-    local bestAny, bestAnyDist = nil, math.huge
+    local sawAnyWater = false
     for x = math.floor(cx) - tileRadius, math.floor(cx) + tileRadius do
         for y = math.floor(cy) - tileRadius, math.floor(cy) + tileRadius do
             local square = getSquare(x, y, cz)
             if square and isWaterSquare(square) then
                 local dx, dy = (x + 0.5) - cx, (y + 0.5) - cy
                 local distance = math.sqrt(dx * dx + dy * dy)
-                if distance <= radius then
-                    if hasAdjacentStandableShore(square) then
+                if distance <= searchR then
+                    sawAnyWater = true
+                    if distance <= 1.55 or hasAdjacentStandableShore(square) then
                         if distance < bestShoreDist then
                             bestShore, bestShoreDist = square, distance
                         end
-                    elseif distance < bestAnyDist then
-                        bestAny, bestAnyDist = square, distance
                     end
                 end
             end
         end
     end
-    return bestShore or bestAny
-end
-
-local function findVehicle(char, radius)
-    if type(getCell) ~= "function" then return nil end
-    local ok, cell = pcall(getCell)
-    if not ok or not cell or type(cell.getVehicles) ~= "function" then return nil end
-    local okVehicles, vehicles = pcall(cell.getVehicles, cell)
-    if not okVehicles or not vehicles then return nil end
-    local okSize, count = pcall(function() return vehicles:size() end)
-    if not okSize then return nil end
-    local best, bestDistance = nil, math.huge
-    for index = 0, count - 1 do
-        local vehicle = nil
-        pcall(function() vehicle = vehicles:get(index) end)
-        local distance = vehicle and withinRadius(char, vehicle, radius) or nil
-        if distance and distance < bestDistance then
-            best, bestDistance = vehicle, distance
-        end
-    end
-    return best
+    if bestShore then return bestShore, nil end
+    if sawAnyWater then return nil, "requer margem acessível perto da água" end
+    return nil, "requer água dentro do raio"
 end
 
 local function isFurnitureCandidate(object)
@@ -314,6 +405,235 @@ local function resolveSeat(char, object)
     if not ActorLib or type(ActorLib.resolveFurnitureSeatPlan) ~= "function" then return nil end
     local ok, plan = pcall(ActorLib.resolveFurnitureSeatPlan, char, object)
     return ok and plan or nil
+end
+
+local function isSinkObject(object)
+    if not object then return false end
+    local spriteName = ""
+    pcall(function()
+        local sprite = object.getSprite and object:getSprite() or nil
+        if sprite and sprite.getName then
+            spriteName = lower(sprite:getName() or "")
+        end
+    end)
+    if string.find(spriteName, "fixtures_sinks_", 1, true) ~= nil then
+        return true
+    end
+    local name = objectDescription(object)
+    return string.find(name, "sink", 1, true) ~= nil
+        or string.find(name, "sinks", 1, true) ~= nil
+        or string.find(name, "washbasin", 1, true) ~= nil
+        or string.find(name, "lavatorio", 1, true) ~= nil
+end
+
+local function resolveObjectApproachPlan(char, object)
+    if not char or not object then return nil end
+    local objSq = nil
+    pcall(function() if object.getSquare then objSq = object:getSquare() end end)
+    if not objSq then return nil end
+
+    local facingStr = nil
+    pcall(function()
+        local sprite = object.getSprite and object:getSprite() or nil
+        local props = sprite and sprite.getProperties and sprite:getProperties() or nil
+        if props and props.get then
+            local f = props:get("Facing")
+            if type(f) == "string" and f ~= "" then facingStr = f end
+        end
+        if not facingStr then
+            local objProps = object.getProperties and object:getProperties() or nil
+            if objProps and objProps.get then
+                local f = objProps:get("Facing")
+                if type(f) == "string" and f ~= "" then facingStr = f end
+            end
+        end
+        if not facingStr and type(object.getFacing) == "function" then
+            local dir = object:getFacing()
+            if dir and ActorLib and type(ActorLib.dirToName) == "function" then
+                local name = ActorLib.dirToName(dir)
+                if type(name) == "string" and name ~= "" then facingStr = name end
+            end
+        end
+    end)
+
+    local preferredDir = facingStr
+    if not preferredDir and ActorLib and type(ActorLib.deltaToCardinalDir) == "function" and type(ActorLib.dirToName) == "function" then
+        local _, dirName = ActorLib.deltaToCardinalDir(
+            (tonumber(char:getX()) or 0) - (objSq:getX() + 0.5),
+            (tonumber(char:getY()) or 0) - (objSq:getY() + 0.5)
+        )
+        preferredDir = dirName
+    end
+
+    local approachSq = nil
+    if ActorLib and type(ActorLib.resolveFurnitureApproachSquare) == "function" then
+        local ok, sq = pcall(ActorLib.resolveFurnitureApproachSquare, objSq, preferredDir or "S", char:getX(), char:getY())
+        if ok and sq then approachSq = sq end
+    end
+    if not approachSq then
+        local tx, ty, tz = objSq:getX(), objSq:getY(), objSq:getZ()
+        local standFn = LivingWorldNPC and LivingWorldNPC.isStandableSquare
+        local canStepFn = ActorLib and ActorLib.canStepBetween
+        local bestDist = math.huge
+        for _, off in ipairs({ { 0, 1 }, { 0, -1 }, { 1, 0 }, { -1, 0 } }) do
+            local sq = getSquare(tx + off[1], ty + off[2], tz)
+            if sq and (not standFn or standFn(sq)) and (not canStepFn or canStepFn(sq, objSq)) then
+                local d = math.sqrt((sq:getX() + 0.5 - (tonumber(char:getX()) or 0))^2 + (sq:getY() + 0.5 - (tonumber(char:getY()) or 0))^2)
+                if d < bestDist then
+                    bestDist = d
+                    approachSq = sq
+                end
+            end
+        end
+    end
+    if not approachSq then return nil end
+    local ax = approachSq:getX()
+    local ay = approachSq:getY()
+    local ox = objSq:getX() or ax
+    local oy = objSq:getY() or ay
+    local dx = ox - ax
+    local dy = oy - ay
+    local dLen = math.sqrt(dx * dx + dy * dy)
+    local closeX = ax + 0.5
+    local closeY = ay + 0.5
+    if dLen > 0.01 then
+        -- Aproxima o ponto de parada até quase encostar na pia/objeto
+        closeX = closeX + (dx / dLen) * 0.24
+        closeY = closeY + (dy / dLen) * 0.24
+    end
+    return {
+        approachSq = approachSq,
+        approachX = closeX,
+        approachY = closeY,
+        approachZ = approachSq:getZ(),
+        tightArrival = true
+    }
+end
+
+local function findNearestObjectPlan(char, radius, defaultRadius, predicate, notFoundMsg, blockedMsg)
+    if not char then return nil, notFoundMsg end
+    local searchR = math.max(1, tonumber(radius) or defaultRadius)
+    local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+    local tileRadius = math.max(1, math.ceil(searchR))
+    local candidates = {}
+    for x = math.floor(cx) - tileRadius, math.floor(cx) + tileRadius do
+        for y = math.floor(cy) - tileRadius, math.floor(cy) + tileRadius do
+            local square = getSquare(x, y, cz)
+            if square then
+                for _, object in ipairs(squareObjects(square)) do
+                    local distance = withinRadius(char, object, searchR)
+                    if distance and predicate(object, square) then
+                        table.insert(candidates, { object = object, distance = distance })
+                    end
+                end
+            end
+        end
+    end
+    if #candidates == 0 then
+        return nil, notFoundMsg
+    end
+    table.sort(candidates, function(a, b) return a.distance < b.distance end)
+    for _, candidate in ipairs(candidates) do
+        local plan = resolveObjectApproachPlan(char, candidate.object)
+        if plan then
+            return { object = candidate.object, approachPlan = plan }, nil
+        end
+    end
+    return nil, blockedMsg
+end
+
+local function findNearestSinkPlan(char, radius)
+    return findNearestObjectPlan(
+        char,
+        radius,
+        4,
+        isSinkObject,
+        "requer pia próxima",
+        "requer espaço livre em frente à pia"
+    )
+end
+
+local function isCookingSurfaceObject(object)
+    if not object then return false end
+    local isCookObj = false
+    pcall(function()
+        if type(instanceof) == "function" then
+            isCookObj = (instanceof(object, "IsoStove") == true)
+                or (instanceof(object, "IsoBarbecue") == true)
+        end
+    end)
+    if isCookObj then return true end
+    local name = objectDescription(object)
+    return string.find(name, "stove", 1, true) ~= nil
+        or string.find(name, "oven", 1, true) ~= nil
+        or string.find(name, "bbq", 1, true) ~= nil
+        or string.find(name, "barbecue", 1, true) ~= nil
+        or string.find(name, "microwave", 1, true) ~= nil
+        or string.find(name, "appliances_cooking", 1, true) ~= nil
+        or string.find(name, "woodstove", 1, true) ~= nil
+        or string.find(name, "fogao", 1, true) ~= nil
+end
+
+local function findNearestCookPlan(char, radius)
+    return findNearestObjectPlan(
+        char,
+        radius,
+        15,
+        isCookingSurfaceObject,
+        "requer fogão, forno ou churrasqueira próxima",
+        "requer espaço livre em frente ao fogão"
+    )
+end
+
+local function isToiletObject(object)
+    if ActorLib and type(ActorLib.isToiletObject) == "function" then
+        return ActorLib.isToiletObject(object)
+    end
+    return false
+end
+
+local function findNearestToiletPlan(char, radius)
+    if not char then return nil, "requer vaso sanitário próximo" end
+    local searchR = math.max(1, tonumber(radius) or 12)
+    local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+    local tileRadius = math.max(1, math.ceil(searchR))
+    local candidates = {}
+    for x = math.floor(cx) - tileRadius, math.floor(cx) + tileRadius do
+        for y = math.floor(cy) - tileRadius, math.floor(cy) + tileRadius do
+            local square = getSquare(x, y, cz)
+            if square then
+                for _, object in ipairs(squareObjects(square)) do
+                    local distance = withinRadius(char, object, searchR)
+                    if distance and isToiletObject(object) then
+                        table.insert(candidates, { object = object, distance = distance })
+                    end
+                end
+            end
+        end
+    end
+    if #candidates == 0 then
+        return nil, "requer vaso sanitário próximo"
+    end
+    table.sort(candidates, function(a, b) return a.distance < b.distance end)
+
+    local sawWithSeatingData = false
+    for _, candidate in ipairs(candidates) do
+        local toilet = candidate.object
+        local plan = resolveSeat(char, toilet)
+        if plan then
+            return { object = toilet, seatPlan = plan }, nil
+        end
+        if ActorLib and type(ActorLib.getFurnitureFacingAndOffset) == "function" then
+            local okInfo, info = pcall(ActorLib.getFurnitureFacingAndOffset, toilet)
+            if okInfo and info and info.hasSeatingData then
+                sawWithSeatingData = true
+            end
+        end
+    end
+    if sawWithSeatingData then
+        return nil, "requer espaço livre ao redor do vaso sanitário"
+    end
+    return nil, "vaso sem assento compatível com seating data"
 end
 
 local function findSeatNearObject(char, target, radius, toiletOnly)
@@ -334,7 +654,7 @@ local function findSeatNearObject(char, target, radius, toiletOnly)
         for y = ty - seatRange, ty + seatRange do
             local square = getSquare(x, y, tz)
             for _, object in ipairs(squareObjects(square)) do
-                if isFurnitureCandidate(object) then
+                if isFurnitureCandidate(object) and not isToiletObject(object) then
                     local plan = resolveSeat(char, object)
                     if plan then
                         local dx, dy = (tonumber(plan.seatX) or x) - tx, (tonumber(plan.seatY) or y) - ty
@@ -348,19 +668,6 @@ local function findSeatNearObject(char, target, radius, toiletOnly)
         end
     end
     return bestPlan
-end
-
-local function findContainerObject(char, radius)
-    return findObject(char, radius, function(object)
-        local container = nil
-        pcall(function() if object.getContainer then container = object:getContainer() end end)
-        if not container then return false end
-        local items = nil
-        pcall(function() items = container:getItems() end)
-        if not items then return false end
-        local ok, count = pcall(function() return items:size() end)
-        return ok and count > 0
-    end)
 end
 
 local function currentSquare(char)
@@ -439,6 +746,8 @@ local function resolveBumpType(definition, params, target, survivor)
 end
 
 local equipActivityItem
+local clearAnimation
+local disableActivityAndResetAction
 
 local definitions = {
     {
@@ -447,27 +756,22 @@ local definitions = {
         defaultParams = { durationSec = 20, searchRadius = 8 }
     },
     {
-        id = "exercise", label = "Exercitar-se", targetKind = "none",
+        id = "exercise", label = "Exercitar-se", targetKind = "none", hideWeapon = true,
         conditionText = "Sem combate ativo. O tipo de exercício escolhe o clipe do jogador.",
         defaultParams = { durationSec = 20, exerciseType = "squats" }
     },
     {
-        id = "wash_sink", label = "Lavar-se na pia", bumpType = "ALifeWashFace", targetKind = "sink",
+        id = "wash_sink", label = "Lavar-se na pia", bumpType = "ALifeWashFace", targetKind = "sink", hideWeapon = true,
         conditionText = "Pia dentro do raio configurado.",
         defaultParams = { durationSec = 12, searchRadius = 4 }
     },
     {
-        id = "mechanics", label = "Mecânica no capô", bumpType = "ALifeVehicleWorkMid", targetKind = "vehicle",
-        conditionText = "Veículo dentro do raio configurado.",
-        defaultParams = { durationSec = 18, searchRadius = 5 }
+        id = "scavenge", label = "Coletar recursos", targetKind = "outdoors",
+        conditionText = "NPC em área externa e sem zumbis próximos.",
+        defaultParams = { durationSec = 18, searchRadius = 50, focusCategory = "None" }
     },
     {
-        id = "scavenge", label = "Coletar recursos", bumpType = "ALifeGroundGather", targetKind = "outdoors",
-        conditionText = "NPC em área externa.",
-        defaultParams = { durationSec = 18 }
-    },
-    {
-        id = "chop_tree", label = "Cortar árvore", bumpType = "ALifeChopTree", targetKind = "tree",
+        id = "chop_tree", label = "Cortar arvore", bumpType = "ALifeChopTree", targetKind = "tree",
         conditionText = "Machado disponível e árvore dentro do raio.",
         defaultParams = { durationSec = 20, searchRadius = 10 }
     },
@@ -478,26 +782,33 @@ local definitions = {
     },
     {
         id = "cook", label = "Cozinhar", bumpType = "ALifeCook", targetKind = "cooking_surface",
+        hideWeapon = true, faceBeforeStart = true,
         conditionText = "Fogão, forno ou churrasqueira dentro do raio.",
-        defaultParams = { durationSec = 18, searchRadius = 4 }
+        defaultParams = { durationSec = 18, searchRadius = 15 }
     },
     {
-        id = "self_treat", label = "Tratar ferimentos", targetKind = "bandage",
-        conditionText = "Ferimento registrado e atadura ou tecido rasgado no inventário.",
-        defaultParams = { durationSec = 12 }
+        id = "self_treat", label = "Tratar ferimentos", targetKind = "bandage", hideWeapon = true,
+        conditionText = "Ferimento registrado no NPC. Usa atadura/tecido rasgado ou busca tecidos sem proteção próximos para rasgar.",
+        defaultParams = { durationSec = 6, searchRadius = 15 }
+    },
+    {
+        id = "treat_player", label = "Tratar ferimento do player", bumpType = "ALifeSearchMid", targetKind = "player", hideWeapon = true,
+        conditionText = "Player ferido dentro do raio. Não requer itens no inventário.",
+        defaultParams = { durationSec = 5, searchRadius = 20 }
     },
     {
         id = "toilet", label = "Usar o banheiro", targetKind = "toilet_seat", requiresSeat = true,
         conditionText = "Vaso sanitário com assento compatível com SeatingData.",
-        defaultParams = { durationSec = 15, searchRadius = 5 }
+        defaultParams = { durationSec = 15, searchRadius = 12 }
     },
     {
-        id = "loot_house", label = "Lotear casas", targetKind = "container",
-        conditionText = "Recipiente com itens dentro do raio.",
-        defaultParams = { durationSec = 12, searchRadius = 5 }
+        id = "loot_house", label = "Lotear casa", targetKind = "loot_house",
+        conditionText = "Itens disponíveis na residência atual ou dentro do raio em área externa.",
+        defaultParams = { durationSec = 120, searchRadius = 15 }
     },
     {
         id = "transfer_items", label = "Transferir itens", bumpType = "ALifeSearchMid", targetKind = "inventory",
+        hideInDetailsUI = true,
         conditionText = "Inventário do NPC contém pelo menos um item.",
         defaultParams = { durationSec = 8 }
     }
@@ -533,31 +844,247 @@ local function playActivitySound(char, soundName)
     return ref
 end
 
-local function createCaughtFishForNpc(char, survivorId, waterSquare)
-    local fishItem = nil
+local function randomUnitFloat()
+    if type(ZombRandFloat) == "function" then
+        local ok, v = pcall(ZombRandFloat, 0.0, 1.0)
+        if ok and tonumber(v) then return tonumber(v) end
+    end
+    if type(ZombRand) == "function" then
+        local ok, v = pcall(ZombRand, 10000)
+        if ok and tonumber(v) then return tonumber(v) / 10000.0 end
+    end
+    if type(math) == "table" and type(math.random) == "function" then
+        return math.random()
+    end
+    return 0.5
+end
+
+local function randomInt(minVal, maxVal)
+    local lo = math.floor(tonumber(minVal) or 1)
+    local hi = math.floor(tonumber(maxVal) or lo)
+    if hi <= lo then return lo end
+    if type(ZombRand) == "function" then
+        local ok, v = pcall(ZombRand, hi - lo + 1)
+        if ok and tonumber(v) then
+            return lo + math.floor(tonumber(v))
+        end
+    end
+    if type(math) == "table" and type(math.random) == "function" then
+        return math.random(lo, hi)
+    end
+    return lo
+end
+
+local function createTrashItemForNpc()
+    local trashItem = nil
+    pcall(function()
+        if type(Fishing) == "table" and type(Fishing.trashItems) == "table" and #Fishing.trashItems > 0
+            and type(instanceItem) == "function" then
+            local idx = randomInt(1, #Fishing.trashItems)
+            trashItem = instanceItem(Fishing.trashItems[idx])
+        end
+    end)
+    if not trashItem and type(instanceItem) == "function" then
+        local fallbacks = { "Base.Seaweed", "Base.RippedSheetsDirty", "Base.BrokenFishingNet", "Base.TinCanEmpty", "Base.WaterBottleEmpty" }
+        local idx = randomInt(1, #fallbacks)
+        pcall(function() trashItem = instanceItem(fallbacks[idx]) end)
+    end
+    return trashItem
+end
+
+local function tryAttachInventoryBaitForNpc(char, rod)
+    if not char or not rod or type(rod.getModData) ~= "function" then return nil end
+    local rodMd = rod:getModData()
+    if not rodMd then return nil end
+    if rodMd.fishing_Lure ~= nil then return rodMd.fishing_Lure end
+    if type(Fishing) ~= "table" or type(Fishing.lure) ~= "table" or type(Fishing.lure.All) ~= "table" then
+        return nil
+    end
+    local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+    local items = inv and type(inv.getItems) == "function" and inv:getItems() or nil
+    if not items or type(items.size) ~= "function" then return nil end
+    local okCount, count = pcall(function() return items:size() end)
+    if not okCount then return nil end
+    for i = 0, count - 1 do
+        local it = nil
+        pcall(function() it = items:get(i) end)
+        local ft = nil
+        pcall(function() ft = it and it.getFullType and tostring(it:getFullType()) or nil end)
+        if ft and Fishing.lure.All[ft] ~= nil then
+            rodMd.fishing_Lure = ft
+            pcall(function()
+                if not (type(Fishing.lure.ArtificalLure) == "table" and Fishing.lure.ArtificalLure[ft] ~= nil) then
+                    if type(inv.Remove) == "function" then inv:Remove(it) end
+                end
+            end)
+            return ft
+        end
+    end
+    return nil
+end
+
+local function resolveNpcFishingAttempt(char, survivorId, waterSquare, rod)
     local skills = (survivorId and type(LivingWorldNPC.getNpcSkills) == "function") and LivingWorldNPC.getNpcSkills(survivorId) or {}
     local fishLvl = math.max(0, math.min(10, math.floor(tonumber(skills and skills["Pesca"]) or 0)))
+    local wx = (waterSquare and waterSquare.getX and waterSquare:getX()) or math.floor(char:getX())
+    local wy = (waterSquare and waterSquare.getY and waterSquare:getY()) or math.floor(char:getY())
+
+    local tempCoeff, weatherCoeff, timeCoeff = 1.0, 1.0, 1.0
+    local hookCoeff, rodCoeff = 0.90, 1.0
+    local fishNum, fishNumCoeff = 15.0, 1.0
+    local trashFactor = 0.30
+    local lure = nil
+    local rodMd = (rod and type(rod.getModData) == "function") and rod:getModData() or nil
 
     pcall(function()
-        if type(Fishing) == "table" and type(Fishing.fishes) == "table" and #Fishing.fishes > 0 then
-            local wx = (waterSquare and waterSquare.getX and waterSquare:getX()) or math.floor(char:getX())
-            local wy = (waterSquare and waterSquare.getY and waterSquare:getY()) or math.floor(char:getY())
-            local isRiver = (type(Fishing.isRiver) == "function") and Fishing.isRiver(wx, wy) or true
-            local sizeLimit = (type(Fishing.Utils) == "table" and type(Fishing.Utils.skillSizeLimit) == "table")
-                and (tonumber(Fishing.Utils.skillSizeLimit[fishLvl]) or 1.9) or 1.9
-            local candidates = {}
-            for _, cfg in ipairs(Fishing.fishes) do
-                local okLoc = (isRiver and cfg.isRiver) or ((not isRiver) and cfg.isLake) or true
-                if okLoc and (tonumber(cfg.maxWeight) or 99) <= math.max(1.5, sizeLimit) then
-                    table.insert(candidates, cfg)
+        lure = tryAttachInventoryBaitForNpc(char, rod)
+        if type(Fishing) == "table" and type(Fishing.Utils) == "table" then
+            if type(Fishing.Utils.getTemperatureParams) == "function" then
+                local td = Fishing.Utils.getTemperatureParams(char)
+                if td and tonumber(td.coeff) then tempCoeff = tonumber(td.coeff) end
+            end
+            if type(Fishing.Utils.getWeatherParams) == "function" then
+                local wd = Fishing.Utils.getWeatherParams()
+                if wd and tonumber(wd.coeff) then weatherCoeff = tonumber(wd.coeff) end
+            end
+            if type(Fishing.Utils.getTimeParams) == "function" then
+                local tm = Fishing.Utils.getTimeParams()
+                if tm and tonumber(tm.coeff) then timeCoeff = tonumber(tm.coeff) end
+            end
+            if rodMd and rodMd.fishing_HookType and type(Fishing.Utils.getHookParams) == "function" then
+                local hd = Fishing.Utils.getHookParams(rodMd.fishing_HookType)
+                if hd and tonumber(hd.coeff) and tonumber(hd.coeff) > 0 then hookCoeff = tonumber(hd.coeff) end
+            end
+            if type(Fishing.Utils.getFishNumParams) == "function" then
+                local fn = Fishing.Utils.getFishNumParams(wx, wy)
+                if fn then
+                    if tonumber(fn.value) then fishNum = tonumber(fn.value) end
+                    if tonumber(fn.coeff) then fishNumCoeff = tonumber(fn.coeff) end
                 end
             end
-            if #candidates == 0 then candidates = Fishing.fishes end
-            local pickIdx = (ZombRand and ZombRand(#candidates) + 1) or math.random(1, #candidates)
-            local chosen = candidates[pickIdx]
+        end
+        if FishSchoolManager and type(FishSchoolManager.getInstance) == "function" then
+            local mgr = FishSchoolManager.getInstance()
+            if mgr then
+                if type(mgr.getFishAbundance) == "function" then
+                    fishNum = tonumber(mgr:getFishAbundance(wx, wy)) or fishNum
+                end
+                if type(mgr.getTrashAbundance) == "function" then
+                    trashFactor = tonumber(mgr:getTrashAbundance(wx, wy)) or trashFactor
+                end
+            end
+        end
+        if type(Fishing) == "table" and type(Fishing.rods) == "table" and rod and type(rod.getFullType) == "function" then
+            local rc = tonumber(Fishing.rods[rod:getFullType()])
+            if rc and rc > 0 then rodCoeff = rc end
+        end
+    end)
+
+    -- Fase 1: Mordida (espelha Bobber:attractFish do jogo base)
+    local lureBiteMult = lure and 1.0 or 0.65
+    local skillBiteBonus = math.min(0.20, fishLvl * 0.02)
+    local attractChance = math.max(0.12, math.min(0.92, (0.80 * tempCoeff * weatherCoeff * timeCoeff * hookCoeff * fishNumCoeff * lureBiteMult) + skillBiteBonus))
+    if randomUnitFloat() > attractChance then
+        return { outcome = "no_bite", message = "Nada mordeu a isca.", xp = 0, item = nil }
+    end
+
+    -- Fase 2: Fisgada / tensao na linha (pode escapar em niveis baixos ou vara improvisada)
+    local landChance = math.max(0.38, math.min(0.95, (0.50 + fishLvl * 0.045) * rodCoeff))
+    if randomUnitFloat() > landChance then
+        local isArtificial = (lure ~= nil and type(Fishing) == "table" and type(Fishing.lure) == "table"
+            and type(Fishing.lure.ArtificalLure) == "table" and Fishing.lure.ArtificalLure[lure] ~= nil)
+        if rodMd and lure and not isArtificial then
+            rodMd.fishing_Lure = nil
+        end
+        if survivorId and rod and type(LivingWorldNPC.applyWeaponWear) == "function" then
+            pcall(LivingWorldNPC.applyWeaponWear, char, survivorId, rod, fishLvl)
+        end
+        return { outcome = "escaped", message = "O peixe escapou!", xp = 0, item = nil }
+    end
+
+    -- Fase 3: Peixe vs Lixo (espelha Fish:getFishByLure do PZ B42)
+    local effTrashFactor = trashFactor
+    if fishLvl >= 9 then
+        effTrashFactor = effTrashFactor * 0.2
+    elseif fishLvl >= 7 then
+        effTrashFactor = effTrashFactor * 0.6
+    elseif fishLvl >= 5 then
+        effTrashFactor = effTrashFactor * 0.8
+    end
+
+    local lureFishMult = lure and 1.0 or 0.72
+    local caughtFish = false
+    if fishNum <= 0.0 then
+        caughtFish = (randomUnitFloat() * 4.0) < ((0.1 + fishLvl / 20.0) * lureFishMult)
+    else
+        local low = (fishLvl / 30.0) * lureFishMult
+        local high = (0.5 + fishLvl / 20.0) * lureFishMult
+        local roll = low + randomUnitFloat() * math.max(0.05, high - low)
+        caughtFish = (roll > effTrashFactor)
+    end
+
+    if not caughtFish then
+        local trashItem = createTrashItemForNpc()
+        if not trashItem then
+            return { outcome = "no_bite", message = "Nada mordeu a isca.", xp = 0, item = nil }
+        end
+        if survivorId and rod and type(LivingWorldNPC.applyWeaponWear) == "function" then
+            pcall(LivingWorldNPC.applyWeaponWear, char, survivorId, rod, fishLvl)
+        end
+        return { outcome = "trash", isTrash = true, item = trashItem, xp = 0.5 }
+    end
+
+    local fishItem = nil
+    pcall(function()
+        if type(Fishing) == "table" and type(Fishing.fishes) == "table" and #Fishing.fishes > 0 then
+            local isRiver = (type(Fishing.isRiver) == "function") and Fishing.isRiver(wx, wy) or true
+            local sizeLimit = (type(Fishing.Utils) == "table" and type(Fishing.Utils.skillSizeLimit) == "table")
+                and (tonumber(Fishing.Utils.skillSizeLimit[fishLvl]) or 1.4) or 1.4
+            local candidates = {}
+            local weightSum = 0
+            for _, cfg in ipairs(Fishing.fishes) do
+                local okLoc = (isRiver and cfg.isRiver) or ((not isRiver) and cfg.isLake)
+                local okWeight = (tonumber(cfg.maxWeight) or 99) <= sizeLimit
+                if okLoc and okWeight then
+                    local w = (lure and cfg.lure and tonumber(cfg.lure[lure])) or (not lure and (not cfg.isPredator) and 1.0) or 0
+                    if w > 0 then
+                        table.insert(candidates, { cfg = cfg, w = w })
+                        weightSum = weightSum + w
+                    end
+                end
+            end
+            if #candidates == 0 then
+                for _, cfg in ipairs(Fishing.fishes) do
+                    local okLoc = (isRiver and cfg.isRiver) or ((not isRiver) and cfg.isLake) or true
+                    if okLoc and (tonumber(cfg.maxWeight) or 99) <= math.max(1.5, sizeLimit) then
+                        table.insert(candidates, { cfg = cfg, w = 1.0 })
+                        weightSum = weightSum + 1.0
+                    end
+                end
+            end
+            local chosen = nil
+            if #candidates > 0 and weightSum > 0 then
+                local pickVal = randomUnitFloat() * weightSum
+                local acc = 0
+                for _, c in ipairs(candidates) do
+                    acc = acc + c.w
+                    if acc >= pickVal then
+                        chosen = c.cfg
+                        break
+                    end
+                end
+                chosen = chosen or candidates[1].cfg
+            else
+                local pickIdx = randomInt(1, #Fishing.fishes)
+                chosen = Fishing.fishes[pickIdx]
+            end
+
             if chosen and type(Fishing.Fish) == "table" and type(Fishing.Fish.new) == "function"
                 and type(Fishing.Fish.createFish) == "function" then
-                local fishObj = Fishing.Fish:new(char, nil, false, wx, wy)
+                local fishChar = (type(char.getPerkLevel) == "function") and char or {
+                    getPerkLevel = function() return fishLvl end
+                }
+                local fishObj = Fishing.Fish:new(fishChar, lure, false, wx, wy)
                 fishObj.fishingLvl = fishLvl
                 fishItem = fishObj:createFish(chosen)
             elseif chosen and chosen.itemType and type(instanceItem) == "function" then
@@ -567,11 +1094,46 @@ local function createCaughtFishForNpc(char, survivorId, waterSquare)
     end)
 
     if not fishItem and type(instanceItem) == "function" then
-        local fallbacks = { "Base.Bluegill", "Base.YellowPerch", "Base.WhiteCrappie", "Base.SmallmouthBass", "Base.LargemouthBass" }
-        local pickIdx = (ZombRand and ZombRand(#fallbacks) + 1) or math.random(1, #fallbacks)
+        local fallbacks = { "Base.Bluegill", "Base.YellowPerch", "Base.WhiteCrappie", "Base.SmallmouthBass" }
+        local pickIdx = randomInt(1, #fallbacks)
         pcall(function() fishItem = instanceItem(fallbacks[pickIdx]) end)
     end
-    return fishItem
+    if not fishItem then
+        return { outcome = "no_bite", message = "Nada mordeu a isca.", xp = 0, item = nil }
+    end
+
+    pcall(function()
+        if FishSchoolManager and type(FishSchoolManager.getInstance) == "function" then
+            local mgr = FishSchoolManager.getInstance()
+            if mgr and type(mgr.catchFish) == "function" then mgr:catchFish(wx, wy) end
+        end
+        if rodMd and lure then
+            local isArtificial = (type(Fishing) == "table" and type(Fishing.lure) == "table"
+                and type(Fishing.lure.ArtificalLure) == "table" and Fishing.lure.ArtificalLure[lure] ~= nil)
+            if isArtificial then
+                local c = randomInt(0, 30 * (fishLvl + 1) - 1)
+                if c == 0 then rodMd.fishing_Lure = nil end
+            else
+                local c = randomInt(0, 19)
+                if c > fishLvl then rodMd.fishing_Lure = nil end
+            end
+        end
+    end)
+
+    if survivorId and rod and type(LivingWorldNPC.applyWeaponWear) == "function" then
+        pcall(LivingWorldNPC.applyWeaponWear, char, survivorId, rod, fishLvl)
+    end
+
+    local lengthCm = 25
+    pcall(function()
+        local fMd = fishItem.getModData and fishItem:getModData() or nil
+        if fMd and tonumber(fMd.fishing_FishSize) then
+            lengthCm = tonumber(fMd.fishing_FishSize)
+        end
+    end)
+    -- Peixes dao muito mais XP do que itens ruins (0.5 XP para lixo vs 2.0..6.0 XP para peixe)
+    local fishXp = math.max(2.0, math.min(6.0, math.floor((2.0 + (lengthCm / 25.0)) * 10 + 0.5) / 10))
+    return { outcome = "fish", isTrash = false, item = fishItem, xp = fishXp }
 end
 
 local function startFishingCycle(char, state, params, now)
@@ -592,6 +1154,450 @@ local function startFishingCycle(char, state, params, now)
     state.npcActivityBumpType = "ALifeFishingCast"
 end
 
+local FORAGE_FOCUS_LABELS = {
+    { id = "None", label = "Sem foco (Geral)", level = 0 },
+    { id = "Firewood", label = "Lenha", level = 0 },
+    { id = "Stones", label = "Pedras", level = 0 },
+    { id = "ForestGoods", label = "Itens da floresta", level = 0 },
+    { id = "Berries", label = "Frutas silvestres", level = 3 },
+    { id = "Mushrooms", label = "Cogumelos", level = 3 },
+    { id = "Insects", label = "Insetos", level = 4 },
+    { id = "FishBait", label = "Iscas de pesca", level = 4 },
+    { id = "WildPlants", label = "Plantas silvestres", level = 4 },
+    { id = "WildHerbs", label = "Ervas silvestres", level = 4 },
+    { id = "Trash", label = "Lixo", level = 4 },
+    { id = "Junk", label = "Sucata", level = 4 },
+    { id = "JunkFood", label = "Comida industrializada", level = 4 },
+    { id = "Clothing", label = "Roupas", level = 4 },
+    { id = "JunkWeapons", label = "Armas improvisadas", level = 4 },
+    { id = "Animals", label = "Animais", level = 5 },
+    { id = "Crops", label = "Plantações", level = 5 },
+    { id = "MedicinalPlants", label = "Plantas medicinais", level = 6 },
+    { id = "Fruits", label = "Frutas", level = 7 },
+    { id = "Vegetables", label = "Legumes", level = 7 },
+    { id = "ForestRarities", label = "Raridades da floresta", level = 8 },
+    { id = "CraftingMaterials", label = "Materiais de criação", level = 8 },
+    { id = "Bones", label = "Ossos", level = 8 },
+    { id = "Artifacts", label = "Artefatos", level = 8 },
+    { id = "Ammunition", label = "Munição", level = 8 },
+    { id = "Medical", label = "Suprimentos médicos", level = 8 },
+}
+
+local FORAGE_FALLBACK_DROPS = {
+    Firewood = { { item = "Base.Twigs", skill = 0 }, { item = "Base.TreeBranch2", skill = 0 }, { item = "Base.Log", skill = 4 } },
+    Stones = { { item = "Base.Stone2", skill = 0 }, { item = "Base.SharpedStone", skill = 2 } },
+    ForestGoods = { { item = "Base.Twigs", skill = 0 }, { item = "Base.Pinecone", skill = 0 }, { item = "Base.Acorn", skill = 1 } },
+    Berries = { { item = "Base.BerryGeneric1", skill = 3 }, { item = "Base.BerryGeneric2", skill = 3 } },
+    Mushrooms = { { item = "Base.MushroomGeneric1", skill = 3 }, { item = "Base.MushroomGeneric2", skill = 3 } },
+    Insects = { { item = "Base.Cricket", skill = 4 }, { item = "Base.Grasshopper", skill = 4 }, { item = "Base.Cockroach", skill = 4 } },
+    FishBait = { { item = "Base.Worm", skill = 4 }, { item = "Base.Cricket", skill = 4 } },
+    WildPlants = { { item = "Base.Violets", skill = 4 }, { item = "Base.Rosehips", skill = 4 } },
+    WildHerbs = { { item = "Base.CommonMallow", skill = 4 }, { item = "Base.LemonGrass", skill = 4 } },
+    MedicinalPlants = { { item = "Base.Plantain", skill = 6 }, { item = "Base.Comfrey", skill = 6 }, { item = "Base.WildGarlic2", skill = 6 } },
+    Trash = { { item = "Base.TinCanEmpty", skill = 4 }, { item = "Base.RippedSheetsDirty", skill = 4 } },
+    Junk = { { item = "Base.ScrapMetal", skill = 4 }, { item = "Base.Nails", skill = 4 } },
+    Medical = { { item = "Base.Bandage", skill = 8 }, { item = "Base.Pills", skill = 8 } },
+}
+
+local function getForageCategoryDef(catId)
+    if type(forageSystem) ~= "table" or not catId then return nil end
+    if type(forageSystem.catDefs) == "table" and forageSystem.catDefs[catId] then
+        return forageSystem.catDefs[catId]
+    end
+    if type(forageSystem.categoryDefinitions) == "table" and forageSystem.categoryDefinitions[catId] then
+        return forageSystem.categoryDefinitions[catId]
+    end
+    return nil
+end
+
+local function pickEligibleForageCategory(lootTbl, zoneName, coletaLvl)
+    if type(lootTbl) ~= "table" or type(lootTbl.categories) ~= "table" then return nil end
+    local candidates = {}
+    local totalW = 0
+    for catName, catEntry in pairs(lootTbl.categories) do
+        local hasItems = false
+        if type(catEntry) == "table" and type(catEntry.items) == "table" then
+            for _ in pairs(catEntry.items) do
+                hasItems = true
+                break
+            end
+        end
+        if hasItems then
+            local catDef = getForageCategoryDef(catName) or catEntry.definition
+            local unlockLvl = (catDef and tonumber(catDef.identifyCategoryLevel)) or 0
+            local zoneWeight = (catDef and type(catDef.zones) == "table")
+                and (tonumber(catDef.zones[zoneName]) or 0) or 1
+            if unlockLvl <= coletaLvl and zoneWeight > 0 then
+                totalW = totalW + zoneWeight
+                table.insert(candidates, { id = catName, weight = zoneWeight })
+            end
+        end
+    end
+    if #candidates == 0 or totalW <= 0 then return nil end
+    local roll = randomUnitFloat() * totalW
+    local acc = 0
+    for _, c in ipairs(candidates) do
+        acc = acc + c.weight
+        if roll <= acc then return c.id end
+    end
+    return candidates[#candidates].id
+end
+
+function LivingWorldNPC.getForagingFocusCategories(survivorId)
+    local skills = (survivorId and type(LivingWorldNPC.getNpcSkills) == "function") and LivingWorldNPC.getNpcSkills(survivorId) or {}
+    local coletaLvl = math.max(0, math.min(10, math.floor(tonumber(skills and skills["Coleta"]) or 0)))
+    local out = {}
+    for _, entry in ipairs(FORAGE_FOCUS_LABELS) do
+        local display = entry.label
+        local unlockLvl = entry.level or 0
+        pcall(function()
+            if entry.id == "None" and type(getTextOrNull) == "function" then
+                local loc = getTextOrNull("UI_search_mode_no_focus")
+                if loc and loc ~= "" then display = loc end
+            elseif entry.id ~= "None" then
+                local catDef = getForageCategoryDef(entry.id)
+                if catDef then
+                    unlockLvl = tonumber(catDef.identifyCategoryLevel) or unlockLvl
+                end
+                if type(getTextOrNull) == "function" then
+                    local loc = getTextOrNull("IGUI_SearchMode_Categories_" .. entry.id)
+                    if loc and loc ~= "" then display = loc end
+                end
+            end
+        end)
+        if coletaLvl < unlockLvl and unlockLvl > 0 then
+            display = display .. " (Nv. " .. tostring(unlockLvl) .. ")"
+        end
+        table.insert(out, { id = entry.id, label = display, level = unlockLvl })
+    end
+    return out
+end
+
+local function isZombieNearbyForScavenge(char, maxDist)
+    if not char then return false end
+    local r = tonumber(maxDist) or 9.0
+    local cell = type(getCell) == "function" and getCell() or nil
+    local zList = cell and type(cell.getZombieList) == "function" and cell:getZombieList() or nil
+    if not zList or type(zList.size) ~= "function" then return false end
+    local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+    local closeSq = 4.2 * 4.2
+    local visSq = r * r
+    local count = zList:size()
+    for i = 0, count - 1 do
+        local z = zList:get(i)
+        local alive = z and z ~= char and not (z.isDead and z:isDead()) and not (z.isFakeDead and z:isFakeDead())
+        if alive and not (type(LivingWorldNPC.isLivingSurvivorShell) == "function" and LivingWorldNPC.isLivingSurvivorShell(z)) then
+            local dz = math.abs((tonumber(z:getZ()) or 0) - cz)
+            if dz < 0.8 then
+                local zx, zy = tonumber(z:getX()) or 0, tonumber(z:getY()) or 0
+                local dSq = (zx - cx)^2 + (zy - cy)^2
+                if dSq <= closeSq then
+                    return true
+                elseif dSq <= visSq then
+                    local hasLos = true
+                    if type(LivingWorldNPC.hasLineOfSight) == "function" then
+                        local ok, vis = pcall(LivingWorldNPC.hasLineOfSight, char, z)
+                        hasLos = (ok and vis == true)
+                    end
+                    if hasLos then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function pickScavengeWaypoint(char, anchorX, anchorY, anchorZ, searchRadius)
+    local cx, cy = tonumber(char:getX()) or anchorX, tonumber(char:getY()) or anchorY
+    local fz = math.floor((tonumber(anchorZ) or 0) + 0.5)
+    local radius = math.max(5, tonumber(searchRadius) or 50)
+    local stepMax = math.min(radius, 18)
+    local stepMin = math.min(stepMax, 5)
+    local cell = type(getCell) == "function" and getCell() or nil
+
+    for _ = 1, 12 do
+        local ang = randomUnitFloat() * math.pi * 2
+        local step = stepMin + randomUnitFloat() * math.max(1, stepMax - stepMin)
+        local candX = cx + math.cos(ang) * step
+        local candY = cy + math.sin(ang) * step
+        local dFromAnchor = math.sqrt((candX - anchorX)^2 + (candY - anchorY)^2)
+        if dFromAnchor > radius then
+            local aAng = randomUnitFloat() * math.pi * 2
+            local aDist = randomUnitFloat() * math.max(2, radius * 0.85)
+            candX = anchorX + math.cos(aAng) * aDist
+            candY = anchorY + math.sin(aAng) * aDist
+        end
+        local sq = cell and cell:getGridSquare(math.floor(candX), math.floor(candY), fz) or nil
+        if not cell then
+            return candX, candY, fz
+        elseif sq and (type(LivingWorldNPC.isStandableSquare) ~= "function" or LivingWorldNPC.isStandableSquare(sq)) then
+            local outside = true
+            pcall(function()
+                if sq.isOutside then outside = (sq:isOutside() == true) end
+            end)
+            if outside then
+                return math.floor(candX) + 0.5, math.floor(candY) + 0.5, fz
+            end
+        end
+    end
+    return nil
+end
+
+local function makeForageCharAdapter(char, coletaLvl)
+    local fallbackProf = { getName = function() return "unemployed" end }
+    local fallbackDesc = { getCharacterProfession = function() return fallbackProf end }
+    local safeDesc = nil
+    pcall(function()
+        local rawDesc = char and char.getDescriptor and char:getDescriptor() or nil
+        if rawDesc and type(rawDesc.getCharacterProfession) == "function" then
+            local prof = rawDesc:getCharacterProfession()
+            if prof and type(prof.getName) == "function" then
+                safeDesc = rawDesc
+            end
+        end
+    end)
+    safeDesc = safeDesc or fallbackDesc
+
+    return {
+        getPerkLevel = function(_, perk)
+            if perk == nil then return coletaLvl end
+            return coletaLvl
+        end,
+        getDescriptor = function()
+            return safeDesc
+        end,
+        getPlayerNum = function() return 0 end,
+        getSquare = function() return currentSquare(char) end,
+        getCurrentSquare = function() return currentSquare(char) end,
+        getTorchStrength = function()
+            local ok, v = pcall(function()
+                return char and char.getTorchStrength and char:getTorchStrength() or 0
+            end)
+            return (ok and tonumber(v)) or 0
+        end,
+        getPrimaryHandItem = function()
+            return char and char.getPrimaryHandItem and char:getPrimaryHandItem() or nil
+        end,
+        getSecondaryHandItem = function()
+            return char and char.getSecondaryHandItem and char:getSecondaryHandItem() or nil
+        end,
+        getInventory = function()
+            return char and char.getInventory and char:getInventory() or nil
+        end,
+        getWornItems = function()
+            return char and char.getWornItems and char:getWornItems() or nil
+        end,
+        getStats = function()
+            return char and char.getStats and char:getStats() or nil
+        end,
+        isRecipeActuallyKnown = function() return false end,
+        hasTrait = function() return false end,
+        isSneaking = function() return true end,
+        isAiming = function() return false end,
+        isPlayerMoving = function() return true end,
+        isRunning = function() return false end,
+        isSprinting = function() return false end,
+        getX = function() return char:getX() end,
+        getY = function() return char:getY() end,
+        getZ = function() return char:getZ() end,
+    }
+end
+
+local function rollNpcForageAttempt(char, survivorId, focusCategory, distanceTravelled)
+    local skills = (survivorId and type(LivingWorldNPC.getNpcSkills) == "function") and LivingWorldNPC.getNpcSkills(survivorId) or {}
+    local coletaLvl = math.max(0, math.min(10, math.floor(tonumber(skills and skills["Coleta"]) or 0)))
+    local focus = tostring(focusCategory or "None")
+    if focus == "" then focus = "None" end
+
+    local catDefFocused = (focus ~= "None") and getForageCategoryDef(focus) or nil
+    if catDefFocused and (tonumber(catDefFocused.identifyCategoryLevel) or 0) > coletaLvl then
+        if survivorId and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+            pcall(LivingWorldNPC.sayNpcOverhead, survivorId, "Coleta nv. " .. tostring(catDefFocused.identifyCategoryLevel) .. " necessaria para " .. tostring(focus) .. ".")
+        end
+        focus = "None"
+        catDefFocused = nil
+    end
+
+    -- Chance base alinhada ao sistema do jogador (bonus por nivel + agachado 1.1x)
+    local levelBonus = coletaLvl * 0.045
+    local sneakBonus = 1.10
+    local envMult = 1.0
+    local sq = currentSquare(char)
+    local forageChar = makeForageCharAdapter(char, coletaLvl)
+    pcall(function()
+        if type(forageSystem) == "table" then
+            if type(forageSystem.getWeatherPenalty) == "function" and sq then
+                local wp = tonumber(forageSystem.getWeatherPenalty(forageChar, sq)) or 1.0
+                envMult = envMult * math.max(0.55, math.min(1.15, wp))
+            end
+            if type(forageSystem.getLightLevelPenalty) == "function" and sq then
+                local lp = tonumber(forageSystem.getLightLevelPenalty(forageChar, sq, true)) or 1.0
+                envMult = envMult * math.max(0.50, math.min(1.10, lp))
+            end
+        end
+    end)
+
+    local findChance = math.max(0.18, math.min(0.88, (0.36 + levelBonus) * sneakBonus * envMult))
+    if randomUnitFloat() > findChance then
+        return nil, math.max(0.2, math.floor((0.25 + (tonumber(distanceTravelled) or 3) * 0.03) * 10 + 0.5) / 10)
+    end
+
+    local cx, cy = math.floor(tonumber(char:getX()) or 0), math.floor(tonumber(char:getY()) or 0)
+    local spawnedItems = {}
+    local itemSkillReq = 0
+
+    pcall(function()
+        if type(forageSystem) ~= "table" or type(forageSystem.pickRandomItemType) ~= "function" then
+            return
+        end
+        local zoneName = "Forest"
+        if type(forageSystem.getDefinedZoneAt) == "function" then
+            local okZ, zDef = pcall(forageSystem.getDefinedZoneAt, cx, cy)
+            if okZ and type(zDef) == "table" and zDef.name then
+                zoneName = zDef.name
+            end
+        elseif type(forageSystem.getForageZoneAt) == "function" then
+            local okZ, zoneData = pcall(forageSystem.getForageZoneAt, cx, cy)
+            if okZ and type(zoneData) == "table" and zoneData.name then
+                zoneName = zoneData.name
+            end
+        end
+
+        local lootTbl = type(forageSystem.lootTable) == "table" and forageSystem.lootTable[zoneName] or nil
+        if not lootTbl and type(forageSystem.lootTable) == "table" then
+            for k, v in pairs(forageSystem.lootTable) do
+                zoneName, lootTbl = k, v
+                break
+            end
+        end
+
+        local rolledItemType, rolledCat = nil, nil
+        for attempt = 1, 14 do
+            local reqCat = nil
+            if focus ~= "None" then
+                local minC = (catDefFocused and tonumber(catDefFocused.focusChanceMin)) or 20.0
+                local maxC = (catDefFocused and tonumber(catDefFocused.focusChanceMax)) or 45.0
+                local focusPct = math.max(35.0, math.min(75.0, maxC + coletaLvl * 2.5))
+                if attempt <= 8 and (randomUnitFloat() * 100.0) <= focusPct then
+                    reqCat = focus
+                elseif attempt == 1 and minC > 0 then
+                    reqCat = focus
+                end
+            end
+            -- Evita chamar forageSystem.pickRandomItemType(zoneName, nil) quando ha lootTable,
+            -- pois na B42 processedEntries[zoneName].totalRolls e numerico e pode falhar em pairs().
+            if reqCat == nil and lootTbl then
+                reqCat = pickEligibleForageCategory(lootTbl, zoneName, coletaLvl)
+                if reqCat == nil then break end
+            end
+            local okPick, candType, candCat = pcall(forageSystem.pickRandomItemType, zoneName, reqCat)
+            if okPick and candType then
+                local itemDef = forageSystem.itemDefs and forageSystem.itemDefs[candType] or nil
+                local catDef = getForageCategoryDef(candCat)
+                if itemDef then
+                    local reqSkill = tonumber(itemDef.skill) or 0
+                    local catReqSkill = (catDef and tonumber(catDef.identifyCategoryLevel)) or 0
+                    if reqSkill <= coletaLvl and catReqSkill <= coletaLvl then
+                        local okSq = true
+                        if sq and catDef and (catDef.validFunc or type(catDef.validFloors) == "table")
+                            and type(forageSystem.isValidSquare) == "function" then
+                            local okV, resV = pcall(forageSystem.isValidSquare, sq, itemDef, catDef)
+                            if okV then okSq = (resV == true) end
+                        end
+                        if okSq then
+                            rolledItemType, rolledCat = candType, candCat
+                            itemSkillReq = reqSkill
+                            break
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Fallback na tabela da categoria focada se sorteios aleatorios bateram apenas itens de nivel maior
+        if (not rolledItemType) and focus ~= "None" and lootTbl and lootTbl.categories and lootTbl.categories[focus]
+            and type(lootTbl.categories[focus].items) == "table" then
+            local validCandidates = {}
+            for itemTypeKey, entry in pairs(lootTbl.categories[focus].items) do
+                local def = (entry and entry.definition) or (forageSystem.itemDefs and forageSystem.itemDefs[itemTypeKey])
+                local reqSkill = (def and tonumber(def.skill)) or 0
+                if reqSkill <= coletaLvl then
+                    table.insert(validCandidates, { itemType = itemTypeKey, def = def, skill = reqSkill })
+                end
+            end
+            if #validCandidates > 0 then
+                local pick = validCandidates[randomInt(1, #validCandidates)]
+                rolledItemType = pick.itemType
+                rolledCat = focus
+                itemSkillReq = pick.skill
+            end
+        end
+
+        if rolledItemType and type(instanceItem) == "function" then
+            local item = instanceItem(rolledItemType)
+            if item then
+                local itemDef = forageSystem.itemDefs and forageSystem.itemDefs[rolledItemType] or nil
+                if itemDef and type(itemDef.spawnFuncs) == "table" and ArrayList and type(ArrayList.new) == "function" then
+                    local list = ArrayList.new()
+                    list:add(item)
+                    local inv = char.getInventory and char:getInventory() or nil
+                    for _, fn in ipairs(itemDef.spawnFuncs) do
+                        if type(fn) == "function" then
+                            pcall(fn, forageChar, inv, itemDef, list)
+                        end
+                    end
+                    for li = 0, list:size() - 1 do
+                        local spawned = list:get(li)
+                        if spawned then table.insert(spawnedItems, spawned) end
+                    end
+                else
+                    table.insert(spawnedItems, item)
+                end
+            end
+        end
+    end)
+
+    -- Fallback seguro para ambientes reduzidos (ex. testes) ou zonas sem tabela
+    if #spawnedItems == 0 and type(instanceItem) == "function" then
+        local pool = (focus ~= "None" and FORAGE_FALLBACK_DROPS[focus]) or nil
+        if not pool then
+            pool = {}
+            for catKey, list in pairs(FORAGE_FALLBACK_DROPS) do
+                local lvlReq = 0
+                for _, fDef in ipairs(FORAGE_FOCUS_LABELS) do
+                    if fDef.id == catKey then lvlReq = fDef.level or 0 break end
+                end
+                if lvlReq <= coletaLvl then
+                    for _, it in ipairs(list) do table.insert(pool, it) end
+                end
+            end
+        end
+        local eligible = {}
+        for _, it in ipairs(pool or {}) do
+            if (it.skill or 0) <= coletaLvl then table.insert(eligible, it) end
+        end
+        if #eligible == 0 then
+            eligible = { { item = "Base.Twigs", skill = 0 }, { item = "Base.Stone2", skill = 0 } }
+        end
+        local chosen = eligible[randomInt(1, #eligible)]
+        local created = nil
+        pcall(function() created = instanceItem(chosen.item) end)
+        if created then
+            itemSkillReq = chosen.skill or 0
+            table.insert(spawnedItems, created)
+        end
+    end
+
+    if #spawnedItems == 0 then
+        return nil, 0.25
+    end
+
+    local diminishing = math.max(0.4, 1.0 - math.max(0, coletaLvl - itemSkillReq) * 0.08)
+    local distBonus = math.min(1.5, (tonumber(distanceTravelled) or 3.0) * 0.08)
+    local xpGain = math.max(0.8, math.floor(((1.2 + itemSkillReq * 0.25 + distBonus) * diminishing) * 10 + 0.5) / 10)
+    return spawnedItems, xpGain
+end
+
 local function isStandingTree(object)
     if not object then return false end
     local okTree = false
@@ -605,12 +1611,1483 @@ local function isStandingTree(object)
     return okTree
 end
 
+local function getCharSurvivorId(char)
+    local md = char and type(char.getModData) == "function" and char:getModData() or nil
+    return md and md.livingSurvivorId or nil
+end
+
+local function refreshNpcDetailsUi(survivorId)
+    if survivorId and LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        pcall(LivingNpcDetailsUI.refreshIfOpen, survivorId)
+    end
+end
+
+local function getMainPlayer()
+    return (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+        or (type(getPlayer) == "function" and getPlayer() or nil)
+end
+
+local function isPlayerBodyPartNeedingBandage(part)
+    if not part then return false, false end
+    local bandaged = false
+    local dirty = false
+    local needs = false
+    pcall(function()
+        bandaged = (type(part.bandaged) == "function" and part:bandaged() == true)
+        dirty = (type(part.isBandageDirty) == "function" and part:isBandageDirty() == true)
+        if bandaged and not dirty then return end
+        if bandaged and dirty then
+            needs = true
+            return
+        end
+        if (type(part.scratched) == "function" and part:scratched() == true)
+            or (type(part.isCut) == "function" and part:isCut() == true)
+            or (type(part.bitten) == "function" and part:bitten() == true)
+            or (type(part.isDeepWounded) == "function" and part:isDeepWounded() == true)
+            or (type(part.bleeding) == "function" and part:bleeding() == true)
+            or (type(part.getBleedingTime) == "function" and (tonumber(part:getBleedingTime()) or 0) > 0)
+            or (type(part.needBurnWash) == "function" and part:needBurnWash() == true)
+            or (type(part.getBurnTime) == "function" and (tonumber(part:getBurnTime()) or 0) > 0)
+            or (type(part.haveGlass) == "function" and part:haveGlass() == true)
+            or (type(part.haveBullet) == "function" and part:haveBullet() == true)
+            or (type(part.getFractureTime) == "function" and (tonumber(part:getFractureTime()) or 0) > 0)
+            or (type(part.HasInjury) == "function" and part:HasInjury() == true) then
+            needs = true
+        end
+    end)
+    return needs, dirty
+end
+
+local function findPlayerPartNeedingBandage(player)
+    if not player or type(player.getBodyDamage) ~= "function" then return nil end
+    local bd = player:getBodyDamage()
+    if not bd or type(bd.getBodyParts) ~= "function" then return nil end
+    local parts = bd:getBodyParts()
+    if not parts or type(parts.size) ~= "function" or type(parts.get) ~= "function" then return nil end
+    local bestPart, bestScore, bestDirty = nil, -1, false
+    local count = parts:size()
+    for i = 0, count - 1 do
+        local part = parts:get(i)
+        local needs, isDirty = isPlayerBodyPartNeedingBandage(part)
+        if needs then
+            local score = 10
+            pcall(function()
+                if type(part.bleeding) == "function" and part:bleeding() == true then score = score + 50 end
+                if type(part.isDeepWounded) == "function" and part:isDeepWounded() == true then score = score + 40 end
+                if type(part.bitten) == "function" and part:bitten() == true then score = score + 35 end
+                if type(part.isCut) == "function" and part:isCut() == true then score = score + 30 end
+                if type(part.scratched) == "function" and part:scratched() == true then score = score + 20 end
+                if isDirty then score = score + 5 end
+            end)
+            if score > bestScore then
+                bestPart, bestScore, bestDirty = part, score, isDirty
+            end
+        end
+    end
+    if not bestPart then return nil end
+    local label = nil
+    pcall(function()
+        if BodyPartType and type(BodyPartType.getDisplayName) == "function" and type(bestPart.getType) == "function" then
+            label = BodyPartType.getDisplayName(bestPart:getType())
+        elseif type(bestPart.getType) == "function" then
+            label = tostring(bestPart:getType())
+        end
+    end)
+    return bestPart, bd, label, bestDirty
+end
+
+local function findTreatablePlayerTarget(char, params)
+    local player = getMainPlayer()
+    if not player then return nil, "player indisponível" end
+    local dead = false
+    pcall(function()
+        dead = (type(player.isDead) == "function" and player:isDead() == true)
+    end)
+    if dead then return nil, "player indisponível" end
+    local part, bd, label, isDirty = findPlayerPartNeedingBandage(player)
+    if not part or not bd then
+        return nil, "player sem ferimentos para tratar"
+    end
+    local radius = math.max(1, math.min(40, tonumber(params and params.searchRadius) or 20))
+    local px, py, pz = nil, nil, nil
+    pcall(function()
+        px, py, pz = tonumber(player:getX()), tonumber(player:getY()), tonumber(player:getZ())
+    end)
+    if not px or not py or not pz then return nil, "posição do player indisponível" end
+    local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+    local dist = math.sqrt((px - cx)^2 + (py - cy)^2)
+    if dist > radius or math.abs(pz - cz) > 1.5 then
+        return nil, "player muito distante"
+    end
+    return {
+        player = player,
+        part = part,
+        partLabel = label,
+        isDirty = isDirty
+    }
+end
+
+local function consumeNpcBandageUse(char, survivorId, state, item)
+    if not char or not item then return false end
+    local consumed = false
+    pcall(function()
+        if state and state.npcActivityPreviousPrimaryHandItem == item then
+            state.npcActivityPreviousPrimaryHandItem = nil
+        end
+        if state and state.npcActivityPreviousSecondaryHandItem == item then
+            state.npcActivityPreviousSecondaryHandItem = nil
+        end
+        if type(char.getPrimaryHandItem) == "function" and char:getPrimaryHandItem() == item and type(char.setPrimaryHandItem) == "function" then
+            char:setPrimaryHandItem(nil)
+        end
+        local uses = (type(item.getCurrentUses) == "function") and tonumber(item:getCurrentUses()) or nil
+        if uses and uses > 1 and type(item.Use) == "function" then
+            item:Use()
+            consumed = true
+            return
+        end
+        local delta = (type(item.getUsedDelta) == "function") and tonumber(item:getUsedDelta()) or nil
+        local useDelta = (type(item.getUseDelta) == "function") and tonumber(item:getUseDelta()) or nil
+        if delta and useDelta and useDelta > 0 and (delta - useDelta) > 0.001 and type(item.Use) == "function" then
+            item:Use()
+            consumed = true
+            return
+        end
+        local container = (type(item.getContainer) == "function" and item:getContainer())
+            or (type(char.getInventory) == "function" and char:getInventory())
+        if container and type(container.Remove) == "function" then
+            container:Remove(item)
+            consumed = true
+        elseif type(item.Use) == "function" then
+            item:Use()
+            consumed = true
+        end
+    end)
+    if consumed and survivorId and type(LivingWorldNPC.saveNpcInventory) == "function" then
+        pcall(LivingWorldNPC.saveNpcInventory, char, survivorId)
+    end
+    return consumed
+end
+
+local function applyNpcSelfTreat(char, survivorId, state, item)
+    local sid = survivorId or getCharSurvivorId(char)
+    if not sid or not LivingSurvivorData or type(LivingSurvivorData.getOrCreateSurvivor) ~= "function" then
+        return false
+    end
+    local survivor = LivingSurvivorData.getOrCreateSurvivor(sid)
+    if not survivor or not hasWound(survivor) then return false end
+    local bandageItem = item or hasItem(char, isCleanBandage) or hasItem(char, hasBandage)
+    if not bandageItem then return false end
+    local clean = isCleanBandage(bandageItem)
+    consumeNpcBandageUse(char, sid, state, bandageItem)
+
+    local skills = (type(LivingWorldNPC.getNpcSkills) == "function") and LivingWorldNPC.getNpcSkills(sid) or {}
+    local firstAidLvl = math.max(0, math.min(10, math.floor(tonumber(skills and skills["Primeiros Socorros"]) or 0)))
+    local healAmount = (clean and 30 or 20) + firstAidLvl * 2
+
+    local health = survivor.health or {}
+    survivor.health = health
+    local wounds = type(health.wounds) == "table" and health.wounds or {}
+    local removedWound = (#wounds > 0) and table.remove(wounds, 1) or nil
+    health.wounds = wounds
+
+    if removedWound and removedWound.part and type(health.bodyPartDamage) == "table" then
+        local partKey = tostring(removedWound.part)
+        local curDmg = tonumber(health.bodyPartDamage[partKey]) or 0
+        health.bodyPartDamage[partKey] = math.max(0, curDmg - (clean and 45 or 30))
+        if health.bodyPartDamage[partKey] <= 0 then
+            health.bodyPartDamage[partKey] = nil
+        end
+    elseif type(health.bodyPartDamage) == "table" then
+        local worstKey, worstVal = nil, 0
+        for partKey, dmg in pairs(health.bodyPartDamage) do
+            local val = tonumber(dmg) or 0
+            if val > worstVal then
+                worstKey, worstVal = partKey, val
+            end
+        end
+        if worstKey then
+            health.bodyPartDamage[worstKey] = math.max(0, worstVal - (clean and 45 or 30))
+            if health.bodyPartDamage[worstKey] <= 0 then
+                health.bodyPartDamage[worstKey] = nil
+            end
+        end
+    end
+
+    local nextHp = math.min(100, (tonumber(health.hp) or 100) + healAmount)
+    if #wounds == 0 and nextHp >= 99.5 and type(LivingWorldNPC.healNpc) == "function" then
+        pcall(LivingWorldNPC.healNpc, sid)
+    else
+        health.hp = nextHp
+        if nextHp >= 99.5 and #wounds == 0 and type(LivingWorldNPC.clearNpcVisualDamage) == "function" then
+            pcall(LivingWorldNPC.clearNpcVisualDamage, char)
+        end
+        if type(LivingSurvivorData.saveAll) == "function" then
+            pcall(LivingSurvivorData.saveAll)
+        end
+    end
+
+    if type(LivingWorldNPC.addNpcSkillXp) == "function" then
+        pcall(LivingWorldNPC.addNpcSkillXp, sid, "Primeiros Socorros", 2)
+    end
+    refreshNpcDetailsUi(sid)
+    if type(LivingWorldNPC.sayNpcOverhead) == "function" then
+        pcall(LivingWorldNPC.sayNpcOverhead, sid, "Apliquei um curativo em mim.")
+    end
+    return true
+end
+
+local function resolveSearchBumpType(object)
+    local container = nil
+    pcall(function() if object and object.getContainer then container = object:getContainer() end end)
+    local position = ""
+    pcall(function() if container and container.getContainerPosition then position = lower(container:getContainerPosition()) end end)
+    if string.find(position, "low", 1, true) then return "ALifeSearchLow" end
+    if string.find(position, "high", 1, true) then return "ALifeSearchHigh" end
+    return "ALifeSearchMid"
+end
+
+local function isSheetItem(item)
+    if not item then return false end
+    if hasTag(item, "SHEET") then return true end
+    local fullType, itemType = "", ""
+    pcall(function()
+        fullType = lower(item.getFullType and item:getFullType() or "")
+        itemType = lower(item.getType and item:getType() or "")
+    end)
+    return fullType == "base.sheet" or itemType == "sheet"
+end
+
+local function hasAnyClothingProtection(item)
+    if not item then return false end
+    local protected = false
+    pcall(function()
+        if type(item.getBiteDefense) == "function" and (tonumber(item:getBiteDefense()) or 0) > 0 then
+            protected = true
+            return
+        end
+        if type(item.getScratchDefense) == "function" and (tonumber(item:getScratchDefense()) or 0) > 0 then
+            protected = true
+            return
+        end
+        if type(item.getBulletDefense) == "function" and (tonumber(item:getBulletDefense()) or 0) > 0 then
+            protected = true
+            return
+        end
+        if type(item.getCorpseSicknessDefense) == "function" and (tonumber(item:getCorpseSicknessDefense()) or 0) > 0 then
+            protected = true
+            return
+        end
+        if type(item.getPatchesNumber) == "function" and (tonumber(item:getPatchesNumber()) or 0) > 0 then
+            protected = true
+        end
+    end)
+    return protected
+end
+
+local function isZeroProtectionRippableCloth(char, item, checkOwnEquipped)
+    if not item then return false end
+    if hasBandage(item) or isCleanBandage(item) then return false end
+    if checkOwnEquipped and char then
+        local blocked = false
+        pcall(function()
+            if type(char.isEquipped) == "function" and char:isEquipped(item) == true then
+                blocked = true
+                return
+            end
+            if type(char.isEquippedClothing) == "function" and char:isEquippedClothing(item) == true then
+                blocked = true
+                return
+            end
+            if type(item.isFavorite) == "function" and item:isFavorite() == true then
+                blocked = true
+            end
+        end)
+        if blocked then return false end
+    end
+    if isSheetItem(item) then return true end
+
+    local isClothing = false
+    local fabricType = nil
+    pcall(function()
+        if type(instanceof) == "function" then
+            isClothing = (instanceof(item, "Clothing") == true)
+        end
+        if type(item.getFabricType) == "function" then
+            fabricType = item:getFabricType()
+        end
+    end)
+    if not isClothing or type(fabricType) ~= "string" or fabricType == "" then
+        return false
+    end
+
+    local fabricDefs = ClothingRecipesDefinitions and ClothingRecipesDefinitions.FabricType
+    local ftDef = fabricDefs and fabricDefs[fabricType] or nil
+    if ftDef then
+        if ftDef.tools then
+            local hasTool = false
+            pcall(function()
+                local inv = char and type(char.getInventory) == "function" and char:getInventory() or nil
+                if inv and type(inv.getItemFromType) == "function" then
+                    hasTool = inv:getItemFromType(ftDef.tools, true, true) ~= nil
+                end
+            end)
+            if not hasTool then return false end
+        end
+    elseif fabricType ~= "Cotton" and not hasTag(item, "RIP_CLOTHING_COTTON") then
+        return false
+    end
+
+    return not hasAnyClothingProtection(item)
+end
+
+local function containerContainsItem(container, targetItem)
+    if not container or not targetItem then return false end
+    local found = false
+    pcall(function()
+        local items = type(container.getItems) == "function" and container:getItems() or nil
+        if not items or type(items.size) ~= "function" then return end
+        for i = 0, items:size() - 1 do
+            if items:get(i) == targetItem then
+                found = true
+                return
+            end
+        end
+    end)
+    return found
+end
+
+local function collectClothCandidatesFromContainer(char, container, baseCandidate, outCandidates, depth)
+    if not container or (depth or 0) > 2 then return end
+    local items = nil
+    pcall(function() items = container:getItems() end)
+    if not items then return end
+    local okCount, count = pcall(function() return items:size() end)
+    if not okCount or not count then return end
+    for i = 0, count - 1 do
+        local item = nil
+        pcall(function() item = items:get(i) end)
+        if item then
+            if isZeroProtectionRippableCloth(char, item, false) then
+                table.insert(outCandidates, {
+                    kind = baseCandidate.kind,
+                    square = baseCandidate.square,
+                    object = baseCandidate.object,
+                    deadBody = baseCandidate.deadBody,
+                    worldObject = baseCandidate.worldObject,
+                    vehicle = baseCandidate.vehicle,
+                    container = container,
+                    item = item,
+                    distance = baseCandidate.distance
+                })
+            else
+                local subContainer = nil
+                pcall(function()
+                    if type(item.IsInventoryContainer) == "function" and item:IsInventoryContainer() == true
+                        and type(item.getItemContainer) == "function" then
+                        subContainer = item:getItemContainer()
+                    end
+                end)
+                if subContainer then
+                    collectClothCandidatesFromContainer(char, subContainer, baseCandidate, outCandidates, (depth or 0) + 1)
+                end
+            end
+        end
+    end
+end
+
+local function isWalkableClothSquare(square)
+    if not square or isWaterSquare(square) then return false end
+    local standFn = LivingWorldNPC and LivingWorldNPC.isStandableSquare
+    if standFn and not standFn(square) then return false end
+    if ActorLib and type(ActorLib.isSquareWalkable) == "function" and not ActorLib.isSquareWalkable(square) then
+        return false
+    end
+    return true
+end
+
+local function resolveClothCandidateApproachPlan(char, candidate)
+    if not char or not candidate then return nil end
+    if candidate.object and not candidate.vehicle then
+        local plan = resolveObjectApproachPlan(char, candidate.object)
+        if plan then return plan end
+    end
+    local sq = candidate.square
+    if not sq then return nil end
+    if not candidate.vehicle and isWalkableClothSquare(sq) then
+        return {
+            approachSq = sq,
+            approachX = sq:getX() + 0.5,
+            approachY = sq:getY() + 0.5,
+            approachZ = sq:getZ(),
+            tightArrival = false
+        }
+    end
+    local adjSq = findBestAdjacentStandable(char, sq:getX(), sq:getY(), sq:getZ(), true)
+    if adjSq then
+        return {
+            approachSq = adjSq,
+            approachX = adjSq:getX() + 0.5,
+            approachY = adjSq:getY() + 0.5,
+            approachZ = adjSq:getZ(),
+            tightArrival = false
+        }
+    end
+    return nil
+end
+
+local function findNearestZeroProtectionClothTarget(char, radius)
+    if not char then return nil end
+    local invCloth = hasItem(char, function(item)
+        return isZeroProtectionRippableCloth(char, item, true)
+    end)
+    if invCloth then
+        return { kind = "rip_inventory", item = invCloth }
+    end
+
+    local searchR = tonumber(radius)
+    if searchR == nil then searchR = 15 end
+    if searchR < 0 then searchR = 0 end
+    local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+    local tileRadius = math.max(1, math.ceil(searchR))
+    local candidates = {}
+    local seenVehicles = {}
+
+    for x = math.floor(cx) - tileRadius, math.floor(cx) + tileRadius do
+        for y = math.floor(cy) - tileRadius, math.floor(cy) + tileRadius do
+            local square = getSquare(x, y, cz)
+            if square then
+                local sx, sy = square:getX() + 0.5, square:getY() + 0.5
+                local dist = math.sqrt((sx - cx)^2 + (sy - cy)^2)
+                if dist <= searchR then
+                    -- Floor items (and bags dropped on the floor)
+                    local worldObjs = nil
+                    pcall(function() worldObjs = square.getWorldObjects and square:getWorldObjects() or nil end)
+                    if worldObjs then
+                        local okW, wCount = pcall(function() return worldObjs:size() end)
+                        if okW and wCount then
+                            for wi = 0, wCount - 1 do
+                                local worldObj = nil
+                                local wItem = nil
+                                pcall(function()
+                                    worldObj = worldObjs:get(wi)
+                                    wItem = worldObj and worldObj.getItem and worldObj:getItem() or nil
+                                end)
+                                if worldObj and wItem then
+                                    if isZeroProtectionRippableCloth(char, wItem, false) then
+                                        table.insert(candidates, {
+                                            kind = "world_item",
+                                            square = square,
+                                            worldObject = worldObj,
+                                            item = wItem,
+                                            distance = dist
+                                        })
+                                    else
+                                        local bagCont = nil
+                                        pcall(function()
+                                            if type(wItem.IsInventoryContainer) == "function" and wItem:IsInventoryContainer() == true
+                                                and type(wItem.getItemContainer) == "function" then
+                                                bagCont = wItem:getItemContainer()
+                                            end
+                                        end)
+                                        if bagCont then
+                                            collectClothCandidatesFromContainer(char, bagCont, {
+                                                kind = "container_item",
+                                                square = square,
+                                                worldObject = worldObj,
+                                                distance = dist
+                                            }, candidates, 0)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    -- Any world container on the square (wardrobes, shelves, crates, washers, etc.)
+                    for _, obj in ipairs(squareObjects(square)) do
+                        local objCont = nil
+                        pcall(function()
+                            if type(obj.getContainer) == "function" then
+                                objCont = obj:getContainer()
+                            end
+                        end)
+                        if objCont then
+                            collectClothCandidatesFromContainer(char, objCont, {
+                                kind = "container_item",
+                                square = square,
+                                object = obj,
+                                distance = dist
+                            }, candidates, 0)
+                        end
+                    end
+
+                    -- Dead zombies / corpses on the square
+                    local deadBodys = nil
+                    pcall(function() deadBodys = square.getDeadBodys and square:getDeadBodys() or nil end)
+                    if deadBodys then
+                        local okD, dCount = pcall(function() return deadBodys:size() end)
+                        if okD and dCount then
+                            for di = 0, dCount - 1 do
+                                local deadBody = nil
+                                pcall(function() deadBody = deadBodys:get(di) end)
+                                if deadBody then
+                                    local corpseValid = false
+                                    local corpseCont = nil
+                                    pcall(function()
+                                        local isSkel = (type(deadBody.isSkeleton) == "function" and deadBody:isSkeleton() == true)
+                                        local idxOk = (type(deadBody.getStaticMovingObjectIndex) ~= "function")
+                                            or (deadBody:getStaticMovingObjectIndex() >= 0)
+                                        if not isSkel and idxOk and type(deadBody.getContainer) == "function" then
+                                            corpseCont = deadBody:getContainer()
+                                            corpseValid = (corpseCont ~= nil)
+                                        end
+                                    end)
+                                    if corpseValid and corpseCont then
+                                        collectClothCandidatesFromContainer(char, corpseCont, {
+                                            kind = "corpse_item",
+                                            square = square,
+                                            deadBody = deadBody,
+                                            distance = dist
+                                        }, candidates, 0)
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    -- Vehicle containers (seats, trunks, gloveboxes)
+                    local vehicle = nil
+                    pcall(function()
+                        if type(square.getVehicleContainer) == "function" then
+                            vehicle = square:getVehicleContainer()
+                        end
+                    end)
+                    if vehicle and not seenVehicles[vehicle] then
+                        seenVehicles[vehicle] = true
+                        pcall(function()
+                            if type(vehicle.getPartCount) == "function" and type(vehicle.getPartByIndex) == "function" then
+                                local pCount = vehicle:getPartCount() or 0
+                                for pi = 0, pCount - 1 do
+                                    local part = vehicle:getPartByIndex(pi)
+                                    local partCont = part and type(part.getItemContainer) == "function" and part:getItemContainer() or nil
+                                    if partCont then
+                                        collectClothCandidatesFromContainer(char, partCont, {
+                                            kind = "container_item",
+                                            square = square,
+                                            vehicle = vehicle,
+                                            distance = dist
+                                        }, candidates, 0)
+                                    end
+                                end
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+    end
+
+    if #candidates == 0 then return nil end
+    table.sort(candidates, function(a, b) return a.distance < b.distance end)
+    for _, candidate in ipairs(candidates) do
+        local plan = resolveClothCandidateApproachPlan(char, candidate)
+        if plan then
+            candidate.approachPlan = plan
+            return candidate
+        end
+    end
+    return nil
+end
+
+local function isSelfTreatClothTarget(target)
+    return type(target) == "table"
+        and (target.kind == "rip_inventory" or target.kind == "world_item" or target.kind == "container_item" or target.kind == "corpse_item")
+        and target.item ~= nil
+end
+
+local function isClothTargetStillAvailable(char, target)
+    if not char or not isSelfTreatClothTarget(target) then return false end
+    local item = target.item
+    if target.kind == "rip_inventory" then
+        if not isZeroProtectionRippableCloth(char, item, true) then return false end
+        local cont = (type(item.getContainer) == "function" and item:getContainer())
+            or (type(char.getInventory) == "function" and char:getInventory())
+        return containerContainsItem(cont, item)
+    end
+    if not isZeroProtectionRippableCloth(char, item, false) then return false end
+    if target.kind == "world_item" then
+        local sq = target.square
+        local worldObj = target.worldObject
+        if not sq or not worldObj then return false end
+        local ok = false
+        pcall(function()
+            if worldObj:getSquare() == sq and sq:getWorldObjects() and sq:getWorldObjects():contains(worldObj) then
+                ok = true
+            end
+        end)
+        return ok
+    end
+    if target.kind == "corpse_item" then
+        local deadBody = target.deadBody
+        if not deadBody then return false end
+        local corpseOk = false
+        pcall(function()
+            corpseOk = (type(deadBody.getStaticMovingObjectIndex) ~= "function")
+                or (deadBody:getStaticMovingObjectIndex() >= 0)
+        end)
+        if not corpseOk then return false end
+    end
+    return containerContainsItem(target.container, item)
+end
+
+local function ripZeroProtectionClothTarget(char, survivorId, target)
+    if not isClothTargetStillAvailable(char, target) then return nil end
+    local item = target.item
+    local sid = survivorId or getCharSurvivorId(char)
+
+    local materialClean = "Base.RippedSheets"
+    local materialDirty = "Base.RippedSheetsDirty"
+    local count = 1
+    local grime = 0
+
+    if isSheetItem(item) then
+        count = 10
+    else
+        pcall(function()
+            local fabricType = type(item.getFabricType) == "function" and item:getFabricType() or nil
+            local fabricDefs = ClothingRecipesDefinitions and ClothingRecipesDefinitions.FabricType
+            local ftDef = (fabricType and fabricDefs) and fabricDefs[fabricType] or nil
+            if ftDef and type(ftDef.material) == "string" and ftDef.material ~= "" then
+                materialClean = ftDef.material
+            end
+            if ftDef and type(ftDef.materialDirty) == "string" and ftDef.materialDirty ~= "" then
+                materialDirty = ftDef.materialDirty
+            end
+            local covered = (type(item.getNbrOfCoveredParts) == "function" and tonumber(item:getNbrOfCoveredParts())) or 2
+            local holes = (type(item.getHolesNumber) == "function" and tonumber(item:getHolesNumber())) or 0
+            local patches = (type(item.getPatchesNumber) == "function" and tonumber(item:getPatchesNumber())) or 0
+            local maxMat = math.max(1, covered - (holes + patches))
+            local minMat = (maxMat == 1) and 1 or 2
+            count = (minMat >= maxMat) and maxMat or (minMat + math.floor(randomUnitFloat() * (maxMat - minMat + 1)))
+            if count < 1 then count = 1 end
+            local dirt = (type(item.getDirtiness) == "function" and tonumber(item:getDirtiness())) or 0
+            local blood = (type(item.getBloodLevel) == "function" and tonumber(item:getBloodLevel())) or 0
+            grime = math.min(100, math.max(0, dirt + blood))
+        end)
+    end
+
+    local removed = false
+    pcall(function()
+        if target.kind == "world_item" then
+            local sq = target.square
+            local worldObj = target.worldObject
+            if sq and worldObj then
+                if type(sq.transmitRemoveItemFromSquare) == "function" then
+                    sq:transmitRemoveItemFromSquare(worldObj)
+                end
+                if type(worldObj.removeFromWorld) == "function" then worldObj:removeFromWorld() end
+                if type(worldObj.removeFromSquare) == "function" then worldObj:removeFromSquare() end
+                if type(worldObj.setSquare) == "function" then worldObj:setSquare(nil) end
+                if type(item.setWorldItem) == "function" then item:setWorldItem(nil) end
+                removed = true
+            end
+        else
+            local srcCont = target.container
+                or (type(item.getContainer) == "function" and item:getContainer())
+                or (type(char.getInventory) == "function" and char:getInventory())
+            if srcCont and type(srcCont.Remove) == "function" then
+                srcCont:Remove(item)
+                removed = true
+            end
+            if target.deadBody and type(target.deadBody.checkClothing) == "function" then
+                target.deadBody:checkClothing(item)
+            end
+        end
+    end)
+    if not removed then return nil end
+
+    local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+    if not inv then return nil end
+
+    local bestClean, bestAny = nil, nil
+    for _ = 1, count do
+        local isDirty = (not isSheetItem(item)) and ((math.floor(randomUnitFloat() * 100) + 1) <= grime)
+        local itemType = isDirty and materialDirty or materialClean
+        local created = nil
+        pcall(function()
+            if type(instanceItem) == "function" then
+                created = instanceItem(itemType)
+                if created and type(inv.AddItem) == "function" then
+                    inv:AddItem(created)
+                end
+            elseif type(inv.AddItem) == "function" then
+                created = inv:AddItem(itemType)
+            end
+        end)
+        if created then
+            if not bestAny then bestAny = created end
+            if not isDirty and not bestClean then bestClean = created end
+        end
+    end
+
+    if sid and type(LivingWorldNPC.saveNpcInventory) == "function" then
+        pcall(LivingWorldNPC.saveNpcInventory, char, sid)
+    end
+    if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" and (bestClean or bestAny) then
+        pcall(LivingWorldNPC.sayNpcOverhead, sid, "Rasguei tecido para curativo.")
+    end
+    return bestClean or bestAny
+end
+
+local function applyPlayerBandage(char, survivorId, target)
+    local sid = survivorId or getCharSurvivorId(char)
+    local player = (type(target) == "table" and target.player) or getMainPlayer()
+    if not player or type(player.getBodyDamage) ~= "function" then return false end
+    local bd = player:getBodyDamage()
+    if not bd then return false end
+
+    local part = (type(target) == "table") and target.part or nil
+    local label = (type(target) == "table") and target.partLabel or nil
+    local needs = false
+    if part then
+        needs = isPlayerBodyPartNeedingBandage(part)
+    end
+    if not needs then
+        part, bd, label = findPlayerPartNeedingBandage(player)
+    end
+    if not part or not bd then return false end
+
+    local skills = (sid and type(LivingWorldNPC.getNpcSkills) == "function") and LivingWorldNPC.getNpcSkills(sid) or {}
+    local firstAidLvl = math.max(0, math.min(10, math.floor(tonumber(skills and skills["Primeiros Socorros"]) or 0)))
+    local bandageLife = 8.0 + firstAidLvl * 1.2
+
+    local ok = pcall(function()
+        if type(bd.SetBandaged) == "function" then
+            bd:SetBandaged(part:getIndex(), true, bandageLife, false, "Base.Bandage")
+        end
+        if type(part.bandaged) ~= "function" or not part:bandaged() then
+            if type(part.setBandaged) == "function" then
+                part:setBandaged(true, bandageLife, false, "Base.Bandage")
+            end
+        end
+        if type(part.SetBandageDirty) == "function" then
+            pcall(part.SetBandageDirty, part, false)
+        end
+    end)
+    if not ok then return false end
+
+    if sid and type(LivingWorldNPC.addNpcSkillXp) == "function" then
+        pcall(LivingWorldNPC.addNpcSkillXp, sid, "Primeiros Socorros", 3)
+    end
+    if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+        local msg = (label and label ~= "") and ("Fiz um curativo: " .. tostring(label) .. ".") or "Curativo aplicado no player!"
+        pcall(LivingWorldNPC.sayNpcOverhead, sid, msg)
+    end
+    return true
+end
+
+local function getLootItemWeight(item)
+    local w = 0
+    pcall(function()
+        if type(item.getActualWeight) == "function" then
+            w = tonumber(item:getActualWeight()) or 0
+        elseif type(item.getWeight) == "function" then
+            w = tonumber(item:getWeight()) or 0
+        end
+    end)
+    if w < 0 then w = 0 end
+    return math.floor(w * 100 + 0.5) / 100
+end
+
+local function getLootItemFullType(item)
+    local ft = ""
+    pcall(function()
+        if type(item.getFullType) == "function" then
+            ft = tostring(item:getFullType() or "")
+        elseif type(item.getType) == "function" then
+            ft = tostring(item:getType() or "")
+        end
+    end)
+    return ft
+end
+
+local function getLootItemName(item, fullType)
+    local name = ""
+    pcall(function()
+        if type(item.getDisplayName) == "function" then
+            name = tostring(item:getDisplayName() or "")
+        end
+        if name == "" and type(item.getName) == "function" then
+            name = tostring(item:getName() or "")
+        end
+    end)
+    if name == "" then
+        name = (fullType ~= "" and fullType) or "Item"
+    end
+    return name
+end
+
+local function getLootItemCategory(item)
+    local cat = "Item"
+    pcall(function()
+        if type(item.getCategory) == "function" then
+            local c = item:getCategory()
+            if c and tostring(c) ~= "" then cat = tostring(c) end
+        end
+    end)
+    return cat
+end
+
+local function isLootInventoryItemEquipped(char, item, primary, secondary, worn, attached)
+    if not item then return false end
+    if item == primary or item == secondary then return true end
+    local eq = false
+    pcall(function()
+        if worn and type(worn.contains) == "function" and worn:contains(item) == true then
+            eq = true
+            return
+        end
+        if attached and type(attached.contains) == "function" and attached:contains(item) == true then
+            eq = true
+            return
+        end
+        if char then
+            if type(char.isEquipped) == "function" and char:isEquipped(item) == true then
+                eq = true
+                return
+            end
+            if type(char.isEquippedClothing) == "function" and char:isEquippedClothing(item) == true then
+                eq = true
+                return
+            end
+        end
+    end)
+    return eq
+end
+
+local function isLootVirtualBareHands(item, fullType)
+    if fullType == "Base.BareHands" then return true end
+    local bare = false
+    pcall(function()
+        if type(item.isBareHands) == "function" and item:isBareHands() == true then
+            bare = true
+        end
+    end)
+    return bare
+end
+
+local function collectRoomDefListSquares(roomDefs, seen, outSquares)
+    if not roomDefs or type(roomDefs.size) ~= "function" then return end
+    local count = roomDefs:size() or 0
+    for i = 0, count - 1 do
+        local rDef = roomDefs:get(i)
+        if rDef then
+            local rz = (type(rDef.getZ) == "function" and tonumber(rDef:getZ())) or 0
+            local rects = type(rDef.getRects) == "function" and rDef:getRects() or nil
+            if rects and type(rects.size) == "function" then
+                local rCount = rects:size() or 0
+                for ri = 0, rCount - 1 do
+                    local rect = rects:get(ri)
+                    if rect then
+                        local rx = tonumber(rect:getX()) or 0
+                        local ry = tonumber(rect:getY()) or 0
+                        local rx2 = tonumber(rect:getX2()) or rx
+                        local ry2 = tonumber(rect:getY2()) or ry
+                        for x = rx, rx2 - 1 do
+                            for y = ry, ry2 - 1 do
+                                local sq = getSquare(x, y, rz)
+                                if sq and not seen[sq] then
+                                    seen[sq] = true
+                                    table.insert(outSquares, sq)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function collectLootTargetSquares(char, searchRadius)
+    local curSq = currentSquare(char)
+    if not curSq then return {}, "outdoors", tonumber(searchRadius) or 15 end
+
+    local building = nil
+    pcall(function()
+        if type(curSq.getBuilding) == "function" then
+            building = curSq:getBuilding()
+        end
+    end)
+
+    local seen = {}
+    local outSquares = {}
+
+    if building ~= nil then
+        pcall(function()
+            local def = type(building.getDef) == "function" and building:getDef() or nil
+            if def then
+                if type(def.getRooms) == "function" then
+                    collectRoomDefListSquares(def:getRooms(), seen, outSquares)
+                end
+                if type(def.getEmptyOutside) == "function" then
+                    collectRoomDefListSquares(def:getEmptyOutside(), seen, outSquares)
+                end
+            end
+            if building.rooms and type(building.rooms.size) == "function" then
+                local bRoomsCount = building.rooms:size() or 0
+                for ri = 0, bRoomsCount - 1 do
+                    local isoRoom = building.rooms:get(ri)
+                    local list = isoRoom and (
+                        (type(isoRoom.getTileList) == "function" and isoRoom:getTileList())
+                        or (type(isoRoom.getSquares) == "function" and isoRoom:getSquares())
+                    ) or nil
+                    if list and type(list.size) == "function" then
+                        local lCount = list:size() or 0
+                        for si = 0, lCount - 1 do
+                            local rSq = list:get(si)
+                            if rSq and not seen[rSq] then
+                                seen[rSq] = true
+                                table.insert(outSquares, rSq)
+                            end
+                        end
+                    end
+                end
+            end
+            if #outSquares == 0 and def and type(def.getSquares) == "function" then
+                local defSquares = def:getSquares()
+                if defSquares and type(defSquares.size) == "function" then
+                    for si = 0, (defSquares:size() or 0) - 1 do
+                        local dSq = defSquares:get(si)
+                        if dSq and not seen[dSq] then
+                            seen[dSq] = true
+                            table.insert(outSquares, dSq)
+                        end
+                    end
+                end
+            end
+        end)
+        if not seen[curSq] then
+            seen[curSq] = true
+            table.insert(outSquares, curSq)
+        end
+        return outSquares, "residence", tonumber(searchRadius) or 15
+    end
+
+    local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+    local searchR = math.max(1, tonumber(searchRadius) or 15)
+    local tileR = math.max(1, math.ceil(searchR))
+    local floorZ = math.floor(cz + 0.5)
+    for x = math.floor(cx) - tileR, math.floor(cx) + tileR do
+        for y = math.floor(cy) - tileR, math.floor(cy) + tileR do
+            local dx = (x + 0.5) - cx
+            local dy = (y + 0.5) - cy
+            if (dx * dx + dy * dy) <= (searchR * searchR) then
+                local sq = getSquare(x, y, floorZ)
+                if sq and not seen[sq] then
+                    seen[sq] = true
+                    table.insert(outSquares, sq)
+                end
+            end
+        end
+    end
+    return outSquares, "outdoors", searchR
+end
+
+local function ensureLootContainerPopulated(container)
+    if not container then return end
+    pcall(function()
+        if type(container.isExplored) == "function" and not container:isExplored() then
+            local clientMode = (type(isClient) == "function" and isClient() == true)
+            if (not clientMode) and ItemPicker and type(ItemPicker.fillContainer) == "function" then
+                local player = getMainPlayer()
+                if player then
+                    ItemPicker.fillContainer(container, player)
+                end
+            end
+            if type(container.setExplored) == "function" then
+                container:setExplored(true)
+            end
+        end
+    end)
+end
+
+local function scanLootEnvironment(char, params)
+    if not char then return nil, "personagem indisponível" end
+    local searchR = math.max(1, tonumber(params and params.searchRadius) or 15)
+    local targetSquares, scope, usedRadius = collectLootTargetSquares(char, searchR)
+
+    local compactItems = {}
+    local itemRefs = {}
+    local nextId = 1
+    local worldItemCount = 0
+
+    local cxTile = math.floor(tonumber(char:getX()) or 0)
+    local cyTile = math.floor(tonumber(char:getY()) or 0)
+    local czTile = math.floor((tonumber(char:getZ()) or 0) + 0.5)
+
+    local function pushItem(item, location, equipped, sx, sy, sz, ref)
+        if not item then return end
+        local ft = getLootItemFullType(item)
+        if isLootVirtualBareHands(item, ft) then return end
+        local id = nextId
+        nextId = nextId + 1
+        local name = getLootItemName(item, ft)
+        local weight = getLootItemWeight(item)
+        local category = getLootItemCategory(item)
+        table.insert(compactItems, {
+            id = id,
+            name = name,
+            fullType = ft,
+            category = category,
+            weight = weight,
+            location = location,
+            equipped = (equipped == true),
+            x = sx,
+            y = sy,
+            z = sz
+        })
+        ref.id = id
+        ref.item = item
+        ref.name = name
+        ref.weight = weight
+        itemRefs[id] = ref
+        if location ~= "inventory" then
+            worldItemCount = worldItemCount + 1
+        end
+    end
+
+    -- 1. Inventario atual do NPC
+    local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+    if inv then
+        local invItems = type(inv.getItems) == "function" and inv:getItems() or nil
+        if invItems and type(invItems.size) == "function" then
+            local primary = type(char.getPrimaryHandItem) == "function" and char:getPrimaryHandItem() or nil
+            local secondary = type(char.getSecondaryHandItem) == "function" and char:getSecondaryHandItem() or nil
+            local worn = type(char.getWornItems) == "function" and char:getWornItems() or nil
+            local attached = type(char.getAttachedItems) == "function" and char:getAttachedItems() or nil
+            local okCount, count = pcall(function() return invItems:size() end)
+            if okCount and count then
+                for i = 0, count - 1 do
+                    local it = nil
+                    pcall(function() it = invItems:get(i) end)
+                    if it then
+                        local eq = isLootInventoryItemEquipped(char, it, primary, secondary, worn, attached)
+                        pushItem(it, "inventory", eq, cxTile, cyTile, czTile, {
+                            sourceKind = "inventory",
+                            container = inv,
+                            equipped = eq,
+                            x = cxTile + 0.5,
+                            y = cyTile + 0.5,
+                            z = czTile
+                        })
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2. Itens na residencia ou raio externo
+    local seenContainers = {}
+    local seenBodies = {}
+    local seenVehicles = {}
+
+    local function scanContainerItems(cont, locationName, sx, sy, sz, extraRef)
+        if not cont or seenContainers[cont] then return end
+        seenContainers[cont] = true
+        ensureLootContainerPopulated(cont)
+        local cItems = nil
+        pcall(function() cItems = cont:getItems() end)
+        if not cItems or type(cItems.size) ~= "function" then return end
+        local okC, cCount = pcall(function() return cItems:size() end)
+        if not okC or not cCount then return end
+        for ci = 0, cCount - 1 do
+            local cItem = nil
+            pcall(function() cItem = cItems:get(ci) end)
+            if cItem then
+                local ref = {
+                    sourceKind = extraRef.sourceKind,
+                    square = extraRef.square,
+                    object = extraRef.object,
+                    deadBody = extraRef.deadBody,
+                    vehicle = extraRef.vehicle,
+                    container = cont,
+                    x = sx + 0.5,
+                    y = sy + 0.5,
+                    z = sz
+                }
+                pushItem(cItem, locationName, false, sx, sy, sz, ref)
+            end
+        end
+    end
+
+    for _, sq in ipairs(targetSquares) do
+        local sx, sy, sz = sq:getX(), sq:getY(), sq:getZ()
+
+        -- Floor items
+        local worldObjs = nil
+        pcall(function() worldObjs = sq.getWorldObjects and sq:getWorldObjects() or nil end)
+        if worldObjs then
+            local okW, wCount = pcall(function() return worldObjs:size() end)
+            if okW and wCount then
+                for wi = 0, wCount - 1 do
+                    local worldObj = nil
+                    local wItem = nil
+                    pcall(function()
+                        worldObj = worldObjs:get(wi)
+                        wItem = worldObj and worldObj.getItem and worldObj:getItem() or nil
+                    end)
+                    if worldObj and wItem then
+                        pushItem(wItem, "floor", false, sx, sy, sz, {
+                            sourceKind = "world_item",
+                            square = sq,
+                            worldObject = worldObj,
+                            x = sx + 0.5,
+                            y = sy + 0.5,
+                            z = sz
+                        })
+                    end
+                end
+            end
+        end
+
+        -- Container objects on square (including secondary containers on multi-compartment objects)
+        for _, obj in ipairs(squareObjects(sq)) do
+            local objContainers = {}
+            pcall(function()
+                if type(obj.getContainerCount) == "function" and type(obj.getContainerByIndex) == "function" then
+                    local cNum = tonumber(obj:getContainerCount()) or 0
+                    for ci = 0, cNum - 1 do
+                        local c = obj:getContainerByIndex(ci)
+                        if c then table.insert(objContainers, c) end
+                    end
+                elseif type(obj.getContainer) == "function" then
+                    local c = obj:getContainer()
+                    if c then table.insert(objContainers, c) end
+                end
+            end)
+            for _, objCont in ipairs(objContainers) do
+                local contType = "container"
+                pcall(function()
+                    local t = type(objCont.getType) == "function" and objCont:getType() or nil
+                    if t and tostring(t) ~= "" then contType = tostring(t) end
+                end)
+                scanContainerItems(objCont, contType, sx, sy, sz, {
+                    sourceKind = "container_item",
+                    square = sq,
+                    object = obj
+                })
+            end
+        end
+
+        -- Dead bodies on square
+        local deadBodys = nil
+        pcall(function() deadBodys = sq.getDeadBodys and sq:getDeadBodys() or nil end)
+        if deadBodys then
+            local okD, dCount = pcall(function() return deadBodys:size() end)
+            if okD and dCount then
+                for di = 0, dCount - 1 do
+                    local deadBody = nil
+                    pcall(function() deadBody = deadBodys:get(di) end)
+                    if deadBody and not seenBodies[deadBody] then
+                        seenBodies[deadBody] = true
+                        local corpseValid = false
+                        local corpseCont = nil
+                        pcall(function()
+                            local isSkel = (type(deadBody.isSkeleton) == "function" and deadBody:isSkeleton() == true)
+                            local idxOk = (type(deadBody.getStaticMovingObjectIndex) ~= "function")
+                                or (deadBody:getStaticMovingObjectIndex() >= 0)
+                            if not isSkel and idxOk and type(deadBody.getContainer) == "function" then
+                                corpseCont = deadBody:getContainer()
+                                corpseValid = (corpseCont ~= nil)
+                            end
+                        end)
+                        if corpseValid and corpseCont then
+                            scanContainerItems(corpseCont, "corpse", sx, sy, sz, {
+                                sourceKind = "corpse_item",
+                                square = sq,
+                                deadBody = deadBody
+                            })
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Vehicles intersecting square
+        local vehicle = nil
+        pcall(function()
+            if type(sq.getVehicleContainer) == "function" then
+                vehicle = sq:getVehicleContainer()
+            end
+        end)
+        if vehicle and not seenVehicles[vehicle] then
+            seenVehicles[vehicle] = true
+            pcall(function()
+                if type(vehicle.getPartCount) == "function" and type(vehicle.getPartByIndex) == "function" then
+                    local pCount = tonumber(vehicle:getPartCount()) or 0
+                    for pi = 0, pCount - 1 do
+                        local part = vehicle:getPartByIndex(pi)
+                        local partCont = part and type(part.getItemContainer) == "function" and part:getItemContainer() or nil
+                        if partCont then
+                            scanContainerItems(partCont, "vehicle", sx, sy, sz, {
+                                sourceKind = "vehicle_item",
+                                square = sq,
+                                vehicle = vehicle
+                            })
+                        end
+                    end
+                end
+            end)
+        end
+    end
+
+    if worldItemCount < 1 then
+        return nil, "nenhum item encontrado próximo/na residência"
+    end
+
+    return {
+        scope = scope,
+        radius = usedRadius,
+        items = compactItems,
+        itemRefs = itemRefs,
+        worldCount = worldItemCount
+    }
+end
+
+local function isLootItemRefAvailable(char, ref)
+    if not char or type(ref) ~= "table" or not ref.item then return false end
+    local item = ref.item
+    if ref.sourceKind == "inventory" then
+        local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+        local cont = (type(item.getContainer) == "function" and item:getContainer()) or ref.container or inv
+        return cont ~= nil and containerContainsItem(cont, item)
+    end
+    if ref.sourceKind == "world_item" then
+        local sq = ref.square
+        local worldObj = ref.worldObject
+        if not sq or not worldObj then return false end
+        local ok = false
+        pcall(function()
+            if worldObj:getSquare() == sq and sq:getWorldObjects() and sq:getWorldObjects():contains(worldObj) then
+                ok = true
+            end
+        end)
+        return ok
+    end
+    if ref.sourceKind == "corpse_item" then
+        local deadBody = ref.deadBody
+        if not deadBody then return false end
+        local corpseOk = false
+        pcall(function()
+            corpseOk = (type(deadBody.getStaticMovingObjectIndex) ~= "function")
+                or (deadBody:getStaticMovingObjectIndex() >= 0)
+        end)
+        if not corpseOk then return false end
+    elseif ref.sourceKind == "container_item" and ref.object then
+        local objOk = false
+        pcall(function()
+            objOk = (type(ref.object.getObjectIndex) ~= "function") or (ref.object:getObjectIndex() >= 0)
+        end)
+        if not objOk then return false end
+    end
+    return containerContainsItem(ref.container, item)
+end
+
+local function dropLootInventoryItemRef(char, ref)
+    if not char or type(ref) ~= "table" or ref.sourceKind ~= "inventory" or not ref.item then
+        return false
+    end
+    local item = ref.item
+    local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+    local sq = currentSquare(char)
+    if not inv or not sq then return false end
+
+    local srcCont = (type(item.getContainer) == "function" and item:getContainer()) or ref.container or inv
+    if not containerContainsItem(srcCont, item) then
+        return false
+    end
+
+    pcall(function()
+        if type(char.getPrimaryHandItem) == "function" and char:getPrimaryHandItem() == item and type(char.setPrimaryHandItem) == "function" then
+            char:setPrimaryHandItem(nil)
+        end
+        if type(char.getSecondaryHandItem) == "function" and char:getSecondaryHandItem() == item and type(char.setSecondaryHandItem) == "function" then
+            char:setSecondaryHandItem(nil)
+        end
+        if type(char.removeWornItem) == "function" then
+            pcall(char.removeWornItem, char, item)
+        end
+        if type(char.removeAttachedItem) == "function" then
+            pcall(char.removeAttachedItem, char, item)
+        end
+    end)
+
+    local dropped = false
+    pcall(function()
+        if type(srcCont.Remove) == "function" and type(sq.AddWorldInventoryItem) == "function" then
+            srcCont:Remove(item)
+            sq:AddWorldInventoryItem(item, 0.0, 0.0, 0.0)
+            dropped = true
+        end
+    end)
+    return dropped
+end
+
+local function takeLootWorldItemRef(char, ref)
+    if not isLootItemRefAvailable(char, ref) then return false end
+    local inv = type(char.getInventory) == "function" and char:getInventory() or nil
+    if not inv or type(inv.AddItem) ~= "function" then return false end
+    local item = ref.item
+    local taken = false
+
+    if ref.sourceKind == "world_item" then
+        pcall(function()
+            local sq = ref.square
+            local worldObj = ref.worldObject
+            if sq and worldObj then
+                if type(sq.transmitRemoveItemFromSquare) == "function" then
+                    sq:transmitRemoveItemFromSquare(worldObj)
+                end
+                if type(worldObj.removeFromWorld) == "function" then worldObj:removeFromWorld() end
+                if type(worldObj.removeFromSquare) == "function" then worldObj:removeFromSquare() end
+                if type(worldObj.setSquare) == "function" then worldObj:setSquare(nil) end
+                if type(item.setWorldItem) == "function" then item:setWorldItem(nil) end
+                inv:AddItem(item)
+                taken = true
+            end
+        end)
+        return taken
+    end
+
+    pcall(function()
+        local cont = ref.container or (type(item.getContainer) == "function" and item:getContainer())
+        if cont and type(cont.Remove) == "function" then
+            cont:Remove(item)
+            if ref.deadBody and type(ref.deadBody.checkClothing) == "function" then
+                pcall(ref.deadBody.checkClothing, ref.deadBody, item)
+            end
+            if type(cont.setHasBeenLooted) == "function" then
+                pcall(cont.setHasBeenLooted, cont, true)
+            end
+            inv:AddItem(item)
+            taken = true
+        end
+    end)
+    return taken
+end
+
+local function resolveLootTakeApproach(char, ref, now)
+    local tx, ty, tz = tonumber(ref.x) or 0, tonumber(ref.y) or 0, tonumber(ref.z) or 0
+    local apX, apY, apZ = tx, ty, tz
+    if ref.object and not ref.vehicle then
+        local plan = resolveObjectApproachPlan(char, ref.object)
+        if plan and plan.approachX and plan.approachY and plan.approachZ then
+            apX, apY, apZ = plan.approachX, plan.approachY, plan.approachZ
+        end
+    elseif ref.square then
+        if (not ref.vehicle) and isWalkableClothSquare(ref.square) then
+            apX = ref.square:getX() + 0.5
+            apY = ref.square:getY() + 0.5
+            apZ = ref.square:getZ()
+        else
+            local adj = findBestAdjacentStandable(char, ref.square:getX(), ref.square:getY(), ref.square:getZ(), true)
+            if adj then
+                apX = adj:getX() + 0.5
+                apY = adj:getY() + 0.5
+                apZ = adj:getZ()
+            end
+        end
+    end
+    local cz = tonumber(char:getZ()) or 0
+    local walkTimeout = (math.abs(apZ - cz) > 0.5) and 30000 or 20000
+    return {
+        x = apX,
+        y = apY,
+        z = apZ,
+        deadlineMs = now + walkTimeout,
+        blockedSinceMs = nil
+    }
+end
+
+local function startLootHouseRequest(char, state, params, target, survivor)
+    local scanData = target
+    if type(scanData) ~= "table" or type(scanData.items) ~= "table" or type(scanData.itemRefs) ~= "table" then
+        scanData = scanLootEnvironment(char, params)
+    end
+    local sid = getCharSurvivorId(char) or (survivor and survivor.id)
+    local now = nowMs()
+    if type(scanData) ~= "table" then
+        state.lootHouseData = {
+            phase = "error",
+            errorMsg = "nenhum item encontrado próximo/na residência"
+        }
+        return
+    end
+
+    local capInfo = (sid and type(LivingWorldNPC.calculateNpcMaxCarry) == "function")
+        and LivingWorldNPC.calculateNpcMaxCarry(char, sid) or nil
+    local curWeight = (type(LivingWorldNPC.getNpcCarryWeight) == "function" and tonumber(LivingWorldNPC.getNpcCarryWeight(char))) or 0
+    local maxCarry = (capInfo and tonumber(capInfo.maxCarry)) or 13.0
+    local overloadCarry = (capInfo and tonumber(capInfo.overloadCarry)) or (math.floor(maxCarry * 1.5 * 10 + 0.5) / 10)
+    local skills = (sid and type(LivingWorldNPC.getNpcSkills) == "function") and LivingWorldNPC.getNpcSkills(sid) or nil
+
+    local requestId = tostring(sid or "npc") .. "_loot_" .. tostring(now)
+    local payload = {
+        requestId = requestId,
+        npc = {
+            id = tostring(sid or ""),
+            fullname = tostring((survivor and (survivor.fullname or survivor.name)) or "Sobrevivente"),
+            profession = tostring((survivor and survivor.profession) or ""),
+            skills = skills,
+            currentWeight = curWeight,
+            maxCarry = maxCarry,
+            overloadCarry = overloadCarry
+        },
+        scope = tostring(scanData.scope or "outdoors"),
+        radius = tonumber(scanData.radius) or tonumber(params and params.searchRadius) or 15,
+        items = scanData.items
+    }
+
+    local sent = false
+    if LivingBridgeClient and type(LivingBridgeClient.sendLootRequest) == "function" then
+        local okSend, resSend = pcall(LivingBridgeClient.sendLootRequest, payload)
+        sent = (okSend and resSend == true)
+    end
+
+    state.npcActivityEndsAtMs = math.max(tonumber(state.npcActivityEndsAtMs) or 0, now + 50000)
+    state.npcActivityBumpType = "ALifeSearchMid"
+    state.lootHouseData = {
+        phase = sent and "waiting_llm" or "error",
+        errorMsg = (not sent) and "Bridge indisponível para planejar loot" or nil,
+        requestId = requestId,
+        itemRefs = scanData.itemRefs,
+        startedAtMs = now,
+        llmTimeoutAtMs = now + 45000,
+        nextPollAtMs = now + 200,
+        nextThinkMsgAtMs = now + 6000,
+        dropQueue = {},
+        takeQueue = {},
+        dropIndex = 1,
+        takeIndex = 1,
+        droppedCount = 0,
+        takenCount = 0,
+        currentTakeApproach = nil,
+        pickupBumpUntilMs = 0
+    }
+
+    if sent and sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+        pcall(LivingWorldNPC.sayNpcOverhead, sid, "Analisando itens (" .. tostring(scanData.worldCount or #scanData.items) .. ")...")
+    end
+end
+
 local activityBehaviors = {
     fishing = {
         condition = function(char, _, params)
             if not hasItem(char, isFishingRod) then return nil, "requer vara de pesca no inventário" end
-            local water = findWaterSquare(char, params.searchRadius)
-            if not water then return nil, "requer água dentro do raio" end
+            local water, waterReason = findWaterSquare(char, params.searchRadius)
+            if not water then return nil, waterReason or "requer água dentro do raio" end
             return water
         end,
         onStart = function(char, state, params)
@@ -661,32 +3138,35 @@ local activityBehaviors = {
                 if now >= (fd.catchAtMs or 0) then
                     stopActivitySound(char, fd.soundRef)
                     fd.soundRef = nil
-                    playActivitySound(char, "PickUpFish")
                     local md = char.getModData and char:getModData() or nil
                     local sid = md and md.livingSurvivorId or nil
-                    local fishItem = createCaughtFishForNpc(char, sid, target)
-                    if fishItem then
+                    local attempt = resolveNpcFishingAttempt(char, sid, target, rod)
+                    if attempt and attempt.item then
+                        playActivitySound(char, "PickUpFish")
                         pcall(function()
                             local inv = char:getInventory()
                             if inv and type(inv.AddItem) == "function" then
-                                inv:AddItem(fishItem)
+                                inv:AddItem(attempt.item)
                             end
                         end)
-                        local fishName = "Peixe"
+                        local catchName = attempt.isTrash and "Item ruim" or "Peixe"
                         pcall(function()
-                            fishName = tostring((fishItem.getDisplayName and fishItem:getDisplayName()) or (fishItem.getName and fishItem:getName()) or "Peixe")
+                            catchName = tostring((attempt.item.getDisplayName and attempt.item:getDisplayName())
+                                or (attempt.item.getName and attempt.item:getName()) or catchName)
                         end)
                         if sid then
                             if type(LivingWorldNPC.saveNpcInventory) == "function" then
                                 LivingWorldNPC.saveNpcInventory(char, sid)
                             end
-                            if type(LivingWorldNPC.addNpcSkillXp) == "function" then
-                                LivingWorldNPC.addNpcSkillXp(sid, "Pesca", 2)
+                            if attempt.xp and attempt.xp > 0 and type(LivingWorldNPC.addNpcSkillXp) == "function" then
+                                LivingWorldNPC.addNpcSkillXp(sid, "Pesca", attempt.xp)
                             end
                             if type(LivingWorldNPC.sayNpcOverhead) == "function" then
-                                LivingWorldNPC.sayNpcOverhead(sid, "+1 " .. fishName)
+                                LivingWorldNPC.sayNpcOverhead(sid, "+1 " .. catchName)
                             end
                         end
+                    elseif sid and attempt and attempt.message and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                        LivingWorldNPC.sayNpcOverhead(sid, attempt.message)
                     end
                     local rem = (tonumber(state.npcActivityEndsAtMs) or 0) - now
                     if rem >= 5500 then
@@ -726,22 +3206,19 @@ local activityBehaviors = {
     },
     wash_sink = {
         condition = function(char, _, params)
-            local sink = findObject(char, params.searchRadius, function(object)
-                local name = objectDescription(object)
-                return string.find(name, "sink", 1, true) ~= nil
-                    or string.find(name, "sinks", 1, true) ~= nil
-                    or string.find(name, "washbasin", 1, true) ~= nil
-                    or string.find(name, "lavatorio", 1, true) ~= nil
+            return findNearestSinkPlan(char, params.searchRadius)
+        end,
+        onUpdate = function(char, _, _, target)
+            local obj = (type(target) == "table" and target.object) or nil
+            if not obj then return end
+            pcall(function()
+                if type(char.faceThisObject) == "function" then
+                    char:faceThisObject(obj)
+                elseif obj.getSquare and type(char.faceLocation) == "function" then
+                    local sq = obj:getSquare()
+                    if sq then char:faceLocation(sq:getX() + 0.5, sq:getY() + 0.5) end
+                end
             end)
-            if not sink then return nil, "requer pia próxima" end
-            return sink
-        end
-    },
-    mechanics = {
-        condition = function(char, _, params)
-            local vehicle = findVehicle(char, params.searchRadius)
-            if not vehicle then return nil, "requer veículo próximo" end
-            return vehicle
         end
     },
     scavenge = {
@@ -750,7 +3227,150 @@ local activityBehaviors = {
             local outside = nil
             pcall(function() if square and square.isOutside then outside = square:isOutside() end end)
             if outside == false then return nil, "requer área externa" end
+            if isZombieNearbyForScavenge(char, 9.0) then
+                return nil, "zumbi próximo"
+            end
             return true
+        end,
+        getBumpType = function()
+            return nil
+        end,
+        onStart = function(char, state, params)
+            local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+            local md = char.getModData and char:getModData() or nil
+            if md then md.isCrouching = true end
+            state.npcActivityBumpType = nil
+            local radius = math.max(5, math.min(80, tonumber(params and params.searchRadius) or 50))
+            local wpX, wpY, wpZ = pickScavengeWaypoint(char, cx, cy, cz, radius)
+            state.scavengeData = {
+                anchorX = cx,
+                anchorY = cy,
+                anchorZ = math.floor(cz + 0.5),
+                wpX = wpX,
+                wpY = wpY,
+                wpZ = wpZ,
+                phase = "search",
+                lastX = cx,
+                lastY = cy,
+                distSinceRoll = 0,
+                nextRollDist = 3.8,
+                nextWpAtMs = nowMs() + 9000,
+                gatherUntilMs = 0
+            }
+        end,
+        onUpdate = function(char, state, params)
+            local sid = getCharSurvivorId(char)
+            local md = char.getModData and char:getModData() or nil
+            if isZombieNearbyForScavenge(char, 9.0) then
+                if md then md.isCrouching = false end
+                if sid then
+                    LivingWorldNPC.stopNpcActivity(sid, state)
+                    state.npcActivityCooldowns = state.npcActivityCooldowns or {}
+                    state.npcActivityCooldowns.scavenge = nowMs() + 5000
+                    if type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                        pcall(LivingWorldNPC.sayNpcOverhead, sid, "Zumbi perto! Parei a coleta.")
+                    end
+                end
+                return
+            end
+
+            local sd = state.scavengeData
+            if not sd then return end
+            local now = nowMs()
+            local cx, cy, cz = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+
+            if sd.phase == "gather" then
+                if md then md.isCrouching = true end
+                state.npcActivityBumpType = "ALifeGroundGather"
+                if LivingWorldNPC.stopMove then pcall(LivingWorldNPC.stopMove, char) end
+                if now >= (sd.gatherUntilMs or 0) then
+                    sd.phase = "search"
+                    state.npcActivityBumpType = nil
+                    clearAnimation(char)
+                    local radius = math.max(5, math.min(80, tonumber(params and params.searchRadius) or 50))
+                    sd.wpX, sd.wpY, sd.wpZ = pickScavengeWaypoint(char, sd.anchorX, sd.anchorY, sd.anchorZ, radius)
+                    sd.nextWpAtMs = now + 9000
+                end
+                return
+            end
+
+            -- Fase de busca agachado no raio de ate 50m
+            if md then md.isCrouching = true end
+            state.npcActivityBumpType = nil
+            local radius = math.max(5, math.min(80, tonumber(params and params.searchRadius) or 50))
+            local stepDist = math.sqrt((cx - (sd.lastX or cx))^2 + (cy - (sd.lastY or cy))^2)
+            sd.lastX, sd.lastY = cx, cy
+            if stepDist > 0.01 and stepDist < 5.0 then
+                sd.distSinceRoll = (sd.distSinceRoll or 0) + stepDist
+            end
+
+            local dToWp = (sd.wpX and sd.wpY) and math.sqrt((sd.wpX - cx)^2 + (sd.wpY - cy)^2) or 0
+            if (not sd.wpX) or dToWp <= 1.1 or now >= (sd.nextWpAtMs or 0) then
+                sd.wpX, sd.wpY, sd.wpZ = pickScavengeWaypoint(char, sd.anchorX, sd.anchorY, sd.anchorZ, radius)
+                sd.nextWpAtMs = now + 9000
+            end
+            if sd.wpX and sd.wpY then
+                if type(LivingWorldNPC.tryOpenDoorAhead) == "function" then
+                    pcall(LivingWorldNPC.tryOpenDoorAhead, char, sd.wpX, sd.wpY, true)
+                end
+                if type(LivingWorldNPC.issueMove) == "function" then
+                    pcall(LivingWorldNPC.issueMove, char, sd.wpX, sd.wpY, sd.wpZ or cz, false, false)
+                end
+                if type(LivingWorldNPC.maintainHumanPosture) == "function" then
+                    pcall(LivingWorldNPC.maintainHumanPosture, char, true, false, false)
+                end
+            end
+
+            if (sd.distSinceRoll or 0) >= (sd.nextRollDist or 3.8) then
+                local rolledDist = sd.distSinceRoll or 3.8
+                sd.distSinceRoll = 0
+                sd.nextRollDist = 3.5 + randomUnitFloat() * 2.0
+                local focus = params and params.focusCategory or "None"
+                local items, xpGain = rollNpcForageAttempt(char, sid, focus, rolledDist)
+                if sid and xpGain and xpGain > 0 and type(LivingWorldNPC.addNpcSkillXp) == "function" then
+                    pcall(LivingWorldNPC.addNpcSkillXp, sid, "Coleta", xpGain)
+                end
+                if items and #items > 0 then
+                    sd.phase = "gather"
+                    sd.gatherUntilMs = now + 1500
+                    state.npcActivityEndsAtMs = math.max(tonumber(state.npcActivityEndsAtMs) or 0, now + 2200)
+                    state.npcActivityBumpType = "ALifeGroundGather"
+                    playActivitySound(char, "ForagingPickup")
+                    local inv = char.getInventory and char:getInventory() or nil
+                    local sq = currentSquare(char)
+                    local firstLabel = nil
+                    for _, item in ipairs(items) do
+                        local capInfo = (sid and type(LivingWorldNPC.calculateNpcMaxCarry) == "function")
+                            and LivingWorldNPC.calculateNpcMaxCarry(char, sid) or nil
+                        local hardMax = (capInfo and (tonumber(capInfo.overloadCarry) or (tonumber(capInfo.maxCarry) or 13) * 1.5)) or 19.5
+                        local curW = (type(LivingWorldNPC.getNpcCarryWeight) == "function" and tonumber(LivingWorldNPC.getNpcCarryWeight(char))) or 0
+                        local itemW = 0
+                        pcall(function() itemW = (item.getActualWeight and tonumber(item:getActualWeight())) or (item.getWeight and tonumber(item:getWeight())) or 0 end)
+                        if inv and type(inv.AddItem) == "function" and (curW + itemW) <= hardMax then
+                            pcall(inv.AddItem, inv, item)
+                        elseif sq and type(sq.AddWorldInventoryItem) == "function" then
+                            pcall(sq.AddWorldInventoryItem, sq, item, 0.0, 0.0, 0.0)
+                        end
+                        if not firstLabel then
+                            pcall(function()
+                                firstLabel = tostring((item.getDisplayName and item:getDisplayName()) or (item.getName and item:getName()) or "Recurso")
+                            end)
+                        end
+                    end
+                    if sid and type(LivingWorldNPC.saveNpcInventory) == "function" then
+                        pcall(LivingWorldNPC.saveNpcInventory, char, sid)
+                    end
+                    if sid and firstLabel and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                        local countSuffix = (#items > 1) and (" x" .. tostring(#items)) or ""
+                        pcall(LivingWorldNPC.sayNpcOverhead, sid, "+1 " .. firstLabel .. countSuffix)
+                    end
+                end
+            end
+        end,
+        onStop = function(char, state)
+            local md = char and type(char.getModData) == "function" and char:getModData() or nil
+            if md then md.isCrouching = false end
+            if state then state.scavengeData = nil end
         end
     },
     chop_tree = {
@@ -808,11 +3428,28 @@ local activityBehaviors = {
                 local skills = (sid and type(LivingWorldNPC.getNpcSkills) == "function") and LivingWorldNPC.getNpcSkills(sid) or {}
                 local axeLvl = math.max(0, math.min(10, math.floor(tonumber(skills and skills["Machados"]) or 0)))
                 td.nextSwingMs = now + math.max(950, 1550 - (axeLvl * 50))
+                local keepAxeCondition = sid
+                    and type(LivingWorldNPC.isNpcBreakEquipmentEnabled) == "function"
+                    and (not LivingWorldNPC.isNpcBreakEquipmentEnabled(sid))
+                local prevAxeCond = nil
+                if keepAxeCondition then
+                    pcall(function()
+                        if axe.getCondition then prevAxeCond = tonumber(axe:getCondition()) end
+                    end)
+                end
                 pcall(function()
                     if type(tree.WeaponHit) == "function" then
                         tree:WeaponHit(char, axe)
                     end
                 end)
+                if keepAxeCondition and prevAxeCond ~= nil then
+                    pcall(function()
+                        if axe.getCondition and axe.setCondition and tonumber(axe:getCondition()) ~= prevAxeCond then
+                            axe:setCondition(prevAxeCond)
+                            if axe.checkSyncItemFields then axe:checkSyncItemFields(true) end
+                        end
+                    end)
+                end
                 if sid and type(LivingWorldNPC.addNpcSkillXp) == "function" then
                     LivingWorldNPC.addNpcSkillXp(sid, "Machados", 1)
                     LivingWorldNPC.addNpcSkillXp(sid, "Manutencao", 1)
@@ -846,66 +3483,553 @@ local activityBehaviors = {
             local plan = findSeatNearObject(char, tv, params.searchRadius, false)
             if not plan then return nil, "requer assento utilizável perto da TV" end
             return { object = tv, seatPlan = plan }
+        end,
+        onStart = function(char, _, _, target)
+            local sid = getCharSurvivorId(char)
+            local tv = (type(target) == "table" and target.object) or nil
+            if not tv or type(tv.getDeviceData) ~= "function" then return end
+            local dd = nil
+            pcall(function() dd = tv:getDeviceData() end)
+            if not dd then return end
+
+            local canPower = false
+            pcall(function()
+                if type(dd.canBePoweredHere) == "function" then
+                    canPower = (dd:canBePoweredHere() == true)
+                else
+                    canPower = true
+                end
+                if canPower and type(dd.getIsBatteryPowered) == "function" and dd:getIsBatteryPowered() == true then
+                    local pwr = type(dd.getPower) == "function" and tonumber(dd:getPower()) or 0
+                    if pwr <= 0 then canPower = false end
+                end
+            end)
+
+            if not canPower then
+                if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                    pcall(LivingWorldNPC.sayNpcOverhead, sid, "A TV está sem energia.")
+                end
+                return
+            end
+
+            pcall(function()
+                local wasOn = (type(dd.getIsTurnedOn) == "function" and dd:getIsTurnedOn() == true)
+                -- Em RadioCom (ISVolumeBar/RWMVolume/IsoWaveSignal), 0.0 significa mudo e 0.1 e o volume minimo audivel.
+                if type(dd.setDeviceVolume) == "function" then
+                    local curVol = (type(dd.getDeviceVolume) == "function") and tonumber(dd:getDeviceVolume()) or nil
+                    if curVol == nil or math.abs(curVol - 0.1) > 0.01 then
+                        dd:setDeviceVolume(0.1)
+                    end
+                end
+                if not wasOn then
+                    if type(dd.playSoundSend) == "function" then
+                        pcall(dd.playSoundSend, dd, "TelevisionOn", false)
+                    end
+                    if type(dd.setIsTurnedOn) == "function" then
+                        dd:setIsTurnedOn(true)
+                    end
+                end
+            end)
         end
     },
     cook = {
         condition = function(char, _, params)
-            local surface = findObject(char, params.searchRadius, function(object)
-                local name = objectDescription(object)
-                return string.find(name, "stove", 1, true) ~= nil
-                    or string.find(name, "oven", 1, true) ~= nil
-                    or string.find(name, "bbq", 1, true) ~= nil
-                    or string.find(name, "microwave", 1, true) ~= nil
-                    or string.find(name, "appliances_cooking", 1, true) ~= nil
+            return findNearestCookPlan(char, params.searchRadius)
+        end,
+        onStart = function(char, state)
+            state.cookData = {
+                nextXpAtMs = nowMs() + 1500,
+                totalXp = 0
+            }
+        end,
+        onUpdate = function(char, state, _, target)
+            local sid = getCharSurvivorId(char)
+            local obj = (type(target) == "table" and target.object) or target
+            if not obj or obj == true then
+                if sid then LivingWorldNPC.stopNpcActivity(sid, state) end
+                return
+            end
+            local objValid = true
+            pcall(function()
+                if type(obj.getObjectIndex) == "function" and obj:getObjectIndex() < 0 then
+                    objValid = false
+                end
             end)
-            if not surface then return nil, "requer fogão, forno ou churrasqueira próxima" end
-            return surface
+            if not objValid then
+                if sid then LivingWorldNPC.stopNpcActivity(sid, state) end
+                return
+            end
+            pcall(function()
+                if type(char.faceThisObject) == "function" then
+                    char:faceThisObject(obj)
+                elseif obj.getSquare and type(char.faceLocation) == "function" then
+                    local sq = obj:getSquare()
+                    if sq then char:faceLocation(sq:getX() + 0.5, sq:getY() + 0.5) end
+                end
+            end)
+            local now = nowMs()
+            local cd = state.cookData
+            if not cd then
+                cd = { nextXpAtMs = now + 1500, totalXp = 0 }
+                state.cookData = cd
+            end
+            if now >= (cd.nextXpAtMs or 0) then
+                cd.nextXpAtMs = now + 1500
+                if sid and type(LivingWorldNPC.addNpcSkillXp) == "function" then
+                    pcall(LivingWorldNPC.addNpcSkillXp, sid, "Culinaria", 0.5)
+                    cd.totalXp = (cd.totalXp or 0) + 0.5
+                end
+            end
+        end,
+        onStop = function(char, state)
+            if state and state.npcActivityCompleted then
+                local sid = getCharSurvivorId(char)
+                if sid and type(LivingWorldNPC.addNpcSkillXp) == "function" then
+                    pcall(LivingWorldNPC.addNpcSkillXp, sid, "Culinaria", 1.0)
+                end
+            end
+            if state then state.cookData = nil end
         end
     },
     self_treat = {
-        condition = function(char, survivor)
+        condition = function(char, survivor, params)
             if not hasWound(survivor) then return nil, "sem ferimentos para tratar" end
-            local bandage = hasItem(char, hasBandage)
-            if not bandage then return nil, "requer atadura ou tecido rasgado" end
-            return bandage
+            local bandage = hasItem(char, isCleanBandage) or hasItem(char, hasBandage)
+            if bandage then return bandage end
+            local clothTarget = findNearestZeroProtectionClothTarget(char, params and params.searchRadius)
+            if clothTarget then return clothTarget end
+            return nil, "requer atadura, tecido rasgado ou tecido sem proteção próximo"
         end,
-        getBumpType = function(_, _, survivor)
+        getBumpType = function(_, target, survivor)
+            if isSelfTreatClothTarget(target) then
+                if target.kind == "world_item" or target.kind == "corpse_item" then
+                    return "ALifeSearchLow"
+                end
+                if target.kind == "container_item" and target.object then
+                    return resolveSearchBumpType(target.object)
+                end
+                return "ALifeSearchMid"
+            end
             local wound = survivor and survivor.health and survivor.health.wounds and survivor.health.wounds[1] or nil
             local part = lower(wound and wound.part or "")
-            if string.find(part, "cabeca", 1, true) or string.find(part, "head", 1, true) then return "ALifeHeadDressing" end
-            if string.find(part, "braco", 1, true) or string.find(part, "arm", 1, true) then return "ALifeBandageArm" end
-            if string.find(part, "torso", 1, true) or string.find(part, "abdomen", 1, true) then return "ALifeBandageBody" end
+            if string.find(part, "cabe", 1, true) or string.find(part, "head", 1, true)
+                or string.find(part, "pesco", 1, true) or string.find(part, "neck", 1, true)
+                or string.find(part, "rosto", 1, true) or string.find(part, "face", 1, true) then
+                return "ALifeHeadDressing"
+            end
+            if string.find(part, "antebr", 1, true) or string.find(part, "brac", 1, true)
+                or string.find(part, "braç", 1, true) or string.find(part, "arm", 1, true)
+                or string.find(part, "mao", 1, true) or string.find(part, "mão", 1, true)
+                or string.find(part, "hand", 1, true) then
+                return "ALifeBandageArm"
+            end
+            if string.find(part, "torso", 1, true) or string.find(part, "peit", 1, true)
+                or string.find(part, "chest", 1, true) or string.find(part, "abdom", 1, true)
+                or string.find(part, "virilha", 1, true) or string.find(part, "groin", 1, true) then
+                return "ALifeBandageBody"
+            end
+            if part == "" then
+                return "ALifeBandageBody"
+            end
             return "ALifeBandage"
         end,
-        onStart = function(char, state, _, target) equipActivityItem(char, state, target) end
+        onStart = function(char, state, _, target)
+            if isSelfTreatClothTarget(target) then
+                state.npcActivityEndsAtMs = (state.npcActivityStartedAtMs or nowMs()) + 2200
+                state.npcActivityRipSound = playActivitySound(char, "ClothesRipping")
+            else
+                state.npcActivityFirstAidSound = playActivitySound(char, "FirstAidApplyBandage")
+            end
+        end,
+        onUpdate = function(char, state, _, target)
+            local sid = getCharSurvivorId(char)
+            local survivor = sid and LivingSurvivorData and type(LivingSurvivorData.getOrCreateSurvivor) == "function"
+                and LivingSurvivorData.getOrCreateSurvivor(sid) or nil
+            if survivor and not hasWound(survivor) then
+                if sid then
+                    LivingWorldNPC.stopNpcActivity(sid, state)
+                    disableActivityAndResetAction(sid, "self_treat")
+                end
+                return
+            end
+            if isSelfTreatClothTarget(target) and not isClothTargetStillAvailable(char, target) then
+                if sid then LivingWorldNPC.stopNpcActivity(sid, state) end
+            end
+        end,
+        onStop = function(char, state, _, target)
+            stopActivitySound(char, state.npcActivityRipSound)
+            state.npcActivityRipSound = nil
+            stopActivitySound(char, state.npcActivityFirstAidSound)
+            state.npcActivityFirstAidSound = nil
+            if state.npcActivityCompleted then
+                if isSelfTreatClothTarget(target) then
+                    local producedBandage = ripZeroProtectionClothTarget(char, getCharSurvivorId(char), target)
+                    if producedBandage then
+                        state.npcSelfTreatFollowupBandage = producedBandage
+                    end
+                else
+                    applyNpcSelfTreat(char, getCharSurvivorId(char), state, target)
+                end
+            end
+        end
+    },
+    treat_player = {
+        condition = function(char, _, params)
+            return findTreatablePlayerTarget(char, params)
+        end,
+        getBumpType = function()
+            return "ALifeSearchMid"
+        end,
+        onStart = function(char, state)
+            state.npcActivityFirstAidSound = playActivitySound(char, "FirstAidApplyBandage")
+        end,
+        onUpdate = function(char, state, params, target)
+            local player = (type(target) == "table" and target.player) or getMainPlayer()
+            local sid = getCharSurvivorId(char)
+            local anyPlayerWound = player and (findPlayerPartNeedingBandage(player) ~= nil) or false
+            if (not player)
+                or ((not isPlayerBodyPartNeedingBandage(type(target) == "table" and target.part or nil))
+                    and (not anyPlayerWound)) then
+                if sid then
+                    LivingWorldNPC.stopNpcActivity(sid, state)
+                    if not anyPlayerWound then
+                        disableActivityAndResetAction(sid, "treat_player")
+                    end
+                end
+                return
+            end
+            local px, py = nil, nil
+            pcall(function() px, py = tonumber(player:getX()), tonumber(player:getY()) end)
+            local cx, cy = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0
+            if px and py then
+                local dist = math.sqrt((px - cx)^2 + (py - cy)^2)
+                if dist > 2.2 then
+                    stopActivitySound(char, state.npcActivityFirstAidSound)
+                    state.npcActivityFirstAidSound = nil
+                    clearAnimation(char)
+                    state.npcActivityPhase = "approach"
+                    state.npcActivityApproachStartedAtMs = nowMs()
+                    state.npcActivityApproachDeadlineMs = nowMs() + 20000
+                    state.npcActivityStartedAtMs = nil
+                    state.npcActivityEndsAtMs = nil
+                    state.npcActivityBumpType = nil
+                    return
+                end
+                if type(char.faceThisObject) == "function" then
+                    pcall(char.faceThisObject, char, player)
+                elseif type(char.faceLocation) == "function" then
+                    pcall(char.faceLocation, char, px, py)
+                end
+            end
+        end,
+        onStop = function(char, state, _, target)
+            stopActivitySound(char, state.npcActivityFirstAidSound)
+            state.npcActivityFirstAidSound = nil
+            if state.npcActivityCompleted then
+                applyPlayerBandage(char, getCharSurvivorId(char), target)
+            end
+        end
     },
     toilet = {
         condition = function(char, _, params)
-            local toilet = findObject(char, params.searchRadius, function(object)
-                local name = objectDescription(object)
-                return string.find(name, "toilet", 1, true) ~= nil
-                    or string.find(name, "wc", 1, true) ~= nil
-            end)
-            if not toilet then return nil, "requer vaso sanitário próximo" end
-            local plan = findSeatNearObject(char, toilet, params.searchRadius, true)
-            if not plan then return nil, "vaso sem assento compatível com seating data" end
-            return { object = toilet, seatPlan = plan }
+            return findNearestToiletPlan(char, params.searchRadius)
+        end,
+        onStart = function(_, state, params)
+            local now = nowMs()
+            local durationMs = (tonumber(params and params.durationSec) or 15) * 1000
+            local firstDelay = math.min(math.max(600, durationMs * 0.35), 900 + math.floor(randomUnitFloat() * 1400))
+            state.npcToiletNextFartMs = now + firstDelay
+            state.npcActivityToiletSound = nil
+        end,
+        onUpdate = function(char, state)
+            local now = nowMs()
+            local nextAt = tonumber(state.npcToiletNextFartMs)
+            if not nextAt or now < nextAt then return end
+            local ref = playActivitySound(char, "LivingNpcFart")
+            if ref ~= nil and tonumber(ref) ~= 0 then
+                state.npcActivityToiletSound = ref
+            elseif type(getWorld) == "function" then
+                pcall(function()
+                    local world = getWorld()
+                    if world and type(world.getFreeEmitter) == "function" then
+                        local em = world:getFreeEmitter(char:getX(), char:getY(), char:getZ())
+                        if em and type(em.playSound) == "function" then
+                            em:playSound("LivingNpcFart")
+                        end
+                    end
+                end)
+                state.npcActivityToiletSound = nil
+            end
+            local remainingMs = (tonumber(state.npcActivityEndsAtMs) or 0) - now
+            if remainingMs >= 2600 then
+                state.npcToiletNextFartMs = now + 2600 + math.floor(randomUnitFloat() * 3000)
+            else
+                state.npcToiletNextFartMs = nil
+            end
+        end,
+        onStop = function(char, state)
+            if state then
+                if not state.npcActivityCompleted then
+                    stopActivitySound(char, state.npcActivityToiletSound)
+                end
+                state.npcActivityToiletSound = nil
+                state.npcToiletNextFartMs = nil
+            end
         end
     },
     loot_house = {
         condition = function(char, _, params)
-            local containerObject = findContainerObject(char, params.searchRadius)
-            if not containerObject then return nil, "requer recipiente com itens próximo" end
-            return containerObject
+            return scanLootEnvironment(char, params)
         end,
-        getBumpType = function(_, target)
-            local container = nil
-            pcall(function() if target and target.getContainer then container = target:getContainer() end end)
-            local position = ""
-            pcall(function() if container and container.getContainerPosition then position = lower(container:getContainerPosition()) end end)
-            if string.find(position, "low", 1, true) then return "ALifeSearchLow" end
-            if string.find(position, "high", 1, true) then return "ALifeSearchHigh" end
-            return "ALifeSearchMid"
+        getBumpType = function()
+            return nil
+        end,
+        onStart = function(char, state, params, target, survivor)
+            startLootHouseRequest(char, state, params, target, survivor)
+        end,
+        onUpdate = function(char, state)
+            local sid = getCharSurvivorId(char)
+            local ld = state and state.lootHouseData or nil
+            if not ld then
+                if sid then
+                    LivingWorldNPC.stopNpcActivity(sid, state)
+                    disableActivityAndResetAction(sid, "loot_house")
+                end
+                return
+            end
+
+            local now = nowMs()
+            if ld.phase == "error" then
+                if sid and ld.errorMsg and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                    pcall(LivingWorldNPC.sayNpcOverhead, sid, "Loot cancelado: " .. tostring(ld.errorMsg))
+                end
+                if sid then
+                    LivingWorldNPC.stopNpcActivity(sid, state)
+                    disableActivityAndResetAction(sid, "loot_house")
+                end
+                return
+            end
+
+            -- Mantem prazo vivo enquanto aguarda Bridge ou caminha entre comodos
+            state.npcActivityEndsAtMs = math.max(tonumber(state.npcActivityEndsAtMs) or 0, now + 10000)
+
+            if ld.phase == "waiting_llm" then
+                if type(LivingWorldNPC.stopMove) == "function" then
+                    pcall(LivingWorldNPC.stopMove, char)
+                end
+                if type(LivingWorldNPC.maintainHumanPosture) == "function" then
+                    pcall(LivingWorldNPC.maintainHumanPosture, char, false, false, false)
+                end
+                state.npcActivityBumpType = "ALifeSearchMid"
+
+                if now >= (ld.nextThinkMsgAtMs or 0) then
+                    ld.nextThinkMsgAtMs = now + 7000
+                    if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                        pcall(LivingWorldNPC.sayNpcOverhead, sid, "Decidindo o que levar...")
+                    end
+                end
+
+                if now >= (ld.nextPollAtMs or 0) then
+                    ld.nextPollAtMs = now + 250
+                    local resp = nil
+                    if LivingBridgeClient and type(LivingBridgeClient.pollLootResponse) == "function" then
+                        local okPoll, resPoll = pcall(LivingBridgeClient.pollLootResponse, ld.requestId)
+                        if okPoll then resp = resPoll end
+                    end
+                    if type(resp) == "table" then
+                        if resp.ok == false then
+                            local errMsg = tostring(resp.error or "erro no planejamento de loot")
+                            if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                                pcall(LivingWorldNPC.sayNpcOverhead, sid, "Loot cancelado: " .. errMsg)
+                            end
+                            if sid then
+                                LivingWorldNPC.stopNpcActivity(sid, state)
+                                disableActivityAndResetAction(sid, "loot_house")
+                            end
+                            return
+                        elseif resp.ok == true then
+                            ld.dropQueue = type(resp.dropIds) == "table" and resp.dropIds or {}
+                            ld.takeQueue = type(resp.takeIds) == "table" and resp.takeIds or {}
+                            ld.dropIndex = 1
+                            ld.takeIndex = 1
+                            ld.currentTakeApproach = nil
+                            ld.pickupBumpUntilMs = 0
+                            ld.phase = "executing"
+                            state.npcActivityBumpType = nil
+                            clearAnimation(char)
+                            return
+                        end
+                    end
+                end
+
+                if now >= (ld.llmTimeoutAtMs or 0) then
+                    if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                        pcall(LivingWorldNPC.sayNpcOverhead, sid, "Loot cancelado: tempo esgotado com Bridge")
+                    end
+                    if sid then
+                        LivingWorldNPC.stopNpcActivity(sid, state)
+                        disableActivityAndResetAction(sid, "loot_house")
+                    end
+                    return
+                end
+                return
+            end
+
+            -- Phase == "executing"
+            if (ld.dropIndex or 1) <= #(ld.dropQueue or {}) then
+                local droppedAny = false
+                while (ld.dropIndex or 1) <= #ld.dropQueue do
+                    local dropId = tonumber(ld.dropQueue[ld.dropIndex])
+                    ld.dropIndex = ld.dropIndex + 1
+                    local ref = dropId and ld.itemRefs and ld.itemRefs[dropId] or nil
+                    if dropLootInventoryItemRef(char, ref) then
+                        ld.droppedCount = (ld.droppedCount or 0) + 1
+                        droppedAny = true
+                    end
+                end
+                if droppedAny then
+                    if type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
+                        pcall(LivingWorldNPC.syncWornClothesFromInventory, char, false)
+                    end
+                    if sid and type(LivingWorldNPC.saveNpcInventory) == "function" then
+                        pcall(LivingWorldNPC.saveNpcInventory, char, sid)
+                    end
+                end
+            end
+
+            if (ld.pickupBumpUntilMs or 0) > 0 then
+                if now < ld.pickupBumpUntilMs then
+                    if type(LivingWorldNPC.stopMove) == "function" then
+                        pcall(LivingWorldNPC.stopMove, char)
+                    end
+                    return
+                end
+                ld.pickupBumpUntilMs = 0
+                state.npcActivityBumpType = nil
+                clearAnimation(char)
+            end
+
+            while (ld.takeIndex or 1) <= #(ld.takeQueue or {}) do
+                local takeId = tonumber(ld.takeQueue[ld.takeIndex])
+                local ref = takeId and ld.itemRefs and ld.itemRefs[takeId] or nil
+                if not isLootItemRefAvailable(char, ref) then
+                    ld.takeIndex = ld.takeIndex + 1
+                    ld.currentTakeApproach = nil
+                else
+                    local capInfo = (sid and type(LivingWorldNPC.calculateNpcMaxCarry) == "function")
+                        and LivingWorldNPC.calculateNpcMaxCarry(char, sid) or nil
+                    local hardMax = (capInfo and (tonumber(capInfo.overloadCarry) or (tonumber(capInfo.maxCarry) or 13) * 1.5)) or 19.5
+                    local curW = (type(LivingWorldNPC.getNpcCarryWeight) == "function" and tonumber(LivingWorldNPC.getNpcCarryWeight(char))) or 0
+                    local itemW = getLootItemWeight(ref.item)
+                    if (curW + itemW) > (hardMax + 0.15) then
+                        ld.takeIndex = ld.takeIndex + 1
+                        ld.currentTakeApproach = nil
+                    else
+                        local ap = ld.currentTakeApproach
+                        if not ap then
+                            ap = resolveLootTakeApproach(char, ref, now)
+                            ld.currentTakeApproach = ap
+                        end
+                        local cx = tonumber(char:getX()) or 0
+                        local cy = tonumber(char:getY()) or 0
+                        local cz = tonumber(char:getZ()) or 0
+                        local sameFloor = math.abs((tonumber(ref.z) or 0) - cz) <= 0.75
+                        local distToItem = math.sqrt(((tonumber(ref.x) or cx) - cx)^2 + ((tonumber(ref.y) or cy) - cy)^2)
+                        local distToAp = math.sqrt((ap.x - cx)^2 + (ap.y - cy)^2)
+
+                        if sameFloor and (distToItem <= 1.85 or distToAp <= 0.65) then
+                            if type(LivingWorldNPC.stopMove) == "function" then
+                                pcall(LivingWorldNPC.stopMove, char)
+                            end
+                            pcall(function()
+                                if ref.object and type(char.faceThisObject) == "function" then
+                                    char:faceThisObject(ref.object)
+                                elseif type(char.faceLocation) == "function" then
+                                    char:faceLocation(ref.x, ref.y)
+                                end
+                            end)
+                            if takeLootWorldItemRef(char, ref) then
+                                ld.takenCount = (ld.takenCount or 0) + 1
+                                if type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
+                                    pcall(LivingWorldNPC.syncWornClothesFromInventory, char, false)
+                                end
+                                if sid and type(LivingWorldNPC.saveNpcInventory) == "function" then
+                                    pcall(LivingWorldNPC.saveNpcInventory, char, sid)
+                                end
+                                local bump = "ALifeSearchMid"
+                                if ref.sourceKind == "world_item" or ref.sourceKind == "corpse_item" then
+                                    bump = "ALifeSearchLow"
+                                elseif ref.sourceKind == "container_item" and ref.object then
+                                    bump = resolveSearchBumpType(ref.object)
+                                end
+                                state.npcActivityBumpType = bump
+                                ld.pickupBumpUntilMs = now + 650
+                                playActivitySound(char, "PutItemInBag")
+                                ld.takeIndex = ld.takeIndex + 1
+                                ld.currentTakeApproach = nil
+                                return
+                            else
+                                ld.takeIndex = ld.takeIndex + 1
+                                ld.currentTakeApproach = nil
+                            end
+                        else
+                            if now >= (ap.deadlineMs or 0) then
+                                ld.takeIndex = ld.takeIndex + 1
+                                ld.currentTakeApproach = nil
+                            else
+                                state.npcActivityBumpType = nil
+                                if type(LivingWorldNPC.tryOpenDoorAhead) == "function" then
+                                    pcall(LivingWorldNPC.tryOpenDoorAhead, char, ap.x, ap.y, true)
+                                end
+                                local moveOk = true
+                                if type(LivingWorldNPC.issueMove) == "function" then
+                                    local okMove, resMove = pcall(LivingWorldNPC.issueMove, char, ap.x, ap.y, ap.z, false, false)
+                                    if okMove then moveOk = (resMove ~= false) end
+                                end
+                                if type(LivingWorldNPC.maintainHumanPosture) == "function" then
+                                    pcall(LivingWorldNPC.maintainHumanPosture, char, true, false, false)
+                                end
+                                if not moveOk then
+                                    ap.blockedSinceMs = ap.blockedSinceMs or now
+                                    if (now - ap.blockedSinceMs) >= 4000 then
+                                        ld.takeIndex = ld.takeIndex + 1
+                                        ld.currentTakeApproach = nil
+                                    else
+                                        return
+                                    end
+                                else
+                                    ap.blockedSinceMs = nil
+                                    return
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            -- Concluiu todas as filas (drop + take)
+            if type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
+                pcall(LivingWorldNPC.syncWornClothesFromInventory, char, false)
+            end
+            if sid and type(LivingWorldNPC.saveNpcInventory) == "function" then
+                pcall(LivingWorldNPC.saveNpcInventory, char, sid)
+            end
+            if sid and type(LivingWorldNPC.sayNpcOverhead) == "function" then
+                local summary = string.format("Loot concluido: +%d / -%d itens", tonumber(ld.takenCount) or 0, tonumber(ld.droppedCount) or 0)
+                pcall(LivingWorldNPC.sayNpcOverhead, sid, summary)
+            end
+            if sid then
+                LivingWorldNPC.stopNpcActivity(sid, state)
+                disableActivityAndResetAction(sid, "loot_house")
+            end
+        end,
+        onStop = function(_, state)
+            if state then
+                state.lootHouseData = nil
+            end
+            if LivingBridgeClient and type(LivingBridgeClient.clearLootIpc) == "function" then
+                pcall(LivingBridgeClient.clearLootIpc)
+            end
         end
     },
     transfer_items = {
@@ -957,15 +4081,110 @@ function LivingWorldNPC.getNpcActivityConfig(survivorId, activityId)
     return getConfig(survivor, activityId)
 end
 
+local CONDITION_NOTIFY_COOLDOWN_MS = 10000
+
+local function clearConditionReason(state, activityId)
+    if not state or not activityId then return end
+    if type(state.npcActivityReasons) == "table" then
+        state.npcActivityReasons[activityId] = nil
+    end
+    if type(state.npcActivityLastNotifiedReason) == "table" then
+        state.npcActivityLastNotifiedReason[activityId] = nil
+    end
+end
+
+disableActivityAndResetAction = function(survivorId, activityId)
+    if not survivorId then return end
+    local survivor = LivingSurvivorData and type(LivingSurvivorData.getOrCreateSurvivor) == "function"
+        and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
+    local state = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
+    if survivor and activityId then
+        local cfg = getConfig(survivor, activityId)
+        if cfg then
+            cfg.enabled = false
+            if type(LivingSurvivorData.syncToSave) == "function" then
+                pcall(LivingSurvivorData.syncToSave, survivor)
+            end
+        end
+    end
+    if state then
+        if activityId then
+            clearConditionReason(state, activityId)
+            if type(state.npcActivityConditionNotifyAtMs) == "table" then
+                state.npcActivityConditionNotifyAtMs[activityId] = nil
+            end
+        end
+        if state.mode == "activity" then
+            state.mode = "normal"
+        end
+    end
+    if type(LivingWorldNPC.setNpcAction) == "function" then
+        pcall(LivingWorldNPC.setNpcAction, survivorId, "none", { silent = true })
+    end
+    refreshNpcDetailsUi(survivorId)
+end
+
+local function notifyConditionUnmet(survivorId, state, definition, reason, forceNow)
+    if not survivorId or not definition then return end
+    local cleanReason = tostring(reason or "condição indisponível")
+    if state then
+        state.npcActivityReasons = state.npcActivityReasons or {}
+        state.npcActivityReasons[definition.id] = cleanReason
+        state.npcActivityConditionNotifyAtMs = state.npcActivityConditionNotifyAtMs or {}
+        state.npcActivityLastNotifiedReason = state.npcActivityLastNotifiedReason or {}
+    end
+    local now = nowMs()
+    local nextAt = (state and tonumber(state.npcActivityConditionNotifyAtMs[definition.id])) or 0
+    local prevReason = state and state.npcActivityLastNotifiedReason[definition.id] or nil
+    if forceNow == true or now >= nextAt or prevReason ~= cleanReason then
+        if state then
+            state.npcActivityConditionNotifyAtMs[definition.id] = now + CONDITION_NOTIFY_COOLDOWN_MS
+            state.npcActivityLastNotifiedReason[definition.id] = cleanReason
+        end
+        if type(LivingWorldNPC.sayNpcOverhead) == "function" then
+            local msg = tostring(definition.label or definition.id) .. ": " .. cleanReason .. "."
+            LivingWorldNPC.sayNpcOverhead(survivorId, msg)
+        end
+    end
+end
+
 function LivingWorldNPC.setNpcActivityEnabled(survivorId, activityId, enabled)
     local survivor = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
     local config = survivor and getConfig(survivor, activityId) or nil
     if not config then return false end
-    config.enabled = enabled == true
+    local flag = (enabled == true)
+    if flag and type(LivingWorldNPC.clearOtherNpcActions) == "function" then
+        LivingWorldNPC.clearOtherNpcActions(survivorId, "activity", activityId)
+    end
+    config.enabled = flag
     LivingSurvivorData.syncToSave(survivor)
     local state = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
-    if not config.enabled and state and state.npcActivityId == activityId then
-        LivingWorldNPC.stopNpcActivity(survivorId, state)
+    if state then
+        if not flag then
+            clearConditionReason(state, activityId)
+            if type(state.npcActivityConditionNotifyAtMs) == "table" then
+                state.npcActivityConditionNotifyAtMs[activityId] = nil
+            end
+            if state.npcActivityId == activityId then
+                LivingWorldNPC.stopNpcActivity(survivorId, state)
+            end
+        else
+            if type(state.npcActivityCooldowns) == "table" then
+                state.npcActivityCooldowns[activityId] = nil
+            end
+            clearConditionReason(state, activityId)
+            local char = LivingWorldNPC.findExistingCompanion and LivingWorldNPC.findExistingCompanion(survivorId) or nil
+            local definition = Activities.definitionsById[activityId]
+            if char and not char:isDead() and definition then
+                local target, reason = activityCondition(definition, char, survivor, config.params)
+                if not target then
+                    notifyConditionUnmet(survivorId, state, definition, reason, true)
+                end
+            end
+        end
+    end
+    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        LivingNpcDetailsUI.refreshIfOpen(survivorId)
     end
     return true
 end
@@ -987,7 +4206,19 @@ function LivingWorldNPC.setNpcActivityParams(survivorId, activityId, values)
     end
     config.params = copyParams(config.params, definition.defaultParams)
     config.params.durationSec = math.max(3, math.min(300, tonumber(config.params.durationSec) or 12))
-    config.params.searchRadius = math.max(0, math.min(30, tonumber(config.params.searchRadius) or 0))
+    local maxSearchRadius = (definition.id == "scavenge") and 80 or 30
+    config.params.searchRadius = math.max(0, math.min(maxSearchRadius, tonumber(config.params.searchRadius) or 0))
+    if definition.id == "scavenge" then
+        local validFocus = false
+        local requested = tostring(config.params.focusCategory or "None")
+        for _, fEntry in ipairs(FORAGE_FOCUS_LABELS) do
+            if fEntry.id == requested then
+                validFocus = true
+                break
+            end
+        end
+        config.params.focusCategory = validFocus and requested or "None"
+    end
     local exerciseType = string.lower(tostring(config.params.exerciseType or "squats"))
     local validExerciseTypes = { squats = true, pushups = true, situp = true, burpees = true }
     if not validExerciseTypes[exerciseType] then exerciseType = "squats" end
@@ -1006,7 +4237,7 @@ function LivingWorldNPC.hasEnabledNpcActivity(survivorId)
     return false
 end
 
-local function clearAnimation(char)
+clearAnimation = function(char)
     if not char then return end
     stopBumpAnimation(char)
     pcall(function()
@@ -1034,9 +4265,14 @@ function LivingWorldNPC.stopNpcActivity(survivorId, state)
             pcall(ActorLib.cancelMove, char)
         end
         clearAnimation(char)
-        if state.npcActivityHandCaptured and type(char.setPrimaryHandItem) == "function" then
-            pcall(char.setPrimaryHandItem, char, state.npcActivityPreviousPrimaryHandItem)
+        if state.npcActivityHandCaptured then
             pcall(function()
+                if type(char.setPrimaryHandItem) == "function" then
+                    char:setPrimaryHandItem(state.npcActivityPreviousPrimaryHandItem)
+                end
+                if type(char.setSecondaryHandItem) == "function" then
+                    char:setSecondaryHandItem(state.npcActivityPreviousSecondaryHandItem)
+                end
                 if char.resetEquippedHandsModels then char:resetEquippedHandsModels() end
             end)
         end
@@ -1048,6 +4284,7 @@ function LivingWorldNPC.stopNpcActivity(survivorId, state)
     state.npcActivityPhase = nil
     state.npcActivityApproachStartedAtMs = nil
     state.npcActivityApproachDeadlineMs = nil
+    state.npcActivityFaceDeadlineMs = nil
     state.npcActivityStartedAtMs = nil
     state.npcActivityEndsAtMs = nil
     state.npcActivityTarget = nil
@@ -1055,8 +4292,19 @@ function LivingWorldNPC.stopNpcActivity(survivorId, state)
     state.npcActivitySeatPlan = nil
     state.npcActivityBumpType = nil
     state.npcActivityPreviousPrimaryHandItem = nil
+    state.npcActivityPreviousSecondaryHandItem = nil
     state.npcActivityHandCaptured = nil
     state.npcActivityRestCleared = nil
+    if not state.npcActivityCompleted then
+        state.npcSelfTreatFollowupBandage = nil
+    end
+    state.npcActivityCompleted = nil
+    state.npcActivityFirstAidSound = nil
+    state.npcActivityRipSound = nil
+    state.npcActivityToiletSound = nil
+    state.npcToiletNextFartMs = nil
+    state.cookData = nil
+    state.lootHouseData = nil
     return true
 end
 
@@ -1068,37 +4316,32 @@ local function clearRestForActivity(char, state)
     state.npcActivityRestCleared = true
 end
 
-local function findBestAdjacentStandable(char, tx, ty, tz, avoidWater)
-    local cx, cy = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0
-    local floorZ = math.floor((tonumber(tz) or 0) + 0.5)
-    local standFn = LivingWorldNPC and LivingWorldNPC.isStandableSquare
-    local bestSq, bestDist = nil, math.huge
-    local offsets = {
-        { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
-        { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 }
-    }
-    for _, off in ipairs(offsets) do
-        local sq = getSquare(tx + off[1], ty + off[2], floorZ)
-        if sq and (not avoidWater or not isWaterSquare(sq)) and (not standFn or standFn(sq)) then
-            local ax, ay = sq:getX() + 0.5, sq:getY() + 0.5
-            local d = math.sqrt((ax - cx)^2 + (ay - cy)^2)
-            if d < bestDist then
-                bestSq, bestDist = sq, d
-            end
-        end
-    end
-    return bestSq, bestDist
-end
-
 local function getApproachPosition(char, target, definition)
     if target == nil or target == true then return nil end
-    local seatPlan = (type(target) == "table") and target.seatPlan or nil
-    if seatPlan then
-        local plan = seatPlan
+    local plan = (type(target) == "table") and (target.seatPlan or target.approachPlan) or nil
+    if plan then
         local x, y, z = tonumber(plan.approachX), tonumber(plan.approachY), tonumber(plan.approachZ)
         if x and y and z then
             local dx, dy = x - (tonumber(char:getX()) or 0), y - (tonumber(char:getY()) or 0)
             return x, y, z, math.sqrt(dx * dx + dy * dy)
+        end
+    end
+    local playerObj = (type(target) == "table" and target.player) or nil
+    if playerObj then
+        local px, py, pz = nil, nil, nil
+        pcall(function()
+            px, py, pz = tonumber(playerObj:getX()), tonumber(playerObj:getY()), tonumber(playerObj:getZ())
+        end)
+        if px and py and pz then
+            local cx, cy = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0
+            local dx, dy = px - cx, py - cy
+            local distance = math.sqrt(dx * dx + dy * dy)
+            if distance <= 1.35 then
+                return nil, nil, nil, distance
+            end
+            local standOff = math.min(0.95, math.max(0.75, distance * 0.4))
+            local scale = math.max(0, (distance - standOff) / distance)
+            return cx + dx * scale, cy + dy * scale, pz, distance
         end
     end
     local square = nil
@@ -1123,12 +4366,50 @@ local function getApproachPosition(char, target, definition)
         end
         local adjSq = findBestAdjacentStandable(char, square:getX(), square:getY(), tz, targetKind == "water")
         if adjSq then
-            return adjSq:getX() + 0.5, adjSq:getY() + 0.5, tz, distance
+            local ax, ay = adjSq:getX() + 0.5, adjSq:getY() + 0.5
+            local dToAdj = math.sqrt((ax - cx)^2 + (ay - cy)^2)
+            if dToAdj <= 0.65 then
+                return nil, nil, nil, dToAdj
+            end
+            return ax, ay, tz, distance
         end
     end
     if distance <= 1.5 then return nil, nil, nil, distance end
     local scale = math.max(0, (distance - 1.1) / distance)
     return cx + dx * scale, cy + dy * scale, tz, distance
+end
+
+local function isLockedApproachTargetValid(char, target)
+    if type(target) ~= "table" then return false end
+    if isSelfTreatClothTarget(target) then
+        if not isClothTargetStillAvailable(char, target) then return false end
+        local plan = target.approachPlan
+        if not plan then return target.kind == "rip_inventory" end
+        local apSq = plan.approachSq
+        if apSq and ActorLib and type(ActorLib.isSquareWalkable) == "function" and not ActorLib.isSquareWalkable(apSq) then
+            return false
+        end
+        return true
+    end
+    if not target.object then return false end
+    local plan = target.seatPlan or target.approachPlan
+    if not plan then return false end
+    local obj = target.object
+    local valid = false
+    pcall(function()
+        local idxOk = (type(obj.getObjectIndex) ~= "function") or (obj:getObjectIndex() >= 0)
+        if not idxOk then return end
+        if target.seatPlan then
+            local occupied = (type(obj.isFurnitureOccupied) == "function") and (obj:isFurnitureOccupied(char) == true)
+            if occupied then return end
+        end
+        local apSq = plan.approachSq
+        if apSq and ActorLib and type(ActorLib.isSquareWalkable) == "function" and not ActorLib.isSquareWalkable(apSq) then
+            return
+        end
+        valid = true
+    end)
+    return valid
 end
 
 local function approachActivityTarget(char, survivorId, state, definition, target)
@@ -1137,8 +4418,17 @@ local function approachActivityTarget(char, survivorId, state, definition, targe
         and type(ActorLib.clearPoseLock) == "function" then
         pcall(ActorLib.clearPoseLock, char)
     end
+    local hasExplicitPlan = (type(target) == "table" and (target.seatPlan ~= nil or target.approachPlan ~= nil))
+    local tightApproach = (type(target) == "table" and type(target.approachPlan) == "table" and target.approachPlan.tightArrival == true)
+    local arrivalRadius = (type(target) == "table" and target.seatPlan ~= nil) and 0.70 or (tightApproach and 0.22 or 0.55)
     local x, y, z, distance = getApproachPosition(char, target, definition)
-    if not x or not y or not z or (tonumber(distance) or 0) <= 1.5 then
+    local dToApproach = (x and y)
+        and math.sqrt((x - (tonumber(char:getX()) or 0))^2 + (y - (tonumber(char:getY()) or 0))^2)
+        or 0
+    local arrived = (not x or not y or not z)
+        or (hasExplicitPlan and dToApproach <= arrivalRadius)
+        or ((not hasExplicitPlan) and ((tonumber(distance) or 0) <= 1.5 or dToApproach <= 0.65))
+    if arrived then
         if LivingWorldNPC.stopMove then pcall(LivingWorldNPC.stopMove, char) end
         state.npcActivityId = nil
         state.npcActivityPhase = nil
@@ -1146,6 +4436,10 @@ local function approachActivityTarget(char, survivorId, state, definition, targe
         state.npcActivityApproachDeadlineMs = nil
         state.npcActivityTarget = nil
         return false
+    end
+    if tightApproach and type(char.getModData) == "function" then
+        local md = char:getModData()
+        if md then md.livingTightApproachUntilMs = nowMs() + 500 end
     end
     if state.npcActivityId ~= definition.id or state.npcActivityPhase ~= "approach" then
         state.npcActivityId = definition.id
@@ -1155,10 +4449,170 @@ local function approachActivityTarget(char, survivorId, state, definition, targe
         state.npcActivityApproachDeadlineMs = nowMs() + 30000
     end
     state.mode = "activity"
+    if type(LivingWorldNPC.updatePendingCloseDoors) == "function" then
+        local p = (type(getSpecificPlayer) == "function" and getSpecificPlayer(0))
+            or (type(getPlayer) == "function" and getPlayer() or nil)
+        pcall(LivingWorldNPC.updatePendingCloseDoors, char, p)
+    end
+    if type(LivingWorldNPC.tryOpenDoorAhead) == "function" then
+        pcall(LivingWorldNPC.tryOpenDoorAhead, char, x, y, true)
+    end
+    local moveOk = true
     if type(LivingWorldNPC.issueMove) == "function" then
-        pcall(LivingWorldNPC.issueMove, char, x, y, z, false)
+        local okCall, res = pcall(LivingWorldNPC.issueMove, char, x, y, z, false)
+        if okCall then moveOk = (res ~= false) end
+    end
+    local targetKind = tostring(definition and definition.targetKind or "")
+    local curSq = currentSquare(char)
+    local ap = (type(target) == "table" and target.approachPlan) or nil
+    if not moveOk and (
+        ((targetKind == "water" or targetKind == "tree") and dToApproach <= 1.25)
+        or (tightApproach and ((ap and ap.approachSq and curSq == ap.approachSq) or dToApproach <= 0.45))
+    ) then
+        if LivingWorldNPC.stopMove then pcall(LivingWorldNPC.stopMove, char) end
+        state.npcActivityId = nil
+        state.npcActivityPhase = nil
+        state.npcActivityApproachStartedAtMs = nil
+        state.npcActivityApproachDeadlineMs = nil
+        state.npcActivityTarget = nil
+        return false
     end
     return true
+end
+
+local function resolveTargetFaceInfo(target, definition)
+    if not target or target == true then return nil, false, false end
+    local faceTarget = target
+    local isMoving = false
+    if type(target) == "table" then
+        isMoving = (target.player ~= nil)
+        faceTarget = target.player or target.object or target.deadBody or target.worldObject or target.square or target
+    end
+    if not faceTarget or faceTarget == true then return nil, false, false end
+    local isWorldObject = false
+    if type(instanceof) == "function" then
+        local ok, result = pcall(function()
+            return instanceof(faceTarget, "IsoObject") == true
+                or instanceof(faceTarget, "IsoStove") == true
+                or instanceof(faceTarget, "IsoBarbecue") == true
+        end)
+        isWorldObject = ok and result == true
+    end
+    if not isWorldObject then
+        local targetKind = tostring(definition and definition.targetKind or "")
+        local hasSquareMethod = false
+        pcall(function() hasSquareMethod = type(faceTarget.getSquare) == "function" end)
+        isWorldObject = targetKind ~= "inventory" and targetKind ~= "bandage" and hasSquareMethod
+    end
+    return faceTarget, isWorldObject, isMoving
+end
+
+local function getTargetFaceCoords(faceTarget, isMoving)
+    if not faceTarget or faceTarget == true then return nil, nil end
+    local fx, fy = nil, nil
+    pcall(function()
+        if type(faceTarget.getFacingPosition) == "function" and Vector2 and type(Vector2.new) == "function" then
+            local pos = faceTarget:getFacingPosition(Vector2.new())
+            if pos and pos.x and pos.y then
+                fx, fy = tonumber(pos.x), tonumber(pos.y)
+            end
+        end
+        if (fx == nil or fy == nil) and faceTarget.getSquare then
+            local sq = faceTarget:getSquare()
+            if sq then
+                fx = tonumber(sq:getX()) + 0.5
+                fy = tonumber(sq:getY()) + 0.5
+            end
+        end
+        if (fx == nil or fy == nil) and faceTarget.getX and faceTarget.getY then
+            fx = tonumber(faceTarget:getX())
+            fy = tonumber(faceTarget:getY())
+            if fx and fy and (not isMoving) and fx == math.floor(fx) and fy == math.floor(fy) then
+                fx = fx + 0.5
+                fy = fy + 0.5
+            end
+        end
+    end)
+    return fx, fy
+end
+
+local function faceActivityTarget(char, target, definition, snapImmediate)
+    if not char or (definition and definition.requiresSeat) then return end
+    local faceTarget, isWorldObject, isMoving = resolveTargetFaceInfo(target, definition)
+    if not faceTarget then return end
+    local fx, fy = getTargetFaceCoords(faceTarget, isMoving)
+    local cx, cy = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0
+    local dx = (fx ~= nil) and (fx - cx) or 0
+    local dy = (fy ~= nil) and (fy - cy) or 0
+
+    local faced = false
+    if isWorldObject and type(char.faceThisObject) == "function" then
+        faced = pcall(char.faceThisObject, char, faceTarget)
+    end
+    if not faced and fx ~= nil and fy ~= nil then
+        if type(char.faceLocationF) == "function" then
+            pcall(char.faceLocationF, char, fx, fy)
+        elseif type(char.faceLocation) == "function" then
+            pcall(char.faceLocation, char, fx, fy)
+        end
+    end
+
+    if snapImmediate then
+        pcall(function()
+            local snapDx = (type(char.getForwardDirectionX) == "function" and tonumber(char:getForwardDirectionX())) or dx
+            local snapDy = (type(char.getForwardDirectionY) == "function" and tonumber(char:getForwardDirectionY())) or dy
+            if (snapDx * snapDx + snapDy * snapDy) <= 0.0001 then
+                snapDx, snapDy = dx, dy
+            end
+            if (snapDx * snapDx + snapDy * snapDy) > 0.0001 and type(char.setTargetAndCurrentDirection) == "function" then
+                -- IsoGameCharacter:setTargetAndCurrentDirection snaps AnimationPlayer angle in Java
+                -- (AnimationPlayer itself is not exposed to Lua/Kahlua).
+                char:setTargetAndCurrentDirection(snapDx, snapDy)
+            end
+        end)
+    end
+end
+
+local function isCharFacingActivityTarget(char, target, definition)
+    local faceTarget, isWorldObject, isMoving = resolveTargetFaceInfo(target, definition)
+    if not faceTarget then return true end
+    local facingLogic = true
+    if isWorldObject and type(char.isFacingObject) == "function" then
+        local ok, res = pcall(char.isFacingObject, char, faceTarget, 0.88)
+        if ok then facingLogic = (res == true) end
+    else
+        local fx, fy = getTargetFaceCoords(faceTarget, isMoving)
+        if fx ~= nil and fy ~= nil and type(char.isFacingLocation) == "function" then
+            local ok, res = pcall(char.isFacingLocation, char, fx, fy, 0.88)
+            if ok then facingLogic = (res == true) end
+        end
+    end
+    if not facingLogic then return false end
+
+    local animAligned = true
+    pcall(function()
+        if type(char.getAnimAngleRadians) == "function" and type(char.getDirectionAngleRadians) == "function" then
+            local angle = tonumber(char:getAnimAngleRadians())
+            local targetAngle = tonumber(char:getDirectionAngleRadians())
+            if angle and targetAngle then
+                local diff = (targetAngle - angle + math.pi) % (2 * math.pi) - math.pi
+                if math.abs(diff) > 0.16 then
+                    animAligned = false
+                end
+            end
+        end
+    end)
+    return animAligned
+end
+
+local function settleTightApproachPosition(char, target)
+    local ap = (type(target) == "table" and target.approachPlan) or nil
+    if ap and ap.tightArrival and ap.approachX and ap.approachY and ap.approachZ then
+        local curSq = currentSquare(char)
+        if curSq and ap.approachSq and curSq == ap.approachSq and ActorLib and type(ActorLib.setPositionImmediate) == "function" then
+            pcall(ActorLib.setPositionImmediate, char, ap.approachX, ap.approachY, ap.approachZ)
+        end
+    end
 end
 
 equipActivityItem = function(char, state, item)
@@ -1171,16 +4625,39 @@ equipActivityItem = function(char, state, item)
             if type(inv.AddItem) == "function" then inv:AddItem(item) end
         end
     end)
-    local current = nil
-    pcall(function() current = char:getPrimaryHandItem() end)
-    if current == item then return end
+    local isTwoHand = false
+    pcall(function()
+        isTwoHand = (type(item.isTwoHandWeapon) == "function" and item:isTwoHandWeapon() == true)
+            or (type(item.isRequiresEquippedBothHands) == "function" and item:isRequiresEquippedBothHands() == true)
+    end)
+    local currentPrimary = nil
+    local currentSecondary = nil
+    pcall(function()
+        currentPrimary = char:getPrimaryHandItem()
+        if type(char.getSecondaryHandItem) == "function" then
+            currentSecondary = char:getSecondaryHandItem()
+        end
+    end)
+    local wantSecondary = isTwoHand and item or nil
+    if currentPrimary == item and currentSecondary == wantSecondary then return end
     if not state.npcActivityHandCaptured then
-        state.npcActivityPreviousPrimaryHandItem = current
+        state.npcActivityPreviousPrimaryHandItem = currentPrimary
+        state.npcActivityPreviousSecondaryHandItem = currentSecondary
         state.npcActivityHandCaptured = true
     end
-    pcall(char.setPrimaryHandItem, char, item)
     pcall(function()
-        if char.resetEquippedHandsModels then char:resetEquippedHandsModels() end
+        if type(char.setHideEquippedHandL) == "function" then char:setHideEquippedHandL(false) end
+        if type(char.setHideEquippedHandR) == "function" then char:setHideEquippedHandR(false) end
+        if type(char.setHideWeaponModel) == "function" then char:setHideWeaponModel(false) end
+        char:setPrimaryHandItem(item)
+        if type(char.setSecondaryHandItem) == "function" then
+            char:setSecondaryHandItem(wantSecondary)
+        end
+        if char.resetEquippedHandsModels then
+            char:resetEquippedHandsModels()
+        elseif char.resetModelNextFrame then
+            char:resetModelNextFrame()
+        end
     end)
 end
 
@@ -1201,6 +4678,7 @@ local function beginActivity(char, survivorId, survivor, state, definition, para
         elseif ActorLib and type(ActorLib.cancelMove) == "function" then
             pcall(ActorLib.cancelMove, char)
         end
+        settleTightApproachPosition(char, target)
     end
 
     local now = nowMs()
@@ -1211,37 +4689,15 @@ local function beginActivity(char, survivorId, survivor, state, definition, para
     state.npcActivityParams = params
     state.npcActivityBumpType = resolveBumpType(definition, params, target, survivor)
     state.npcActivityPhase = "running"
+    state.npcActivityFaceDeadlineMs = nil
     state.mode = "activity"
-    local faceTarget = target
-    if type(target) == "table" and target.object then faceTarget = target.object end
-    if faceTarget and faceTarget ~= true then
-        local faced = false
-        local isWorldObject = false
-        if type(instanceof) == "function" then
-            local ok, result = pcall(instanceof, faceTarget, "IsoObject")
-            isWorldObject = ok and result == true
-        else
-            local targetKind = tostring(definition.targetKind or "")
-            local hasSquareMethod = false
-            pcall(function() hasSquareMethod = type(faceTarget.getSquare) == "function" end)
-            isWorldObject = targetKind ~= "inventory" and targetKind ~= "bandage" and hasSquareMethod
-        end
-        if isWorldObject and type(char.faceThisObject) == "function" then
-            faced = pcall(char.faceThisObject, char, faceTarget)
-        end
-        if not faced and type(char.faceLocation) == "function" then
-            pcall(function()
-                if faceTarget.getX and faceTarget.getY then
-                    char:faceLocation(faceTarget:getX() + 0.5, faceTarget:getY() + 0.5)
-                end
-            end)
-        end
-    end
+    faceActivityTarget(char, target, definition, true)
     if type(definition.onStart) == "function" then
         pcall(definition.onStart, char, state, params, target, survivor)
     end
+    local hideWeapon = (definition.hideWeapon == true) or (definition.id == "exercise")
     if state.npcActivityBumpType then
-        startBumpAnimation(char, state.npcActivityBumpType, definition.id == "exercise")
+        startBumpAnimation(char, state.npcActivityBumpType, hideWeapon)
     end
     return true
 end
@@ -1250,17 +4706,67 @@ local function maintainActivity(char, state, definition)
     if type(definition.onUpdate) == "function" then
         pcall(definition.onUpdate, char, state, state.npcActivityParams, state.npcActivityTarget)
     end
-    if not state.npcActivityId then return end
+    if not state.npcActivityId or state.npcActivityPhase ~= "running" then return end
+    local hideWeapon = (definition.hideWeapon == true) or (definition.id == "exercise")
     if state.npcActivityBumpType then
-        startBumpAnimation(char, state.npcActivityBumpType, definition.id == "exercise")
+        startBumpAnimation(char, state.npcActivityBumpType, hideWeapon)
     end
     if definition.id == "exercise" then
         pcall(function() char:setVariable("ExerciseEnded", false) end)
     end
     if state.npcActivitySeatPlan and ActorLib and type(ActorLib.applyPoseLockFrame) == "function" then
         local ok, lock = pcall(ActorLib.getPoseLock, char)
-        if ok and lock then pcall(ActorLib.applyPoseLockFrame, char, lock) end
+        if ok and lock then
+            if lock.objectInvalidated then
+                local md = char.getModData and char:getModData() or nil
+                local sid = md and md.livingSurvivorId or nil
+                if sid then LivingWorldNPC.stopNpcActivity(sid, state) end
+                return
+            end
+            pcall(ActorLib.applyPoseLockFrame, char, lock)
+        end
     end
+end
+
+function LivingWorldNPC.isNpcActivityHoldingSpot(survivorId, state)
+    state = state or (LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId])
+    if not survivorId or not state then return false end
+    local survivor = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if not survivor then return false end
+    local now = nowMs()
+    for _, definition in ipairs(definitions) do
+        local config = getConfig(survivor, definition.id)
+        if config and config.enabled then
+            local cooldownUntil = state.npcActivityCooldowns and tonumber(state.npcActivityCooldowns[definition.id]) or 0
+            local hasUnmetReason = type(state.npcActivityReasons) == "table" and state.npcActivityReasons[definition.id] ~= nil
+            if now < cooldownUntil and not hasUnmetReason then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function startOrTurnToActivity(char, survivorId, survivor, state, definition, params, target)
+    if definition.faceBeforeStart == true then
+        if type(LivingWorldNPC.stopMove) == "function" then
+            pcall(LivingWorldNPC.stopMove, char)
+        elseif ActorLib and type(ActorLib.cancelMove) == "function" then
+            pcall(ActorLib.cancelMove, char)
+        end
+        settleTightApproachPosition(char, target)
+        faceActivityTarget(char, target, definition, false)
+        if not isCharFacingActivityTarget(char, target, definition) then
+            state.npcActivityId = definition.id
+            state.npcActivityPhase = "face"
+            state.npcActivityTarget = target
+            state.npcActivityParams = params
+            state.npcActivityFaceDeadlineMs = nowMs() + 900
+            state.mode = "activity"
+            return true
+        end
+    end
+    return beginActivity(char, survivorId, survivor, state, definition, params, target)
 end
 
 function LivingWorldNPC.stepNpcActivities(char, survivorId, survivor, state)
@@ -1276,28 +4782,77 @@ function LivingWorldNPC.stepNpcActivities(char, survivorId, survivor, state)
             if now >= (tonumber(state.npcActivityApproachDeadlineMs) or 0) then
                 state.npcActivityCooldowns = state.npcActivityCooldowns or {}
                 state.npcActivityCooldowns[activeId] = now + 5000
+                notifyConditionUnmet(survivorId, state, definition, "não foi possível alcançar o local", true)
                 LivingWorldNPC.stopNpcActivity(survivorId, state)
                 return false
             end
-            local target, reason = activityCondition(definition, char, survivor, config.params)
+            local target, reason = nil, nil
+            if isLockedApproachTargetValid(char, state.npcActivityTarget) then
+                target = state.npcActivityTarget
+            else
+                target, reason = activityCondition(definition, char, survivor, config.params)
+            end
             if not target then
-                state.npcActivityReasons = state.npcActivityReasons or {}
-                state.npcActivityReasons[activeId] = reason or "condição indisponível"
+                notifyConditionUnmet(survivorId, state, definition, reason, true)
                 LivingWorldNPC.stopNpcActivity(survivorId, state)
                 return false
             end
+            clearConditionReason(state, activeId)
             if approachActivityTarget(char, survivorId, state, definition, target) then return true end
-            if beginActivity(char, survivorId, survivor, state, definition, config.params, target) then return true end
+            if startOrTurnToActivity(char, survivorId, survivor, state, definition, config.params, target) then return true end
             return false
+        elseif state.npcActivityPhase == "face" then
+            local target, reason = nil, nil
+            if isLockedApproachTargetValid(char, state.npcActivityTarget) then
+                target = state.npcActivityTarget
+            else
+                target, reason = activityCondition(definition, char, survivor, config.params)
+            end
+            if not target then
+                notifyConditionUnmet(survivorId, state, definition, reason, true)
+                LivingWorldNPC.stopNpcActivity(survivorId, state)
+                return false
+            end
+            clearConditionReason(state, activeId)
+            if type(LivingWorldNPC.stopMove) == "function" then
+                pcall(LivingWorldNPC.stopMove, char)
+            end
+            if type(LivingWorldNPC.maintainHumanPosture) == "function" then
+                pcall(LivingWorldNPC.maintainHumanPosture, char, false, false, false)
+            end
+            settleTightApproachPosition(char, target)
+            faceActivityTarget(char, target, definition, false)
+            if isCharFacingActivityTarget(char, target, definition) or now >= (tonumber(state.npcActivityFaceDeadlineMs) or 0) then
+                faceActivityTarget(char, target, definition, true)
+                return beginActivity(char, survivorId, survivor, state, definition, config.params, target)
+            end
+            return true
         elseif now >= (tonumber(state.npcActivityEndsAtMs) or 0) then
+            state.npcActivityCompleted = true
             LivingWorldNPC.stopNpcActivity(survivorId, state)
+            local followupBandage = (activeId == "self_treat") and state.npcSelfTreatFollowupBandage or nil
+            state.npcSelfTreatFollowupBandage = nil
+            if followupBandage and hasWound(survivor)
+                and beginActivity(char, survivorId, survivor, state, definition, config.params, followupBandage) then
+                return true
+            end
+            if activeId == "self_treat" and not hasWound(survivor) then
+                disableActivityAndResetAction(survivorId, "self_treat")
+                return false
+            elseif activeId == "treat_player" then
+                local player = getMainPlayer()
+                if not player or not findPlayerPartNeedingBandage(player) then
+                    disableActivityAndResetAction(survivorId, "treat_player")
+                    return false
+                end
+            end
             state.npcActivityCooldowns = state.npcActivityCooldowns or {}
             state.npcActivityCooldowns[activeId] = now + 2500
             state.npcActivityCursor = ((Activities.definitionIndexById[activeId] or 0) % #definitions) + 1
             return false
         else
             maintainActivity(char, state, definition)
-            return true
+            return state.npcActivityId ~= nil
         end
     end
 
@@ -1310,14 +4865,14 @@ function LivingWorldNPC.stepNpcActivities(char, survivorId, survivor, state)
         if config and config.enabled and now >= (tonumber(state.npcActivityCooldowns[definition.id]) or 0) then
             local target, reason = activityCondition(definition, char, survivor, config.params)
             if target then
+                clearConditionReason(state, definition.id)
                 if approachActivityTarget(char, survivorId, state, definition, target) then
                     return true
-                elseif beginActivity(char, survivorId, survivor, state, definition, config.params, target) then
+                elseif startOrTurnToActivity(char, survivorId, survivor, state, definition, config.params, target) then
                     return true
                 end
             else
-                state.npcActivityReasons = state.npcActivityReasons or {}
-                state.npcActivityReasons[definition.id] = reason or "condição indisponível"
+                notifyConditionUnmet(survivorId, state, definition, reason, false)
             end
         end
     end
@@ -1332,7 +4887,9 @@ function LivingWorldNPC.getNpcActivityStatus(survivorId, activityId)
     if not config.enabled then return "Desativada" end
     local state = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
     if state and state.npcActivityId == activityId then
-        return state.npcActivityPhase == "approach" and "Indo até o local" or "Executando"
+        if state.npcActivityPhase == "approach" then return "Indo até o local" end
+        if state.npcActivityPhase == "face" then return "Posicionando-se" end
+        return "Executando"
     end
     if state and state.npcActivityId then return "Aguardando outra ação" end
     if state and state.npcActivityCooldowns

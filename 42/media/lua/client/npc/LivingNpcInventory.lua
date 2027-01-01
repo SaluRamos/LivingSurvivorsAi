@@ -83,13 +83,24 @@ function LivingWorldNPC.calculateNpcMaxCarry(char, survivorId)
         end
     end
 
+    local maxCarryRounded = math.floor(bestTotal * 10 + 0.5) / 10
+    local overloadCarryRounded = math.floor(bestTotal * 1.5 * 10 + 0.5) / 10
     return {
         baseCarry = baseCarry,
-        maxCarry = math.floor(bestTotal * 10 + 0.5) / 10,
+        maxCarry = maxCarryRounded,
+        overloadCarry = overloadCarryRounded,
         bestBagName = bestBagName,
         bestBagCapacity = bestBagCapacity,
         bestBagReduction = bestBagReduction
     }
+end
+
+function LivingWorldNPC.isNpcOverloaded(char, survivorId)
+    if not char then return false end
+    local capInfo = LivingWorldNPC.calculateNpcMaxCarry and LivingWorldNPC.calculateNpcMaxCarry(char, survivorId) or nil
+    local maxCarry = (capInfo and tonumber(capInfo.maxCarry)) or 13.0
+    local carry = (LivingWorldNPC.getNpcCarryWeight and tonumber(LivingWorldNPC.getNpcCarryWeight(char))) or 0
+    return carry > (maxCarry + 0.05)
 end
 
 local function serializeContainerItems(inv, depth)

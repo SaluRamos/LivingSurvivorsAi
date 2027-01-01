@@ -26,21 +26,148 @@ function LivingWorldNPC._internal.getNowMs()
     return os.time() * 1000
 end
 
+local function isZombieCustomTargetingNpc(z, npcChar)
+    if not z or not npcChar or not LivingWorldNPC._zombieCustomTarget then return false end
+    return LivingWorldNPC._zombieCustomTarget[tostring(z)] == npcChar
+end
+
+local function isVanillaNpcAttackHijackState(z, includeEatBody)
+    if not z then return false end
+    local hijack = false
+    pcall(function()
+        local curState = type(z.getCurrentState) == "function" and z:getCurrentState() or nil
+        if not curState then return end
+        if (AttackState ~= nil and curState == AttackState.instance())
+            or (AttackNetworkState ~= nil and curState == AttackNetworkState.instance())
+            or (LungeState ~= nil and curState == LungeState.instance())
+            or (LungeNetworkState ~= nil and curState == LungeNetworkState.instance())
+            or (includeEatBody == true and ZombieEatBodyState ~= nil and curState == ZombieEatBodyState.instance()) then
+            hijack = true
+        end
+    end)
+    return hijack
+end
+
+local function findNearestNpcShellForHijack(z, engTarget)
+    if not z or z:isDead() or LivingWorldNPC.isLivingSurvivorShell(z) then return nil end
+    if engTarget and LivingWorldNPC.isLivingSurvivorShell(engTarget) and not engTarget:isDead() then
+        local inVeh = (type(engTarget.getVehicle) == "function") and (engTarget:getVehicle() ~= nil)
+        if not inVeh then
+            return engTarget
+        end
+    end
+
+    local curState = type(z.getCurrentState) == "function" and z:getCurrentState() or nil
+    if ZombieEatBodyState ~= nil and curState == ZombieEatBodyState.instance() then
+        local eatTarget = nil
+        pcall(function()
+            if type(z.getEatBodyTarget) == "function" then eatTarget = z:getEatBodyTarget() end
+        end)
+        if eatTarget and LivingWorldNPC.isLivingSurvivorShell(eatTarget) and not eatTarget:isDead() then
+            return eatTarget
+        end
+        return nil
+    end
+
+    local zX, zY, zZ = tonumber(z:getX()) or 0, tonumber(z:getY()) or 0, tonumber(z:getZ()) or 0
+    local engPlayerDistSq = math.huge
+    if engTarget and not LivingWorldNPC.isLivingSurvivorShell(engTarget) then
+        pcall(function()
+            if type(engTarget.isDead) == "function" and not engTarget:isDead() then
+                local ez = tonumber(engTarget:getZ()) or 0
+                if math.abs(ez - zZ) < 0.75 then
+                    local ex, ey = tonumber(engTarget:getX()) or 0, tonumber(engTarget:getY()) or 0
+                    engPlayerDistSq = (ex - zX)^2 + (ey - zY)^2
+                end
+            end
+        end)
+    end
+
+    local fx, fy = nil, nil
+    pcall(function()
+        local fd = type(z.getForwardDirection) == "function" and z:getForwardDirection() or nil
+        if fd and type(fd.getDirection) == "function" then
+            local ang = tonumber(fd:getDirection())
+            if ang then
+                fx, fy = math.cos(ang), math.sin(ang)
+            end
+        end
+    end)
+
+    local bestNpc, bestDistSq = nil, (2.0 * 2.0) + 0.0001
+    for _, npcChar in pairs(LivingWorldNPC.companions or {}) do
+        if npcChar and npcChar ~= z and not npcChar:isDead() then
+            local inVeh = (type(npcChar.getVehicle) == "function") and (npcChar:getVehicle() ~= nil)
+            if not inVeh then
+                local nZ = tonumber(npcChar:getZ()) or 0
+                if math.abs(nZ - zZ) < 0.75 then
+                    local dx = (tonumber(npcChar:getX()) or 0) - zX
+                    local dy = (tonumber(npcChar:getY()) or 0) - zY
+                    local dSq = dx * dx + dy * dy
+                    if dSq <= bestDistSq then
+                        local playerCloser = (engPlayerDistSq <= (1.8 * 1.8)) and (engPlayerDistSq <= dSq + 0.10)
+                        if not playerCloser then
+                            local facingOk = true
+                            if fx and fy and dSq > (1.10 * 1.10) then
+                                local dist = math.sqrt(dSq)
+                                local dot = (fx * (dx / dist)) + (fy * (dy / dist))
+                                if dot < -0.25 then facingOk = false end
+                            end
+                            if facingOk then
+                                bestDistSq = dSq
+                                bestNpc = npcChar
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestNpc
+end
+
 local function driveZombieTowardNpc(z, npcChar)
     if not z or not npcChar or z:isDead() or npcChar:isDead() then return end
     local nX, nY, nZ = npcChar:getX(), npcChar:getY(), math.floor((npcChar:getZ() or 0) + 0.5)
+    local zX, zY = tonumber(z:getX()) or nX, tonumber(z:getY()) or nY
+    local distSq = (nX - zX)^2 + (nY - zY)^2
     pcall(function()
-        if type(z.setTarget) == "function" then z:setTarget(npcChar) end
         if type(z.setUseless) == "function" then z:setUseless(false) end
+        -- Outside 2.2 tiles, native target lets engine pathing pursue cleanly.
+        -- Inside 2.2 tiles, clear native target so IsoZombie never enters player-only
+        -- LungeState/AttackState (which plays bite animation with zero damage on IsoZombie shells).
+        if distSq > (2.2 * 2.2) then
+            if type(z.setTarget) == "function" then z:setTarget(npcChar) end
+        else
+            if type(z.getTarget) == "function" and z:getTarget() == npcChar and type(z.setTarget) == "function" then
+                z:setTarget(nil)
+            end
+            if type(z.clearVariable) == "function" then
+                z:clearVariable("AttackOutcome")
+                z:clearVariable("AttackType")
+                z:clearVariable("PlayerHitReaction")
+            end
+            if type(z.setVariable) == "function" then
+                z:setVariable("bAttack", false)
+                z:setVariable("bLunge", false)
+            end
+        end
         if type(z.pathToLocationF) == "function" then
             z:pathToLocationF(nX, nY, nZ)
         elseif type(z.getPathFindBehavior2) == "function" then
             local b = z:getPathFindBehavior2()
             if b then b:pathToLocationF(nX, nY, nZ) end
         end
+        if distSq <= (2.2 * 2.2) and type(z.faceThisObject) == "function" then
+            z:faceThisObject(npcChar)
+        end
         if WalkTowardState ~= nil and type(z.getCurrentState) == "function" and type(z.changeState) == "function" then
             local cur = z:getCurrentState()
-            if cur == ZombieIdleState.instance() then
+            if cur == ZombieIdleState.instance() or isVanillaNpcAttackHijackState(z, true) then
+                if type(z.setVariable) == "function" then
+                    z:setVariable("bAttack", false)
+                    z:setVariable("bLunge", false)
+                end
                 z:changeState(WalkTowardState.instance())
             end
         end
@@ -156,6 +283,16 @@ function LivingWorldNPC.isNpcImmortal(survivorId)
     return LivingWorldNPC.immortalState[survivorId] == true
 end
 
+function LivingWorldNPC.isNpcImmune(survivorId)
+    if not survivorId then return false end
+    LivingWorldNPC.immuneState = LivingWorldNPC.immuneState or {}
+    if LivingWorldNPC.immuneState[survivorId] == nil then
+        local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+        LivingWorldNPC.immuneState[survivorId] = (s ~= nil and s.immune == true)
+    end
+    return LivingWorldNPC.immuneState[survivorId] == true
+end
+
 function LivingWorldNPC.clearZombieAggroOnNpc(char)
     if not char or char:isDead() then return end
     local cell = type(getCell) == "function" and getCell() or nil
@@ -194,58 +331,105 @@ function LivingWorldNPC.clearZombieAggroOnNpc(char)
     end
 end
 
+local function canNpcSeeZombieForFear(char, z, cell, dist, isChasing)
+    if not char or not z then return false end
+    local fakeDead = false
+    pcall(function()
+        fakeDead = (type(z.isFakeDead) == "function" and z:isFakeDead() == true)
+    end)
+    if fakeDead then return false end
+
+    local x0, y0, z0 = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+    local x1, y1, z1 = tonumber(z:getX()) or 0, tonumber(z:getY()) or 0, tonumber(z:getZ()) or 0
+    local fz0, fz1 = math.floor(z0 + 0.5), math.floor(z1 + 0.5)
+    if math.abs(fz0 - fz1) > 0 then return false end
+
+    local ix0, iy0 = math.floor(x0), math.floor(y0)
+    local ix1, iy1 = math.floor(x1), math.floor(y1)
+    if ix0 == ix1 and iy0 == iy1 then return true end
+
+    if LosUtil and type(LosUtil.lineClear) == "function" and cell then
+        local ok, res = pcall(LosUtil.lineClear, cell, ix0, iy0, fz0, ix1, iy1, fz1, false)
+        if ok and res ~= nil then
+            local resStr = tostring(res)
+            if string.find(resStr, "Blocked", 1, true)
+                or string.find(resStr, "ClosedDoor", 1, true) then
+                return false
+            end
+            if string.find(resStr, "Window", 1, true) then
+                return (isChasing == true) or ((tonumber(dist) or 999) <= 3.0)
+            end
+            if string.find(resStr, "Clear", 1, true) then
+                return true
+            end
+        end
+    end
+
+    if type(LivingWorldNPC.hasLineOfSight) == "function" then
+        local ok, canSee = pcall(LivingWorldNPC.hasLineOfSight, char, z)
+        return ok and canSee == true
+    end
+    return true
+end
+
 function LivingWorldNPC.findZombieThreatState(char, chaseRadius, idleRadius)
     if not char or char:isDead() then
-        return { threatened = false, chased = false, nearestDist = 999, repulseX = 0, repulseY = 0, safeRadius = idleRadius or 8 }
+        return { threatened = false, shouldStopFlee = true, chased = false, nearestDist = 999, repulseX = 0, repulseY = 0, safeRadius = idleRadius or 8, visibleCount = 0 }
     end
     local cell = type(getCell) == "function" and getCell() or nil
     if not cell or type(cell.getZombieList) ~= "function" then
-        return { threatened = false, chased = false, nearestDist = 999, repulseX = 0, repulseY = 0, safeRadius = idleRadius or 8 }
+        return { threatened = false, shouldStopFlee = true, chased = false, nearestDist = 999, repulseX = 0, repulseY = 0, safeRadius = idleRadius or 8, visibleCount = 0 }
     end
     local zList = cell:getZombieList()
     if not zList then
-        return { threatened = false, chased = false, nearestDist = 999, repulseX = 0, repulseY = 0, safeRadius = idleRadius or 8 }
+        return { threatened = false, shouldStopFlee = true, chased = false, nearestDist = 999, repulseX = 0, repulseY = 0, safeRadius = idleRadius or 8, visibleCount = 0 }
     end
 
     local cR = tonumber(chaseRadius) or LivingWorldNPC.DEFAULT_CHASE_SAFE_RADIUS
     local iR = tonumber(idleRadius) or LivingWorldNPC.DEFAULT_IDLE_SAFE_RADIUS
-    local scanR = math.max(cR, iR) + 4.0
+    local scanR = math.max(cR, iR, 5.5) + 4.0
     local scanRSq = scanR * scanR
     local nX, nY, nZ = char:getX(), char:getY(), char:getZ()
 
     local repulseX, repulseY = 0.0, 0.0
     local nearestDist = 999.0
     local chaserCount = 0
+    local visibleCount = 0
 
     for i = 0, zList:size() - 1 do
         local z = zList:get(i)
         if z and z ~= char and not z:isDead() and not LivingWorldNPC.isLivingSurvivorShell(z) then
             local dz = math.abs((z:getZ() or 0) - (nZ or 0))
-            if dz < 1.0 then
+            if dz < 0.75 then
                 local zx, zy = z:getX() or 0, z:getY() or 0
                 local dx = nX - zx
                 local dy = nY - zy
                 local dSq = dx * dx + dy * dy
                 if dSq <= scanRSq then
                     local dist = math.sqrt(dSq)
-                    if dist < nearestDist then nearestDist = dist end
-
-                    local isChasing = false
-                    pcall(function()
-                        if type(z.getTarget) == "function" and z:getTarget() == char then
-                            isChasing = true
-                        end
-                    end)
-                    if isChasing and dist <= cR + 3.0 then
-                        chaserCount = chaserCount + 1
+                    local isChasing = isZombieCustomTargetingNpc(z, char)
+                    if not isChasing then
+                        pcall(function()
+                            if type(z.getTarget) == "function" and z:getTarget() == char then
+                                isChasing = true
+                            end
+                        end)
                     end
+                    if canNpcSeeZombieForFear(char, z, cell, dist, isChasing) then
+                        visibleCount = visibleCount + 1
+                        if dist < nearestDist then nearestDist = dist end
 
-                    -- Repulsao ponderada pelo inverso da distancia para fugir suavemente de hordas
-                    local safeForThis = isChasing and cR or iR
-                    if dist <= safeForThis + 2.0 then
-                        local inv = 1.0 / math.max(0.5, dist)
-                        repulseX = repulseX + (dx * inv) * inv
-                        repulseY = repulseY + (dy * inv) * inv
+                        if isChasing and dist <= cR + 3.0 then
+                            chaserCount = chaserCount + 1
+                        end
+
+                        -- Repulsao ponderada pelo inverso da distancia apenas para zumbis visiveis que se aproximaram
+                        local safeForThis = isChasing and cR or iR
+                        if dist <= safeForThis + 1.5 then
+                            local inv = 1.0 / math.max(0.5, dist)
+                            repulseX = repulseX + (dx * inv) * inv
+                            repulseY = repulseY + (dy * inv) * inv
+                        end
                     end
                 end
             end
@@ -260,15 +444,17 @@ function LivingWorldNPC.findZombieThreatState(char, chaseRadius, idleRadius)
         repulseY = repulseY / rLen
     end
 
+    local stopBuffer = chased and 4.0 or 3.5
     return {
-        threatened = (nearestDist <= activeSafeRadius),
-        shouldStopFlee = (nearestDist > activeSafeRadius + 3.0),
+        threatened = (visibleCount > 0) and (nearestDist <= activeSafeRadius),
+        shouldStopFlee = (visibleCount == 0) or (nearestDist > activeSafeRadius + stopBuffer),
         chased = chased,
         chaserCount = chaserCount,
         nearestDist = nearestDist,
         repulseX = repulseX,
         repulseY = repulseY,
-        safeRadius = activeSafeRadius
+        safeRadius = activeSafeRadius,
+        visibleCount = visibleCount
     }
 end
 
@@ -433,8 +619,12 @@ function LivingWorldNPC.killNpc(survivorId, shell)
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
     if s then
         s.isDead = true
-        s.order = "Aguardando"
-        s.resting = false
+        if type(LivingSurvivorData.applyActiveAction) == "function" then
+            LivingSurvivorData.applyActiveAction(s, "none")
+        else
+            s.order = "Aguardando"
+            s.resting = false
+        end
         local h = ensureHealthRecord(s)
         if h then h.hp = 0 end
         local root = LivingSurvivorData.getSaveRoot()
@@ -539,15 +729,53 @@ function LivingWorldNPC.applyImmortalShield(shell, cancelHitState)
         end
     end
     local immortal = (sId == nil) or LivingWorldNPC.isNpcImmortal(sId)
+    local immune = (sId ~= nil) and LivingWorldNPC.isNpcImmune(sId) or false
+    local syncHealth = 100.0
+    if (not immortal) and (not cancelHitState) and sId then
+        local s = LivingSurvivorData.getOrCreateSurvivor(sId)
+        local hHp = (s and s.health and tonumber(s.health.hp)) or 100
+        syncHealth = math.max(0.5, hHp / 10.0)
+    end
 
     pcall(function()
-        if md then md.livingImmortal = immortal end
-        -- Mantem o HP nativo do shell IsoZombie sempre alto enquanto a vida do mod (s.health.hp) for > 0,
-        -- mesmo com imortalidade desligada. A morte real so acontece em LivingWorldNPC.killNpc quando hp <= 0.
+        if md then
+            md.livingImmortal = immortal
+            md.livingImmune = immune
+        end
+        if type(shell.setNoDamage) == "function" then
+            shell:setNoDamage(immune)
+        end
+        if immune and type(shell.isOnFire) == "function" and shell:isOnFire()
+            and type(shell.StopBurning) == "function" then
+            shell:StopBurning()
+        end
+        -- Mantem o HP nativo do shell IsoZombie sincronizado acima de 0 enquanto a vida do mod (s.health.hp) for > 0,
+        -- e alto (100.0) antes de hits do player. A morte real so acontece em LivingWorldNPC.killNpc quando hp <= 0.
         if type(shell.isDead) == "function" and not shell:isDead() then
-            if type(shell.setHealth) == "function" then shell:setHealth(100.0) end
+            if type(shell.setHealth) == "function" then shell:setHealth(syncHealth) end
         end
     end)
+end
+
+function LivingWorldNPC.setNpcImmune(survivorId, enabled)
+    if not survivorId then return false end
+    local flag = (enabled == true)
+    LivingWorldNPC.immuneState = LivingWorldNPC.immuneState or {}
+    LivingWorldNPC.immuneState[survivorId] = flag
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if s then
+        s.immune = flag
+        LivingSurvivorData.syncToSave(s)
+    end
+    local ch = LivingWorldNPC.findExistingCompanion(survivorId)
+    if ch and not ch:isDead() then
+        LivingWorldNPC.applyImmortalShield(ch, true)
+        if flag and type(LivingWorldNPC.clearNpcVisualDamage) == "function" then
+            pcall(LivingWorldNPC.clearNpcVisualDamage, ch)
+        end
+        LivingWorldNPC.sayNpcOverhead(survivorId, flag and "Imunidade: LIGADA" or "Imunidade: DESLIGADA")
+    end
+    return flag
 end
 
 function LivingWorldNPC.setNpcImmortal(survivorId, enabled)
@@ -572,6 +800,9 @@ end
 -- =========================================================================
 
 function LivingWorldNPC.onPlayerUpdateCalmNearSurvivors(player)
+    if not LivingWorldNPC._installedSearchModeGuard and type(LivingWorldNPC.installSearchModeGuard) == "function" then
+        LivingWorldNPC.installSearchModeGuard()
+    end
     local p = player or (type(getPlayer) == "function" and getPlayer() or nil)
     if not p or (type(p.isDead) == "function" and p:isDead()) then return end
 
@@ -724,6 +955,159 @@ function LivingWorldNPC.isPlayerInCombat(player)
     return (LivingWorldNPC._playerCombatUntilMs or 0) > getNowMs()
 end
 
+local function isLivingSurvivorHostileId(survivorId)
+    if not survivorId then return false end
+    if type(LivingWorldNPC.isNpcForceHostile) == "function" and LivingWorldNPC.isNpcForceHostile(survivorId) then
+        return true
+    end
+    if type(LivingSurvivorData) == "table" and type(LivingSurvivorData.getOrCreateSurvivor) == "function" then
+        local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+        if s and (s.forceHostile == true or (tonumber(s.trustScore) or 0.5) < 0.20) then
+            return true
+        end
+    end
+    return false
+end
+
+local function hasFriendlyNpcNearPlayer(char, cX, cY, cZ)
+    for sId, comp in pairs(LivingWorldNPC.companions or {}) do
+        if comp and comp ~= char and type(comp.isDead) == "function" and not comp:isDead() then
+            local compZ = tonumber(comp:getZ()) or 0
+            if math.abs(compZ - cZ) < 1.2 then
+                local dx = (tonumber(comp:getX()) or 0) - cX
+                local dy = (tonumber(comp:getY()) or 0) - cY
+                if (dx * dx + dy * dy) <= (7.5 * 7.5) and not isLivingSurvivorHostileId(sId) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function countRealZombieThreatsNearPlayer(char, cX, cY, cZ)
+    local realVeryClose, realVisible, realChasing = 0, 0, 0
+    local cell = type(getCell) == "function" and getCell() or nil
+    local zList = cell and type(cell.getZombieList) == "function" and cell:getZombieList() or nil
+    if not zList then return 0, 0, 0 end
+
+    local pNum = (type(char.getPlayerNum) == "function" and tonumber(char:getPlayerNum())) or 0
+    local pSq = cell and cell:getGridSquare(math.floor(cX), math.floor(cY), math.floor(cZ + 0.5)) or nil
+    local pRoom = pSq and type(pSq.getRoom) == "function" and pSq:getRoom() or nil
+
+    for i = 0, zList:size() - 1 do
+        local z = zList:get(i)
+        if z and z ~= char and type(z.isDead) == "function" and not z:isDead() then
+            local isRealThreat = not LivingWorldNPC.isLivingSurvivorShell(z)
+            if not isRealThreat then
+                local zMd = type(z.getModData) == "function" and z:getModData() or nil
+                isRealThreat = isLivingSurvivorHostileId(zMd and zMd.livingSurvivorId or nil)
+            end
+            if isRealThreat then
+                local zZ = tonumber(z:getZ()) or 0
+                if zZ >= cZ - 1.0 and zZ <= cZ + 1.0 then
+                    local zX, zY = tonumber(z:getX()) or 0, tonumber(z:getY()) or 0
+                    local dx, dy = zX - cX, zY - cY
+                    local dSq = dx * dx + dy * dy
+                    if dSq <= (7.2 * 7.2) then
+                        local fakeDead = (type(z.isFakeDead) == "function" and z:isFakeDead() == true)
+                        local zSq = (type(z.getCurrentSquare) == "function" and z:getCurrentSquare())
+                            or (cell and cell:getGridSquare(math.floor(zX), math.floor(zY), math.floor(zZ + 0.5)))
+                        local canSee = false
+                        pcall(function()
+                            if zSq and type(zSq.isCanSee) == "function" then
+                                canSee = (zSq:isCanSee(pNum) == true)
+                            elseif type(LivingWorldNPC.hasLineOfSight) == "function" then
+                                canSee = LivingWorldNPC.hasLineOfSight(char, z)
+                            end
+                        end)
+                        if canSee and dSq < (3.05 * 3.05) then
+                            return 1, realVisible, realChasing
+                        end
+                        if canSee and not fakeDead then
+                            local zRoom = zSq and type(zSq.getRoom) == "function" and zSq:getRoom() or nil
+                            if (not pRoom and not zRoom) or pRoom == zRoom then
+                                realVisible = realVisible + 1
+                            end
+                        end
+                        pcall(function()
+                            if type(z.getTarget) == "function" and z:getTarget() == char then
+                                realChasing = realChasing + 1
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+    end
+    return realVeryClose, realVisible, realChasing
+end
+
+function LivingWorldNPC.installSearchModeGuard()
+    if LivingWorldNPC._installedSearchModeGuard then return true end
+    if not (ISSearchManager and type(ISSearchManager.checkShouldDisable) == "function") then
+        return false
+    end
+    LivingWorldNPC._installedSearchModeGuard = true
+    local origCheckShouldDisable = ISSearchManager.checkShouldDisable
+    ISSearchManager.checkShouldDisable = function(mgrSelf, ...)
+        if not mgrSelf or not mgrSelf.character then
+            return origCheckShouldDisable(mgrSelf, ...)
+        end
+        if ISSearchManager.showDebug then return false end
+
+        local char = mgrSelf.character
+        if LivingWorldNPC.isLivingSurvivorShell(char) then
+            return origCheckShouldDisable(mgrSelf, ...)
+        end
+
+        local plStats = type(char.getStats) == "function" and char:getStats() or nil
+        if not plStats then
+            return origCheckShouldDisable(mgrSelf, ...)
+        end
+
+        local rawVeryClose = (type(plStats.getNumVeryCloseZombies) == "function" and tonumber(plStats:getNumVeryCloseZombies())) or 0
+        local rawVisible = (type(plStats.getNumVisibleZombies) == "function" and tonumber(plStats:getNumVisibleZombies())) or 0
+        local rawChasing = (type(plStats.getNumChasingZombies) == "function" and tonumber(plStats:getNumChasingZombies())) or 0
+        if rawVeryClose <= 0 and (rawVisible < 3 or rawChasing < 3) then
+            return origCheckShouldDisable(mgrSelf, ...)
+        end
+
+        local cX, cY, cZ = tonumber(char:getX()) or 0, tonumber(char:getY()) or 0, tonumber(char:getZ()) or 0
+        if not hasFriendlyNpcNearPlayer(char, cX, cY, cZ) then
+            return origCheckShouldDisable(mgrSelf, ...)
+        end
+
+        -- IsoPlayer.updateLOS() conta shells IsoZombie de NPCs aliados em lastVeryCloseZombies (< 3m)
+        -- e numVisibleZombies (< 7m). Quando ha NPC aliado por perto, avalia apenas ameacas reais.
+        local realVeryClose, realVisible, realChasing = countRealZombieThreatsNearPlayer(char, cX, cY, cZ)
+        if realVeryClose > 0 or (realVisible >= 3 and realChasing >= 3) then
+            return true
+        end
+
+        local isRunOrSprint = false
+        pcall(function()
+            local running = (type(char.isRunning) == "function" and char:isRunning() == true)
+            local sprinting = (type(char.isSprinting) == "function" and char:isSprinting() == true)
+            local justMoved = (type(char.isJustMoved) == "function" and char:isJustMoved() == true)
+            isRunOrSprint = running or (sprinting and justMoved)
+        end)
+        if isRunOrSprint then return true end
+
+        if mgrSelf.searchMode and type(mgrSelf.searchMode.isOverrideSearchManager) == "function"
+            and mgrSelf.searchMode:isOverrideSearchManager(mgrSelf.player) then
+            return true
+        end
+        if type(isClient) == "function" and isClient() and SafeHouse
+            and type(SafeHouse.isSafehouseAllowLoot) == "function"
+            and not SafeHouse.isSafehouseAllowLoot(mgrSelf.square, char) then
+            return true
+        end
+        return false
+    end
+    return true
+end
+
 function LivingWorldNPC.installProtectionHooks()
     if ProjectALife and ProjectALife.ActorRegistry then
         local reg = ProjectALife.ActorRegistry
@@ -807,6 +1191,10 @@ function LivingWorldNPC.installProtectionHooks()
         end
     end
 
+    if type(LivingWorldNPC.installSearchModeGuard) == "function" then
+        LivingWorldNPC.installSearchModeGuard()
+    end
+
     if not LivingWorldNPC._installedZombieUpdate and Events and Events.OnZombieUpdate and type(Events.OnZombieUpdate.Add) == "function" then
         LivingWorldNPC._installedZombieUpdate = true
         Events.OnZombieUpdate.Add(function(shell)
@@ -829,11 +1217,25 @@ function LivingWorldNPC.installProtectionHooks()
                 local attackingNpc = (type(LivingWorldNPC.updateZombieAttackAnim) == "function")
                     and (LivingWorldNPC.updateZombieAttackAnim(shell) == true)
                     or false
-                if (not attackingNpc) and LivingWorldNPC._zombieCustomTarget then
-                    -- Mantem zumbis que escolheram um NPC perseguindo-o persistentemente a cada update,
-                    -- sem cancelar stagger/hit-reaction quando o zumbi acabou de levar um golpe.
+                if not attackingNpc then
                     local zKey = tostring(shell)
-                    local forcedTarget = LivingWorldNPC._zombieCustomTarget[zKey]
+                    local engT = nil
+                    pcall(function()
+                        if type(shell.getTarget) == "function" then engT = shell:getTarget() end
+                    end)
+                    if engT and LivingWorldNPC.isLivingSurvivorShell(engT) then
+                        LivingWorldNPC._zombieCustomTarget = LivingWorldNPC._zombieCustomTarget or {}
+                        LivingWorldNPC._zombieCustomTarget[zKey] = engT
+                    end
+                    local forcedTarget = LivingWorldNPC._zombieCustomTarget and LivingWorldNPC._zombieCustomTarget[zKey] or nil
+                    if (not forcedTarget or forcedTarget:isDead()) and isVanillaNpcAttackHijackState(shell, true) then
+                        local hijackNpc = findNearestNpcShellForHijack(shell, engT)
+                        if hijackNpc then
+                            LivingWorldNPC._zombieCustomTarget = LivingWorldNPC._zombieCustomTarget or {}
+                            LivingWorldNPC._zombieCustomTarget[zKey] = hijackNpc
+                            forcedTarget = hijackNpc
+                        end
+                    end
                     if forcedTarget then
                         if shell:isDead() or forcedTarget:isDead() then
                             LivingWorldNPC._zombieCustomTarget[zKey] = nil
@@ -842,11 +1244,9 @@ function LivingWorldNPC.installProtectionHooks()
                                 or (type(shell.isKnockedDown) == "function" and shell:isKnockedDown())
                                 or (type(shell.isOnFloor) == "function" and shell:isOnFloor())
                             if not stunned then
-                                local curT = nil
-                                pcall(function()
-                                    if type(shell.getTarget) == "function" then curT = shell:getTarget() end
-                                end)
-                                if curT ~= forcedTarget then
+                                local dSq = ((forcedTarget:getX() or 0) - (shell:getX() or 0))^2
+                                    + ((forcedTarget:getY() or 0) - (shell:getY() or 0))^2
+                                if isVanillaNpcAttackHijackState(shell, true) or dSq <= (2.2 * 2.2) or engT ~= forcedTarget then
                                     driveZombieTowardNpc(shell, forcedTarget)
                                 end
                             end
@@ -1064,6 +1464,9 @@ LivingWorldNPC._rosterPollCounter = LivingWorldNPC._rosterPollCounter or 0
 
 
 function LivingWorldNPC.isNpcForceHostile(survivorId)
+    if type(LivingWorldNPC.getNpcActiveAction) == "function" then
+        return LivingWorldNPC.getNpcActiveAction(survivorId) == "hostile_player"
+    end
     local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
     return (s and s.forceHostile == true) or false
 end
@@ -1071,10 +1474,18 @@ end
 function LivingWorldNPC.setNpcForceHostile(survivorId, enabled)
     if not survivorId then return false end
     local flag = (enabled == true)
-    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
-    if s then
-        s.forceHostile = flag
-        LivingSurvivorData.syncToSave(s)
+    if type(LivingWorldNPC.setNpcAction) == "function" then
+        if flag then
+            LivingWorldNPC.setNpcAction(survivorId, "hostile_player", { silent = true })
+        elseif LivingWorldNPC.getNpcActiveAction(survivorId) == "hostile_player" then
+            LivingWorldNPC.setNpcAction(survivorId, "none", { silent = true })
+        end
+    else
+        local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+        if s then
+            s.forceHostile = flag
+            LivingSurvivorData.syncToSave(s)
+        end
     end
     LivingWorldNPC.sayNpcOverhead(survivorId, flag and "Agressividade: LIGADA" or "Agressividade: DESLIGADA")
     return flag
@@ -1087,32 +1498,78 @@ function LivingWorldNPC.isNpcCombatEnabled(survivorId)
 end
 
 function LivingWorldNPC.isNpcAggressiveToZombies(survivorId)
+    if type(LivingWorldNPC.getNpcActiveAction) == "function" then
+        return LivingWorldNPC.getNpcActiveAction(survivorId) == "aggressive_zombies"
+    end
     local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
     return (s and s.aggressiveZombies == true) or false
 end
 
 function LivingWorldNPC.setNpcAggressiveToZombies(survivorId, enabled)
     if not survivorId then return false end
+    local flag = (enabled == true)
+    if type(LivingWorldNPC.setNpcAction) == "function" then
+        if flag then
+            local ok, reason = LivingWorldNPC.setNpcAction(survivorId, "aggressive_zombies", { silent = true })
+            if not ok then
+                LivingWorldNPC.sayNpcOverhead(survivorId, reason or "Nao foi possivel ativar agressivo contra zumbis")
+                if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+                    LivingNpcDetailsUI.refreshIfOpen(survivorId)
+                end
+                return false, reason
+            end
+            return true
+        elseif LivingWorldNPC.getNpcActiveAction(survivorId) == "aggressive_zombies" then
+            LivingWorldNPC.setNpcAction(survivorId, "none", { silent = true })
+        end
+        return false
+    end
+
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
     if not s then return false end
-    s.aggressiveZombies = (enabled == true)
+    if flag then
+        if s.combatEnabled == false then
+            return false, "Ative 'permitir combate com zumbis' primeiro"
+        end
+        if s.fearZombies == true then
+            return false, "Nao pode ativar agressivo contra zumbis com medo de zumbis ativo"
+        end
+    end
+    s.aggressiveZombies = flag
     LivingSurvivorData.syncToSave(s)
+    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        LivingNpcDetailsUI.refreshIfOpen(survivorId)
+    end
     return s.aggressiveZombies
 end
 
 function LivingWorldNPC.isNpcFearZombies(survivorId)
+    if type(LivingWorldNPC.getNpcActiveAction) == "function" then
+        return LivingWorldNPC.getNpcActiveAction(survivorId) == "follow_fear"
+    end
     local s = survivorId and LivingSurvivorData.getOrCreateSurvivor(survivorId) or nil
-    if not s then return true end
-    return s.fearZombies ~= false
+    if not s then return false end
+    return s.fearZombies == true
 end
 
 function LivingWorldNPC.setNpcFearZombies(survivorId, enabled)
-    if not survivorId then return true end
+    if not survivorId then return false end
     local flag = (enabled == true)
-    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
-    if s then
-        s.fearZombies = flag
-        LivingSurvivorData.syncToSave(s)
+    if type(LivingWorldNPC.setNpcAction) == "function" then
+        if flag then
+            LivingWorldNPC.setNpcAction(survivorId, "follow_fear", { silent = true })
+        elseif LivingWorldNPC.getNpcActiveAction(survivorId) == "follow_fear" then
+            LivingWorldNPC.setNpcAction(survivorId, "follow", { silent = true })
+        end
+    else
+        local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+        if s then
+            s.fearZombies = flag
+            if flag and s.aggressiveZombies == true then
+                s.aggressiveZombies = false
+            end
+            LivingSurvivorData.syncToSave(s)
+        end
     end
     local st = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
     if (not flag) and st then
@@ -1140,7 +1597,24 @@ function LivingWorldNPC.setNpcCombatEnabled(survivorId, enabled)
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
     if s then
         s.combatEnabled = flag
-        LivingSurvivorData.syncToSave(s)
+        if not flag then
+            local curAction = (type(LivingWorldNPC.getNpcActiveAction) == "function")
+                and LivingWorldNPC.getNpcActiveAction(survivorId)
+                or s.activeAction
+            if curAction == "aggressive_zombies" or s.aggressiveZombies == true then
+                if type(LivingWorldNPC.setNpcAction) == "function" then
+                    LivingWorldNPC.setNpcAction(survivorId, "none", { silent = true })
+                else
+                    s.aggressiveZombies = false
+                    s.activeAction = "none"
+                    LivingSurvivorData.syncToSave(s)
+                end
+            else
+                LivingSurvivorData.syncToSave(s)
+            end
+        else
+            LivingSurvivorData.syncToSave(s)
+        end
     end
     local ch = LivingWorldNPC.findExistingCompanion(survivorId)
     if ch and not ch:isDead() and not flag then
@@ -1153,13 +1627,20 @@ function LivingWorldNPC.setNpcCombatEnabled(survivorId, enabled)
     end
     local st = LivingWorldNPC.aiState and LivingWorldNPC.aiState[survivorId] or nil
     if (not flag) and st and st.mode == "combat" then
-        st.mode = "normal"
+        if ch and not ch:isDead() and type(LivingWorldNPC.finishZombieCombat) == "function" then
+            LivingWorldNPC.finishZombieCombat(ch, st)
+        else
+            st.mode = "normal"
+        end
     end
     local fearZombies = LivingWorldNPC.isNpcFearZombies(survivorId)
     LivingWorldNPC.sayNpcOverhead(
         survivorId,
         flag and "Combate: ATIVADO" or (fearZombies and "Combate: DESATIVADO (apenas foge)" or "Combate: DESATIVADO")
     )
+    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        LivingNpcDetailsUI.refreshIfOpen(survivorId)
+    end
     return flag
 end
 
@@ -1750,7 +2231,7 @@ local function findBestZombieTarget(char, player, maxRange, requireLineOfSight)
                         local zTarget = nil
                         pcall(function() if z.getTarget then zTarget = z:getTarget() end end)
                         local score = dist
-                        if zTarget == char then
+                        if zTarget == char or isZombieCustomTargetingNpc(z, char) then
                             score = score - 2.0
                         elseif player and zTarget == player then
                             score = score - 1.0
@@ -1987,6 +2468,9 @@ end
 function LivingWorldNPC.applyNpcZombieAttackReaction(char, attacker, attackKind, draggedDown)
     if not char or char:isDead() or not LivingWorldNPC.isLivingSurvivorShell(char) then return false end
     if isZombieOnGround(char) then return false end
+    local charMd = type(char.getModData) == "function" and char:getModData() or nil
+    local charSid = charMd and charMd.livingSurvivorId or nil
+    if charSid and LivingWorldNPC.isNpcImmune(charSid) then return false end
 
     local fromBehind = false
     -- Do not assign the NPC shell as the zombie's native target. PZ's AttackState
@@ -2080,12 +2564,21 @@ end
 local function stopZombieMovementForAttack(z)
     pcall(function()
         local bh = type(z.getPathFindBehavior2) == "function" and z:getPathFindBehavior2() or nil
-        if bh then pcall(function() bh:cancel() end) end
+        if bh then
+            if type(bh.reset) == "function" then pcall(function() bh:reset() end) end
+            if type(bh.cancel) == "function" then pcall(function() bh:cancel() end) end
+        end
+        if type(z.setPath2) == "function" then z:setPath2(nil) end
+        if type(z.getTarget) == "function" and z:getTarget() ~= nil and type(z.setTarget) == "function" then
+            z:setTarget(nil)
+        end
         if type(z.setMoving) == "function" then z:setMoving(false) end
         if type(z.setRunning) == "function" then z:setRunning(false) end
         if type(z.setVariable) == "function" then
             z:setVariable("bMoving", false)
             z:setVariable("bPathfind", false)
+            z:setVariable("bAttack", false)
+            z:setVariable("bLunge", false)
         end
     end)
 end
@@ -2140,7 +2633,7 @@ local function isZombieInAttackReachAndUnblocked(z, npcChar, isCrawler)
     local zX, zY, zZ = tonumber(z:getX()) or 0, tonumber(z:getY()) or 0, tonumber(z:getZ()) or 0
     if math.abs(zZ - cZ) >= 0.7 then return false end
     local dx, dy = cX - zX, cY - zY
-    local maxReach = isCrawler and 1.15 or 1.35
+    local maxReach = isCrawler and 1.25 or 1.55
     if (dx * dx + dy * dy) > (maxReach * maxReach) then return false end
 
     local cell = type(getCell) == "function" and getCell() or nil
@@ -2204,6 +2697,9 @@ function LivingWorldNPC.startZombieAttackOnNpc(char, survivorId, attacker, attac
     local zKey = tostring(attacker)
     if LivingWorldNPC._activeZombieAttacks[zKey] then return false end
 
+    LivingWorldNPC._zombieCustomTarget = LivingWorldNPC._zombieCustomTarget or {}
+    LivingWorldNPC._zombieCustomTarget[zKey] = char
+
     local isCrawler = (type(attacker.isCrawling) == "function" and attacker:isCrawling() == true)
         or (type(attacker.isCrawler) == "function" and attacker:isCrawler() == true)
 
@@ -2216,10 +2712,12 @@ function LivingWorldNPC.startZombieAttackOnNpc(char, survivorId, attacker, attac
         if type(attacker.clearVariable) == "function" then
             attacker:clearVariable("ALifeBiteLanded")
             attacker:clearVariable("ALifeBiteDone")
+            attacker:clearVariable("BumpAnimFinished")
         end
         if type(attacker.setVariable) == "function" then
             attacker:setVariable("ALifeBiteLanded", false)
             attacker:setVariable("ALifeBiteDone", false)
+            attacker:setVariable("BumpAnimFinished", false)
         end
     end)
 
@@ -2245,8 +2743,8 @@ function LivingWorldNPC.startZombieAttackOnNpc(char, survivorId, attacker, attac
             hitReaction = hitReaction,
             isCrawler = true,
             startedMs = now,
-            landFallbackMs = now + 480,
-            untilMs = now + 1200,
+            landFallbackMs = now + 320,
+            untilMs = now + 1100,
             hitApplied = false,
             missed = false
         }
@@ -2296,8 +2794,8 @@ function LivingWorldNPC.startZombieAttackOnNpc(char, survivorId, attacker, attac
         bumpType = bumpType,
         isCrawler = false,
         startedMs = now,
-        landFallbackMs = now + 450,
-        untilMs = now + 1250,
+        landFallbackMs = now + 320,
+        untilMs = now + 1150,
         hitApplied = false,
         missed = false
     }
@@ -2310,17 +2808,23 @@ function LivingWorldNPC.updateZombieAttackAnim(z)
     local atk = LivingWorldNPC._activeZombieAttacks[zKey]
     if not atk then return false end
 
+    local targetSt = atk.targetNpcId and LivingWorldNPC.aiState and LivingWorldNPC.aiState[atk.targetNpcId] or nil
+
     if z:isDead() or not atk.targetChar or atk.targetChar:isDead() then
         LivingWorldNPC.cancelZombieAttackAnim(z, not z:isDead())
         return false
     end
 
     if isZombieInterruptedDuringAttack(z, atk) then
+        if (not atk.hitApplied) and targetSt then
+            targetSt.attackCooldown = math.min(tonumber(targetSt.attackCooldown) or 10, 10)
+        end
         LivingWorldNPC.cancelZombieAttackAnim(z, false)
         return false
     end
 
     local now = getNowMs()
+    local elapsed = now - (atk.startedMs or now)
     local curState = type(z.getCurrentState) == "function" and z:getCurrentState() or nil
     local inExpectedState = false
     if atk.mode == "bumped" then
@@ -2329,6 +2833,22 @@ function LivingWorldNPC.updateZombieAttackAnim(z)
         inExpectedState = (ZombieHitReactionState ~= nil and curState == ZombieHitReactionState.instance())
     end
 
+    local animFinished = (now >= (atk.untilMs or 0))
+    if not animFinished then
+        pcall(function()
+            if type(z.getVariableBoolean) == "function" then
+                if z:getVariableBoolean("ALifeBiteDone") == true then
+                    animFinished = true
+                elseif atk.mode == "bumped" and elapsed >= 180
+                    and z:getVariableBoolean("BumpAnimFinished") == true then
+                    animFinished = true
+                end
+            end
+        end)
+    end
+    local crawlerExited = (not animFinished) and atk.mode == "crawler_hitreact" and elapsed >= 250 and not inExpectedState
+    local done = animFinished or crawlerExited
+
     if (not atk.hitApplied) and (not atk.missed) then
         local landed = false
         pcall(function()
@@ -2336,37 +2856,29 @@ function LivingWorldNPC.updateZombieAttackAnim(z)
                 landed = (z:getVariableBoolean("ALifeBiteLanded") == true)
             end
         end)
-        if (not landed) and inExpectedState and now >= (atk.landFallbackMs or 0) then
+        if (not landed) and (now >= (atk.landFallbackMs or 0) or animFinished) then
             landed = true
         end
         if landed then
             if isZombieInAttackReachAndUnblocked(z, atk.targetChar, atk.isCrawler) then
                 atk.hitApplied = true
                 LivingWorldNPC.simulateZombieAttackOnNpc(atk.targetChar, atk.targetNpcId, z, atk.attackerCount)
+                if targetSt then
+                    targetSt.attackCooldown = 36
+                end
             else
                 atk.missed = true
+                if targetSt then
+                    targetSt.attackCooldown = math.min(tonumber(targetSt.attackCooldown) or 10, 10)
+                end
             end
         end
     end
 
-    local done = now >= (atk.untilMs or 0)
-    if not done then
-        pcall(function()
-            if type(z.getVariableBoolean) == "function" then
-                if z:getVariableBoolean("ALifeBiteDone") == true then
-                    done = true
-                elseif atk.mode == "bumped" and (now - (atk.startedMs or now)) >= 180
-                    and z:getVariableBoolean("BumpAnimFinished") == true then
-                    done = true
-                end
-            end
-        end)
-    end
-    if (not done) and atk.mode == "crawler_hitreact" and (now - (atk.startedMs or now)) >= 250 and not inExpectedState then
-        done = true
-    end
-
     if done then
+        if (not atk.hitApplied) and targetSt then
+            targetSt.attackCooldown = math.min(tonumber(targetSt.attackCooldown) or 10, 10)
+        end
         LivingWorldNPC.cancelZombieAttackAnim(z, true)
         return false
     end
@@ -2384,11 +2896,10 @@ function LivingWorldNPC.updateZombieAttackAnim(z)
             if type(z.setVariable) == "function" then
                 z:setVariable("BumpFall", false)
                 z:setVariable("BumpDone", false)
-                z:setVariable("BumpAnimFinished", false)
                 z:setVariable("BumpType", atk.bumpType)
             end
             if type(z.setBumpType) == "function" then z:setBumpType(atk.bumpType) end
-            if BumpedState ~= nil and curState ~= BumpedState.instance() and type(z.changeState) == "function" then
+            if BumpedState ~= nil and curState ~= BumpedState.instance() and elapsed < 120 and type(z.changeState) == "function" then
                 z:changeState(BumpedState.instance())
             end
         end)
@@ -2398,7 +2909,7 @@ function LivingWorldNPC.updateZombieAttackAnim(z)
             if type(z.setKnockedDown) == "function" then z:setKnockedDown(false) end
             if type(z.setHitReaction) == "function" then z:setHitReaction(atk.hitReaction) end
             if ZombieHitReactionState ~= nil and curState ~= ZombieHitReactionState.instance()
-                and (now - (atk.startedMs or now)) < 150 and type(z.changeState) == "function" then
+                and elapsed < 120 and type(z.changeState) == "function" then
                 z:changeState(ZombieHitReactionState.instance())
             end
         end)
@@ -2430,7 +2941,7 @@ function LivingWorldNPC.canZombieAttackNpcNow(char, survivorId, st)
                 local zX, zY = tonumber(z:getX()) or 0, tonumber(z:getY()) or 0
                 local dx, dy = cX - zX, cY - zY
                 local dSq = dx * dx + dy * dy
-                if dSq <= (1.60 * 1.60) then
+                if dSq <= (1.80 * 1.80) then
                     local isCrawlingZombie = (type(z.isCrawling) == "function" and z:isCrawling() == true)
                         or (type(z.isCrawler) == "function" and z:isCrawler() == true)
                     local stunned = isZombieInActiveNpcAttack(z)
@@ -2446,7 +2957,6 @@ function LivingWorldNPC.canZombieAttackNpcNow(char, survivorId, st)
                             local zSt = type(z.getCurrentState) == "function" and z:getCurrentState() or nil
                             if zSt then
                                 if (BumpedState ~= nil and zSt == BumpedState.instance())
-                                    or (AttackState ~= nil and zSt == AttackState.instance())
                                     or (AttackVehicleState ~= nil and zSt == AttackVehicleState.instance())
                                     or (FakeDeadZombieState ~= nil and zSt == FakeDeadZombieState.instance())
                                     or (FakeDeadAttackState ~= nil and zSt == FakeDeadAttackState.instance())
@@ -2461,6 +2971,24 @@ function LivingWorldNPC.canZombieAttackNpcNow(char, survivorId, st)
                                     or (ZombieOnGroundState ~= nil and zSt == ZombieOnGroundState.instance()) then
                                     stunned = true
                                     return
+                                end
+                                -- Se o zumbi entrou em AttackState/LungeState contra um player vivo mais proximo, nao rouba o alvo
+                                if (AttackState ~= nil and zSt == AttackState.instance())
+                                    or (AttackNetworkState ~= nil and zSt == AttackNetworkState.instance())
+                                    or (LungeState ~= nil and zSt == LungeState.instance())
+                                    or (LungeNetworkState ~= nil and zSt == LungeNetworkState.instance()) then
+                                    local engT = type(z.getTarget) == "function" and z:getTarget() or nil
+                                    if engT and engT ~= char and not LivingWorldNPC.isLivingSurvivorShell(engT)
+                                        and type(engT.isDead) == "function" and not engT:isDead() then
+                                        local ez = tonumber(engT:getZ()) or 0
+                                        if math.abs(ez - zZ) < 0.75 then
+                                            local edSq = ((tonumber(engT:getX()) or 0) - zX)^2 + ((tonumber(engT:getY()) or 0) - zY)^2
+                                            if edSq <= (1.80 * 1.80) and edSq <= dSq + 0.10 then
+                                                stunned = true
+                                                return
+                                            end
+                                        end
+                                    end
                                 end
                             end
                         end)
@@ -2477,7 +3005,7 @@ function LivingWorldNPC.canZombieAttackNpcNow(char, survivorId, st)
                         if not blocked then
                             activeThreatNearby = activeThreatNearby + 1
                             local dist = math.sqrt(dSq)
-                            local maxReach = isCrawlingZombie and 0.85 or 1.02
+                            local maxReach = isCrawlingZombie and 1.05 or 1.32
                             if dist <= maxReach then
                                 local facingOk = true
                                 if dist > 0.25 then
@@ -2488,7 +3016,7 @@ function LivingWorldNPC.canZombieAttackNpcNow(char, survivorId, st)
                                             if ang then
                                                 local fx, fy = math.cos(ang), math.sin(ang)
                                                 local dot = (fx * (dx / dist)) + (fy * (dy / dist))
-                                                if dot < 0.05 then facingOk = false end
+                                                if dot < -0.25 then facingOk = false end
                                             end
                                         end
                                     end)
@@ -2512,8 +3040,8 @@ function LivingWorldNPC.canZombieAttackNpcNow(char, survivorId, st)
     if not hasStrikingZombie then
         return false
     end
-    -- Em x1 limpo logo apos o NPC conectar um ataque, o zumbi nao revida instantaneamente
-    if activeThreatNearby <= 1 and st and now < ((st.lastMeleeHitConnectMs or 0) + 650) then
+    -- Em x1 limpo logo apos o NPC conectar um ataque, aguarda a recuperacao do stagger (~550ms)
+    if activeThreatNearby <= 1 and st and now < ((st.lastMeleeHitConnectMs or 0) + 550) then
         return false
     end
     return true, strikingZombie, strikingZombieCount
@@ -2549,10 +3077,13 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
 
     local aggressiveZombies = (type(LivingWorldNPC.isNpcAggressiveToZombies) == "function")
         and LivingWorldNPC.isNpcAggressiveToZombies(survivorId) or false
-    local fearZombies = (type(LivingWorldNPC.isNpcFearZombies) ~= "function")
-        or LivingWorldNPC.isNpcFearZombies(survivorId)
+    local fearZombies = (type(LivingWorldNPC.isNpcFearZombies) == "function")
+        and LivingWorldNPC.isNpcFearZombies(survivorId) or false
     -- Termina o combate quando nao houver alvo vivo dentro do raio seguro.
     local scanRange = tonumber(threat.safeRadius) or LivingWorldNPC.DEFAULT_IDLE_SAFE_RADIUS or 8
+    if aggressiveZombies then
+        scanRange = math.max(scanRange, 12.0)
+    end
     local targetZ, targetDist = findBestZombieTarget(char, player, scanRange, aggressiveZombies)
     if not targetZ then return false end
     if not aggressiveZombies and order == "Seguindo" and player and (playerDist or 0) > 15.0 and targetDist > 3.5 then
@@ -2708,29 +3239,46 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
     end
     local preferred = reach * (0.93 + 0.005 * skill)
     local clear = LivingWorldNPC.hasLineOfSight(char, targetZ) and hasClearZombieApproach(char, targetZ)
-    -- Durante a espera entre golpes, abre espaco alem do alcance de ataque do zumbi.
-    local spacing = math.max(1.35, preferred)
-    if fearZombies and clear and not targetOnGround and now < (st.nextCombatSwingMs or 0) and targetDist <= spacing + 0.15 then
-        if not LivingWorldNPC.stepBackpedal(char, targetZ, spacing) then
-            LivingWorldNPC.stopMove(char)
-            if char.faceThisObject then char:faceThisObject(targetZ) end
+    -- Durante a espera entre golpes, mantem movimentacao constante (recuo ou strafe lateral)
+    -- fora do alcance de mordida do zumbi para nao ficar parado levando agarrão em x1.
+    local multiThreat = ((tonumber(threat.chaserCount) or 0) >= 2) or ((tonumber(threat.visibleCount) or 0) >= 2)
+    local kiteSpacing = math.max(multiThreat and 2.15 or 1.80, reach + (multiThreat and 0.85 or 0.55))
+    if clear and not targetOnGround and now < (st.nextCombatSwingMs or 0) and targetDist <= (kiteSpacing + 0.20) then
+        if not LivingWorldNPC.stepBackpedal(char, targetZ, kiteSpacing) then
+            local strafed = false
+            local cell = type(getCell) == "function" and getCell() or nil
+            if cell and targetDist > 0.05 then
+                local ux, uy = (cX - tX) / targetDist, (cY - tY) / targetDist
+                local floorZ = math.floor((tonumber(cZ) or 0) + 0.5)
+                local curSq = cell:getGridSquare(math.floor(cX), math.floor(cY), floorZ)
+                for _, sideSign in ipairs({ 1, -1 }) do
+                    local sx = cX + (-uy * sideSign) * 1.45 + ux * 0.45
+                    local sy = cY + (ux * sideSign) * 1.45 + uy * 0.45
+                    local candSq = cell:getGridSquare(math.floor(sx), math.floor(sy), floorZ)
+                    if candSq and LivingWorldNPC.isStandableSquare(candSq)
+                        and (not curSq or curSq == candSq or type(curSq.isBlockedTo) ~= "function" or not curSq:isBlockedTo(candSq)) then
+                        if LivingWorldNPC.issueMove(char, sx, sy, cZ, false) then
+                            if char.faceThisObject then pcall(char.faceThisObject, char, targetZ) end
+                            strafed = true
+                            break
+                        end
+                    end
+                end
+            end
+            if not strafed then
+                LivingWorldNPC.stopMove(char)
+                if char.faceThisObject then pcall(char.faceThisObject, char, targetZ) end
+            end
         end
         return true
     end
 
-    -- Se o alvo ja vem em nossa direcao, espere na borda em vez de somar as duas velocidades.
-    if clear and not targetOnGround and targetDist > reach and targetDist <= reach + 0.35
-        and targetZ.getTarget and targetZ:getTarget() == char and targetZ.isMoving and targetZ:isMoving() then
-        LivingWorldNPC.stopMove(char)
-        if char.faceThisObject then char:faceThisObject(targetZ) end
-        return true
-    end
     local dx, dy = (cX - tX) / math.max(0.01, targetDist), (cY - tY) / math.max(0.01, targetDist)
     if not clear or targetDist > reach then
         LivingWorldNPC.tryOpenDoorAhead(char, tX, tY, true)
         local gap = clear and preferred or math.min(preferred, targetDist * 0.8)
         LivingWorldNPC.issueMove(char, tX + dx * gap, tY + dy * gap, tZ, false)
-        if char.faceThisObject then char:faceThisObject(targetZ) end
+        if char.faceThisObject then pcall(char.faceThisObject, char, targetZ) end
         return true
     end
 
@@ -2754,7 +3302,7 @@ function LivingWorldNPC.stepZombieCombat(char, survivorId, player, st, threat, o
         local bumpType = groundAttack
             and pickFloorAttackBumpType(loadout)
             or pickAttackBumpType(loadout, char.getModData and char:getModData() or nil)
-        triggerAttackAnim(char, bumpType, math.min(620, swingMs - 40))
+        triggerAttackAnim(char, bumpType, math.min(380, swingMs - 40))
 
         local hitWep = loadout.weapon or getBareHandsWeapon(char)
         local swingSound = nil
@@ -2917,6 +3465,12 @@ function LivingWorldNPC.handlePlayerHitNpc(shell, attacker, handWeapon)
             isShove = true
         end
     end)
+
+    if LivingWorldNPC.isNpcImmune(survivorId) then
+        LivingWorldNPC.clearNpcVisualDamage(shell)
+        LivingWorldNPC.sayNpcOverhead(survivorId, "Imune a dano!")
+        return
+    end
 
     if isShove then
         s.trustScore = LivingRoster.clampUnit((tonumber(s.trustScore) or 0.5) - 0.02)

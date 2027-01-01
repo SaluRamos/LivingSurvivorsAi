@@ -69,6 +69,18 @@ end
 function LivingWorldNPC.setNpcResting(survivorId, enabled)
     if not survivorId then return false end
     local flag = (enabled == true)
+    if type(LivingWorldNPC.setNpcAction) == "function" then
+        if flag then
+            LivingWorldNPC.setNpcAction(survivorId, "rest", { silent = true })
+        elseif LivingWorldNPC.getNpcActiveAction(survivorId) == "rest" then
+            LivingWorldNPC.setNpcAction(survivorId, "none", { silent = true })
+        end
+        LivingWorldNPC.sayNpcOverhead(survivorId, flag and "Vou descansar um pouco." or "De volta em pe!")
+        return flag
+    end
+    if flag and type(LivingWorldNPC.clearOtherNpcActions) == "function" then
+        LivingWorldNPC.clearOtherNpcActions(survivorId, "rest")
+    end
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
     if s then
         s.resting = flag
@@ -88,6 +100,9 @@ function LivingWorldNPC.setNpcResting(survivorId, enabled)
         LivingWorldNPC._internal.applyNpcStandUp(ch)
     end
     LivingWorldNPC.sayNpcOverhead(survivorId, flag and "Vou descansar um pouco." or "De volta em pe!")
+    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        LivingNpcDetailsUI.refreshIfOpen(survivorId)
+    end
     return flag
 end
 
@@ -222,15 +237,18 @@ local function classifyFurnitureLabel(obj)
     local sp = obj and obj.getSprite and obj:getSprite() or nil
     local spName = (sp and sp.getName and string.lower(tostring(sp:getName() or ""))) or ""
     local props = sp and sp.getProperties and sp:getProperties() or nil
-    local gn, cn = "", ""
+    local gn, cn, bedType = "", "", ""
     if props and props.get then
         pcall(function()
             gn = string.lower(tostring(props:get("GroupName") or ""))
             cn = string.lower(tostring(props:get("CustomName") or ""))
+            bedType = string.lower(tostring(props:get("BedType") or ""))
         end)
     end
     local combined = gn .. " " .. cn .. " " .. spName
-    if string.find(combined, "couch") or string.find(combined, "sofa") or string.find(combined, "loveseat") then
+    if bedType ~= "" or string.find(combined, "bed") or string.find(combined, "cama") or string.find(combined, "mattress") then
+        return "cama"
+    elseif string.find(combined, "couch") or string.find(combined, "sofa") or string.find(combined, "loveseat") then
         return "sofa"
     elseif string.find(combined, "armchair") or string.find(combined, "recliner") then
         return "poltrona"
@@ -394,31 +412,32 @@ function LivingWorldNPC._internal.findNearbyRestFurniture(char, radius)
         or cell:getGridSquare(cx, cy, cz)
     if not charSq then return nil, nil, nil, nil, nil, nil end
 
-    local r = radius or 14
-    local maxPathSteps = math.min(20, math.max(8, math.floor(r) + 4))
+    local r = tonumber(radius) or 14
+    local rSq = r * r
+    local tileR = math.max(1, math.ceil(r))
+    local maxPathSteps = math.min(28, math.max(10, math.ceil(r * 1.5) + 4))
 
-    local bestPlan = nil
-    local bestLabel = nil
-    local bestDistSq = 999999
-
-    for dx = -r, r do
-        for dy = -r, r do
-            local dSq = dx * dx + dy * dy
-            if dSq < bestDistSq then
+    local candidates = {}
+    for dx = -tileR, tileR do
+        for dy = -tileR, tileR do
+            if (dx * dx + dy * dy) <= rSq then
                 local sq = cell:getGridSquare(cx + dx, cy + dy, cz)
                 if sq and type(sq.getObjects) == "function" then
                     local objs = sq:getObjects()
                     if objs and type(objs.size) == "function" then
                         for i = 0, objs:size() - 1 do
                             local obj = objs:get(i)
-                            local plan = ActorLib.resolveFurnitureSeatPlan(char, obj, function(fx, fy, fz, sx, sy)
-                                return isRestSpotReservedByOthers(fx + 0.5, fy + 0.5, fz, sx, sy, char, 1.45)
-                            end)
-                            if plan and isRestFurnitureVisibleAndReachable(char, cell, charSq, sq, plan.approachSq, maxPathSteps) then
-                                bestDistSq = dSq
-                                bestPlan = plan
-                                bestLabel = classifyFurnitureLabel(obj)
-                                break
+                            if not ActorLib.isToiletObject(obj) then
+                                local plan = ActorLib.resolveFurnitureSeatPlan(char, obj, function(fx, fy, fz, sx, sy)
+                                    return isRestSpotReservedByOthers(fx + 0.5, fy + 0.5, fz, sx, sy, char, 1.45)
+                                end, true)
+                                if plan then
+                                    table.insert(candidates, {
+                                        sq = sq,
+                                        plan = plan,
+                                        label = classifyFurnitureLabel(obj)
+                                    })
+                                end
                             end
                         end
                     end
@@ -427,10 +446,23 @@ function LivingWorldNPC._internal.findNearbyRestFurniture(char, radius)
         end
     end
 
-    if not bestPlan then
+    if #candidates == 0 then
         return nil, nil, nil, nil, nil, nil
     end
-    return bestPlan.approachX, bestPlan.approachY, bestPlan.approachZ, bestLabel, bestPlan.obj, bestPlan
+
+    for i = #candidates, 2, -1 do
+        local j = (ZombRand and (ZombRand(i) + 1)) or math.random(1, i)
+        candidates[i], candidates[j] = candidates[j], candidates[i]
+    end
+
+    for _, cand in ipairs(candidates) do
+        if isRestFurnitureVisibleAndReachable(char, cell, charSq, cand.sq, cand.plan.approachSq, maxPathSteps) then
+            local p = cand.plan
+            return p.approachX, p.approachY, p.approachZ, cand.label, p.obj, p
+        end
+    end
+
+    return nil, nil, nil, nil, nil, nil
 end
 
 function LivingWorldNPC._internal.applyNpcRestVisual(char, furnitureName, furnitureObj, targetX, targetY, targetZ, seatPlan)
@@ -441,7 +473,7 @@ function LivingWorldNPC._internal.applyNpcRestVisual(char, furnitureName, furnit
     safeSetVar(char, "isResting", true)
     safeSetVar(char, "ALifeActor", true)
 
-    if seatPlan and seatPlan.obj and furnitureName ~= "chao" and furnitureName ~= "cama" then
+    if seatPlan and seatPlan.obj and furnitureName ~= "chao" then
         ActorLib.enterFurnitureSit(char, seatPlan)
     elseif furnitureName == "cama" then
         ActorLib.enterGroundSit(char, targetX or char:getX(), targetY or char:getY(), targetZ or char:getZ(), char:getDir())
@@ -684,6 +716,11 @@ local function beginRestActionItem(char, st, action)
     end)
     if applied then
         st.restActionHandsCaptured = true
+        -- resetEquippedHandsModels() is ignored while the NPC has no active model.
+        -- Retry after the action has had a frame to settle, then keep waiting until
+        -- the model becomes active so the first activation also gets its hand prop.
+        st.restActionModelRefreshPending = true
+        st.restActionModelRefreshAtMs = getNowMs() + 100
     else
         pcall(function()
             if type(char.setPrimaryHandItem) == "function" then char:setPrimaryHandItem(st.restActionOriginalPrimary) end
@@ -703,6 +740,8 @@ local function beginRestActionItem(char, st, action)
         st.restActionStaticModel = nil
         st.restActionItem = nil
         st.restActionItemTemporary = nil
+        st.restActionModelRefreshPending = nil
+        st.restActionModelRefreshAtMs = nil
         st.restActionItemRetryAtMs = getNowMs() + 1000
     end
 end
@@ -806,6 +845,8 @@ local function endRestActionItem(char, st)
     st.restActionStaticModel = nil
     st.restActionItem = nil
     st.restActionItemTemporary = nil
+    st.restActionModelRefreshPending = nil
+    st.restActionModelRefreshAtMs = nil
     st.restActionItemRetryAtMs = nil
 end
 LivingWorldNPC._internal.endRestActionItem = endRestActionItem
@@ -845,13 +886,25 @@ local function applyManualRestAction(char, st, action)
     beginRestActionItem(char, st, action)
     return true
 end
+LivingWorldNPC._internal.applyManualRestAction = applyManualRestAction
 
 function LivingWorldNPC.setNpcRestActivity(survivorId, action, enabled)
     if not survivorId or (action ~= "smoke" and action ~= "read_book") then return false end
+    local active = enabled == true
+    if type(LivingWorldNPC.setNpcAction) == "function" then
+        if active then
+            return LivingWorldNPC.setNpcAction(survivorId, action, { silent = true })
+        elseif LivingWorldNPC.getNpcActiveAction(survivorId) == action then
+            return LivingWorldNPC.setNpcAction(survivorId, "none", { silent = true })
+        end
+    end
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
     local st = LivingWorldNPC.getAiState(survivorId)
     if not s or not st then return false end
-    local active = enabled == true
+
+    if active and type(LivingWorldNPC.clearOtherNpcActions) == "function" then
+        LivingWorldNPC.clearOtherNpcActions(survivorId, action)
+    end
 
     if action == "smoke" then
         s.smokingActive = active
@@ -865,18 +918,20 @@ function LivingWorldNPC.setNpcRestActivity(survivorId, action, enabled)
     local char = LivingWorldNPC.findExistingCompanion(survivorId)
     if not char then
         st.manualRestAction = active and action or nil
+        if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+            LivingNpcDetailsUI.refreshIfOpen(survivorId)
+        end
         return true
     end
 
+    local ok = true
     if active then
         if st.restActionName and st.restActionName ~= action then
             endRestActionItem(char, st)
             st.restActionName = nil
         end
-        return applyManualRestAction(char, st, action)
-    end
-
-    if st.manualRestAction == action or st.restActionName == action then
+        ok = applyManualRestAction(char, st, action)
+    elseif st.manualRestAction == action or st.restActionName == action then
         endRestActionItem(char, st)
         st.manualRestAction = nil
         st.restActionName = nil
@@ -896,7 +951,10 @@ function LivingWorldNPC.setNpcRestActivity(survivorId, action, enabled)
             end
         end
     end
-    return true
+    if LivingNpcDetailsUI and type(LivingNpcDetailsUI.refreshIfOpen) == "function" then
+        LivingNpcDetailsUI.refreshIfOpen(survivorId)
+    end
+    return ok
 end
 
 function LivingWorldNPC.stepNpcManualActivity(char, survivorId, s, st)
@@ -927,6 +985,26 @@ function LivingWorldNPC.stepNpcManualActivity(char, survivorId, s, st)
         startManualRestActionBump(char, st, action)
     end
     local nowMs = getNowMs()
+    if st.restActionModelRefreshPending and nowMs >= (st.restActionModelRefreshAtMs or 0) then
+        local canCheckActiveModel = type(char.hasActiveModel) == "function"
+        local activeModel = not canCheckActiveModel
+        if canCheckActiveModel then
+            pcall(function() activeModel = char:hasActiveModel() == true end)
+        end
+        if activeModel then
+            pcall(function()
+                if type(char.resetEquippedHandsModels) == "function" then
+                    char:resetEquippedHandsModels()
+                elseif type(char.resetModelNextFrame) == "function" then
+                    char:resetModelNextFrame()
+                end
+            end)
+            st.restActionModelRefreshPending = nil
+            st.restActionModelRefreshAtMs = nil
+        else
+            st.restActionModelRefreshAtMs = nowMs + 250
+        end
+    end
     if not st.restActionHandsCaptured and nowMs >= (st.restActionItemRetryAtMs or 0) then
         beginRestActionItem(char, st, action)
     elseif st.restActionHandsCaptured and st.restActionStaticModel then
@@ -982,7 +1060,7 @@ end
 
 restoreRestingSitPose = function(char, st, p)
     if not char or not st then return end
-    if st.restPlan and st.restPlan.obj and st.restFurnitureName ~= "chao" and st.restFurnitureName ~= "cama" then
+    if st.restPlan and st.restPlan.obj and st.restFurnitureName ~= "chao" then
         ActorLib.enterFurnitureSit(char, st.restPlan)
     else
         local sx = st.restTargetX or char:getX()
@@ -995,7 +1073,7 @@ end
 
 function LivingWorldNPC._internal.stepNpcRestAction(char, npc, s, st, p, nowMs)
     if not char or not st or not s then return end
-    if st.restFurnitureName == "cama" then return end
+    if st.restFurnitureName == "cama" and not (st.restPlan and st.restPlan.obj) then return end
 
     local isGround = (st.restFurnitureName == "chao" or not st.restPlan or not st.restPlan.obj)
     if not st.restActionNextMs then
@@ -1156,7 +1234,7 @@ function LivingWorldNPC.updateNpcRestBehavior(char, npc, s, st, p, order, cX, cY
     local walkElapsed = nowMs - (st.restWalkStartMs or nowMs)
     local stuckMs = st.restStuckSinceMs and (nowMs - st.restStuckSinceMs) or 0
 
-    if walkElapsed >= 5500 or stuckMs >= 2000 then
+    if walkElapsed >= 14000 or stuckMs >= 2200 then
         -- Falhou ao alcancar cadeira (caminho bloqueado por outra mesa/NPC):
         -- NUNCA teleporta no ar perto da cadeira! Muda limpo para sentar no chao no tile walkable mais proximo.
         if st.restFurnitureName ~= "chao" then

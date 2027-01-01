@@ -200,8 +200,31 @@ function LivingWorldNPC.computeWeaponDamage(char, survivorId, loadout)
     return finalDmg, alwaysKnockdown or critRoll < effectiveCrit
 end
 
+function LivingWorldNPC.isNpcBreakEquipmentEnabled(survivorId)
+    if not survivorId then return true end
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    return s == nil or s.enableBreakEquipment ~= false
+end
+
+function LivingWorldNPC.setNpcBreakEquipmentEnabled(survivorId, enabled)
+    if not survivorId then return true end
+    local flag = (enabled == true)
+    local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
+    if s then
+        s.enableBreakEquipment = flag
+        LivingSurvivorData.syncToSave(s)
+    end
+    if type(LivingWorldNPC.sayNpcOverhead) == "function" then
+        LivingWorldNPC.sayNpcOverhead(survivorId, flag and "Desgaste de equipamentos: ATIVADO" or "Desgaste de equipamentos: DESATIVADO")
+    end
+    return flag
+end
+
 function LivingWorldNPC.applyWeaponWear(char, survivorId, weapon, weaponSkillLvl)
     if not char or not weapon then return false end
+    if survivorId and not LivingWorldNPC.isNpcBreakEquipmentEnabled(survivorId) then
+        return false
+    end
     local isBare = false
     pcall(function()
         if weapon.isBareHands and weapon:isBareHands() then isBare = true end
@@ -387,6 +410,14 @@ local SKILL_DESCRIPTIONS = {
     ["Recarga"] = {
         howUp = "Nivel definido pela ficha/profissao (sem treino automatico de recarga no momento).",
         howAffect = "Compoe a ficha de combate do NPC para futuras acoes autonomas com armas de fogo."
+    },
+    -- Fabricacao
+    ["Culinaria"] = {
+        howUp = "+0.5 XP a cada 1.5s cozinhando no fogao (+1 XP bonus ao concluir o ciclo).",
+        howAffect = "Representa a experiencia culinaria do sobrevivente na cozinha (nivel 0 a 10).",
+        bonus = function(lvl)
+            return string.format("Atual: nivel %d/10 em Culinaria", lvl)
+        end
     }
 }
 

@@ -1407,6 +1407,31 @@ function DetailsWindow:getInfoContentBottom()
     return bottom
 end
 
+function DetailsWindow:getInfoScrollGeometry()
+    local list = self.infoScrollList
+    if not list then return nil end
+
+    local topY = tonumber(list:getY()) or 0
+    local viewH = math.max(1, tonumber(list:getHeight()) or 0)
+    local contentH = math.max(viewH, self:getInfoContentBottom() - topY)
+    if contentH <= viewH then return nil end
+
+    local trackW = 6
+    local thumbH = math.min(viewH, math.max(34, math.floor(viewH * viewH / contentH)))
+    local maxThumbY = math.max(0, viewH - thumbH)
+    local maxScroll = math.max(1, contentH - viewH)
+    local scrollOffset = math.max(0, math.min(maxScroll, -(tonumber(list:getYScroll()) or 0)))
+
+    return {
+        trackX = self:getWidth() - trackW - 4,
+        topY = topY,
+        trackW = trackW,
+        viewH = viewH,
+        thumbY = topY + math.floor(maxThumbY * scrollOffset / maxScroll),
+        thumbH = thumbH,
+    }
+end
+
 function DetailsWindow:layoutInfoControls()
     if not self.infoScrollControls or not self.infoScrollList then return end
     local tbh = (type(self.titleBarHeight) == "function" and self:titleBarHeight()) or 24

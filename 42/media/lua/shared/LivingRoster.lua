@@ -81,7 +81,7 @@ local function normalizeNpcEntry(raw, idx)
     local friendship = LivingRoster.normalizeScore(raw.friendship, 0.5)
     local romance = (age < 18) and 0.0 or LivingRoster.normalizeScore(raw.romance, 0.0)
 
-    return {
+    local entry = {
         id = id,
         uuid = tostring(raw.uuid or ""),
         fullname = fullname,
@@ -105,6 +105,22 @@ local function normalizeNpcEntry(raw, idx)
         friendshipLabel = tostring(raw.friendshipLabel or ""),
         romanceLabel = (age < 18) and "" or tostring(raw.romanceLabel or "")
     }
+    if type(raw.professionId) == "string" and raw.professionId ~= "" then
+        entry.professionId = raw.professionId
+    end
+    if type(raw.traits) == "table" then
+        entry.traits = raw.traits
+    end
+    if type(raw.skills) == "table" then
+        entry.skills = raw.skills
+    end
+    if type(raw.visual) == "table" then
+        entry.visual = raw.visual
+    end
+    if type(raw.startingInventory) == "table" then
+        entry.startingInventory = raw.startingInventory
+    end
+    return entry
 end
 
 function LivingRoster.reload()

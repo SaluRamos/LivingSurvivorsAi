@@ -250,46 +250,75 @@ local function resolveItemBodyLocation(item)
     return nil
 end
 
+local function parseAppearanceColor(col, fallback)
+    if type(col) ~= "table" then return fallback end
+    local r = tonumber(col.r) or tonumber(col[1])
+    local g = tonumber(col.g) or tonumber(col[2])
+    local b = tonumber(col.b) or tonumber(col[3])
+    if r == nil or g == nil or b == nil then return fallback end
+    if r > 1 or g > 1 or b > 1 then
+        r = r / 255.0
+        g = g / 255.0
+        b = b / 255.0
+    end
+    r = math.max(0.0, math.min(1.0, r))
+    g = math.max(0.0, math.min(1.0, g))
+    b = math.max(0.0, math.min(1.0, b))
+    return { r, g, b }
+end
+
 function LivingWorldNPC.applyCharacterAppearance(shell, survivorId)
     if not shell or shell:isDead() then return false end
     local npc = LivingRoster.getNpcById(survivorId)
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
     local isFem = (npc and npc.isFemale == true) or (s and s.isFemale == true) or false
     local displayName = (npc and npc.fullname) or (s and s.fullname) or "Sobrevivente"
+    local visCfg = (s and type(s.visual) == "table" and s.visual)
+        or (npc and type(npc.visual) == "table" and npc.visual)
+        or nil
 
-    local hash = 0
-    local idStr = tostring(survivorId or displayName)
-    for i = 1, string.len(idStr) do
-        hash = (hash * 31 + string.byte(idStr, i)) % 997
+    local skinIdx
+    local chestHair = false
+    local skinTex
+    local hairModel
+    local hairCol
+    local beardModel = ""
+    local beardCol
+    local hairStubble = false
+    local beardStubble = false
+
+    if visCfg then
+        skinIdx = math.max(0, math.min(4, math.floor(tonumber(visCfg.skinIndex) or 0)))
+        chestHair = (not isFem) and (visCfg.chestHair == true)
+        skinTex = (isFem and "FemaleBody0" or "MaleBody0") .. tostring(skinIdx + 1) .. (chestHair and "a" or "")
+        hairModel = tostring(visCfg.hairModel or "")
+        hairCol = parseAppearanceColor(visCfg.hairColor, { 0.14, 0.10, 0.07 })
+        beardModel = isFem and "" or tostring(visCfg.beardModel or "")
+        beardCol = parseAppearanceColor(visCfg.beardColor, hairCol)
+        hairStubble = (visCfg.hairStubble == true)
+        beardStubble = (not isFem) and (visCfg.beardStubble == true)
+    else
+        local hash = 0
+        local idStr = tostring(survivorId or displayName)
+        for i = 1, string.len(idStr) do
+            hash = (hash * 31 + string.byte(idStr, i)) % 997
+        end
+
+        skinIdx = (hash % 3) + 1
+        skinTex = (isFem and "FemaleBody0" or "MaleBody0") .. tostring(skinIdx)
+        local femHairs = { "Long", "Bob", "Ponytail", "Demi" }
+        local maleHairs = { "Short", "OverEye", "Fabian", "CrewCut" }
+        local hairList = isFem and femHairs or maleHairs
+        hairModel = hairList[(hash % #hairList) + 1]
+        local hairColors = {
+            { 0.14, 0.10, 0.07 },
+            { 0.28, 0.18, 0.11 },
+            { 0.45, 0.32, 0.18 },
+            { 0.09, 0.09, 0.11 }
+        }
+        hairCol = hairColors[(hash % #hairColors) + 1]
+        beardCol = hairCol
     end
-
-    local skinIdx = (hash % 3) + 1
-    local skinTex = (isFem and "FemaleBody0" or "MaleBody0") .. tostring(skinIdx)
-    local femHairs = { "Long", "Bob", "Ponytail", "Demi" }
-    local maleHairs = { "Short", "OverEye", "Fabian", "CrewCut" }
-    local hairList = isFem and femHairs or maleHairs
-    local hairModel = hairList[(hash % #hairList) + 1]
-    local hairColors = {
-        { 0.14, 0.10, 0.07 },
-        { 0.28, 0.18, 0.11 },
-        { 0.45, 0.32, 0.18 },
-        { 0.09, 0.09, 0.11 }
-    }
-    local hairCol = hairColors[(hash % #hairColors) + 1]
-    local shirtTints = {
-        { 0.28, 0.42, 0.56 },
-        { 0.30, 0.44, 0.32 },
-        { 0.52, 0.28, 0.26 },
-        { 0.42, 0.38, 0.52 }
-    }
-    local shirtTint = shirtTints[((hash + 1) % #shirtTints) + 1]
-
-    local outfit = {
-        { items = { "Base.Shirt_Denim", "Base.Tshirt_DefaultTEXTURE_TINT" }, tint = shirtTint },
-        { items = { "Base.Trousers_Denim" }, tint = { 0.20, 0.26, 0.36 } },
-        { items = { "Base.Shoes_BlackBoots", "Base.Shoes_TrainerTINT" }, tint = { 0.16, 0.16, 0.18 } },
-        { items = { "Base.Bag_Schoolbag", "Base.Bag_SurvivorBag" }, tint = { 0.28, 0.28, 0.30 } }
-    }
 
     pcall(function()
         if type(shell.setFemaleEtc) == "function" then
@@ -308,16 +337,29 @@ function LivingWorldNPC.applyCharacterAppearance(shell, survivorId)
         if visual then
             if type(visual.clear) == "function" then visual:clear() end
             if type(visual.setZombieRotStage) == "function" then visual:setZombieRotStage(0) end
+            if type(visual.setBodyHairIndex) == "function" then
+                visual:setBodyHairIndex(chestHair and 0 or -1)
+            end
             if type(visual.setSkinTextureIndex) == "function" then visual:setSkinTextureIndex(skinIdx) end
             if type(visual.setSkinTextureName) == "function" then visual:setSkinTextureName(skinTex) end
             if type(visual.removeBlood) == "function" then visual:removeBlood() end
             if type(visual.removeDirt) == "function" then visual:removeDirt() end
             if type(visual.setHairModel) == "function" then visual:setHairModel(hairModel) end
-            if type(visual.setBeardModel) == "function" then visual:setBeardModel("") end
+            if type(visual.setBeardModel) == "function" then visual:setBeardModel(beardModel) end
             if ImmutableColor then
                 local col = ImmutableColor.new(hairCol[1], hairCol[2], hairCol[3], 1)
                 if type(visual.setHairColor) == "function" then visual:setHairColor(col) end
                 if type(visual.setNaturalHairColor) == "function" then visual:setNaturalHairColor(col) end
+                local bCol = ImmutableColor.new(beardCol[1], beardCol[2], beardCol[3], 1)
+                if type(visual.setBeardColor) == "function" then visual:setBeardColor(bCol) end
+                if type(visual.setNaturalBeardColor) == "function" then visual:setNaturalBeardColor(bCol) end
+            end
+            if hairStubble and type(visual.addBodyVisualFromItemType) == "function" then
+                local stubbleItem = isFem and "Base.F_Hair_Stubble" or "Base.M_Hair_Stubble"
+                pcall(visual.addBodyVisualFromItemType, visual, stubbleItem)
+            end
+            if beardStubble and type(visual.addBodyVisualFromItemType) == "function" then
+                pcall(visual.addBodyVisualFromItemType, visual, "Base.M_Beard_Stubble")
             end
         end
 

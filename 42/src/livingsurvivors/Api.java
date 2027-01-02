@@ -47,6 +47,7 @@ public final class Api {
 
     private static final Object LOCK = new Object();
     private static Request pendingRequest;
+    private static Request renderingRequest;
     private static Result completedResult;
     private static volatile String lastError = "";
 
@@ -65,7 +66,7 @@ public final class Api {
 
     public static boolean isBusy() {
         synchronized (LOCK) {
-            return pendingRequest != null;
+            return pendingRequest != null || renderingRequest != null;
         }
     }
 
@@ -163,6 +164,10 @@ public final class Api {
         }
     }
 
+    public static String copyMapTextureToClipboard(Texture tex) {
+        return MapTextureClipboard.copy(tex);
+    }
+
     public static String getLastError() {
         return lastError != null ? lastError : "";
     }
@@ -203,11 +208,24 @@ public final class Api {
         }
     }
 
-    static Request pollRequest() {
+    static Request peekRequest() {
         synchronized (LOCK) {
-            Request req = pendingRequest;
+            return pendingRequest;
+        }
+    }
+
+    static boolean claimRequest(Request prepared) {
+        synchronized (LOCK) {
+            if (prepared == null || pendingRequest != prepared || renderingRequest != null) return false;
+            renderingRequest = prepared;
             pendingRequest = null;
-            return req;
+            return true;
+        }
+    }
+
+    static void finishRequest(Request request) {
+        synchronized (LOCK) {
+            if (renderingRequest == request) renderingRequest = null;
         }
     }
 

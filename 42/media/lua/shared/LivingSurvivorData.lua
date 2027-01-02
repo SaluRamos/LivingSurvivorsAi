@@ -185,16 +185,108 @@ LivingSurvivorData.SKILL_XP_THRESHOLDS = {
     [10] = 1300
 }
 
-local function copyDefaultSkills(savedSkills)
-    local out = {}
-    for k, defaultVal in pairs(LivingSurvivorData.DEFAULT_SKILLS) do
-        local v = (type(savedSkills) == "table") and tonumber(savedSkills[k]) or nil
-        if v == nil then
-            out[k] = defaultVal
-        else
-            out[k] = math.max(0, math.min(10, math.floor(v)))
+local SKILL_KEY_ALIASES = {
+    Butchering = "Abate",
+    Farming = "Agricultura",
+    Husbandry = "Cuidados com Animais",
+    Aiming = "Pontaria",
+    Reloading = "Recarga",
+    SmallBlunt = "Contundentes Curtos",
+    Blunt = "Contundentes Longos",
+    Spear = "Lancas",
+    SmallBlade = "Laminas Curtas",
+    LongBlade = "Laminas Longas",
+    Axe = "Machados",
+    Maintenance = "Manutencao",
+    Masonry = "Alvenaria",
+    Woodwork = "Carpintaria",
+    Carpentry = "Carpintaria",
+    Pottery = "Ceramica",
+    Tailoring = "Costura",
+    Cooking = "Culinaria",
+    Electricity = "Eletrica",
+    Electrical = "Eletrica",
+    Carving = "Entalhamento",
+    Blacksmith = "Ferraria",
+    FlintKnapping = "Lascamento",
+    Mechanics = "Mecanica",
+    MetalWelding = "Soldagem",
+    Glassmaking = "Vidraria",
+    Nimble = "Agilidade",
+    Fitness = "Aptidao Fisica",
+    Sprinting = "Corrida",
+    Lightfoot = "Discricao",
+    Strength = "Forca",
+    Sneak = "Furtividade",
+    Trapping = "Armadilhas",
+    PlantScavenging = "Coleta",
+    Foraging = "Coleta",
+    Fishing = "Pesca",
+    Doctor = "Primeiros Socorros",
+    Tracking = "Rastreamento"
+}
+
+local function mergeSkillTable(target, source)
+    if type(source) ~= "table" then return end
+    for k, rawVal in pairs(source) do
+        local num = tonumber(rawVal)
+        if num ~= nil then
+            local canonical = LivingSurvivorData.DEFAULT_SKILLS[k] ~= nil and k or SKILL_KEY_ALIASES[k]
+            if canonical and LivingSurvivorData.DEFAULT_SKILLS[canonical] ~= nil then
+                target[canonical] = math.max(0, math.min(10, math.floor(num)))
+            end
         end
     end
+end
+
+local function copyDefaultSkills(savedSkills, rosterSkills)
+    local out = {}
+    for k, defaultVal in pairs(LivingSurvivorData.DEFAULT_SKILLS) do
+        out[k] = defaultVal
+    end
+    mergeSkillTable(out, rosterSkills)
+    mergeSkillTable(out, savedSkills)
+    return out
+end
+
+function LivingSurvivorData.expandStartingInventory(startingInv)
+    if type(startingInv) ~= "table" or #startingInv == 0 then return nil end
+    local out = {}
+    for _, spec in ipairs(startingInv) do
+        if type(spec) == "table" and type(spec.fullType) == "string" and spec.fullType ~= "" then
+            local qty = math.max(1, math.min(999, math.floor(tonumber(spec.quantity) or 1)))
+            for _i = 1, qty do
+                local itemRec = {
+                    fullType = tostring(spec.fullType)
+                }
+                if spec.condition ~= nil and tonumber(spec.condition) ~= nil then
+                    itemRec.condition = tonumber(spec.condition)
+                end
+                if spec.equipped ~= nil then
+                    itemRec.equipped = (spec.equipped == true)
+                end
+                if type(spec.slot) == "string" and spec.slot ~= "" then
+                    itemRec.slot = spec.slot
+                end
+                if type(spec.tint) == "table" then
+                    local tr = tonumber(spec.tint.r) or tonumber(spec.tint[1])
+                    local tg = tonumber(spec.tint.g) or tonumber(spec.tint[2])
+                    local tb = tonumber(spec.tint.b) or tonumber(spec.tint[3])
+                    if tr ~= nil and tg ~= nil and tb ~= nil then
+                        itemRec.tint = { r = tr, g = tg, b = tb }
+                    end
+                end
+                if spec.textureChoice ~= nil and tonumber(spec.textureChoice) ~= nil then
+                    itemRec.textureChoice = math.floor(tonumber(spec.textureChoice))
+                end
+                if spec.baseTexture ~= nil and tonumber(spec.baseTexture) ~= nil then
+                    itemRec.baseTexture = math.floor(tonumber(spec.baseTexture))
+                end
+                table.insert(out, itemRec)
+            end
+        end
+    end
+    if #out == 0 then return nil end
     return out
 end
 
@@ -488,6 +580,18 @@ function LivingSurvivorData.syncToSave(survivor)
     survivor.npcActivities = copyNpcActivities(rec.npcActivities, true)
     rec.skills = copyDefaultSkills(survivor.skills)
     rec.skillXp = copySkillXp(rec.skills, survivor.skillXp)
+    if type(survivor.professionId) == "string" and survivor.professionId ~= "" then
+        rec.professionId = survivor.professionId
+    end
+    if type(survivor.traits) == "table" then
+        rec.traits = survivor.traits
+    end
+    if type(survivor.visual) == "table" then
+        rec.visual = survivor.visual
+    end
+    if type(survivor.startingInventory) == "table" then
+        rec.startingInventory = survivor.startingInventory
+    end
     rec.panic = math.max(0.0, math.min(100.0, tonumber(survivor.panic) or 0.0))
     if type(survivor.inventoryItems) == "table" then
         rec.inventoryItems = survivor.inventoryItems
@@ -610,6 +714,15 @@ local function buildFromRoster(npc, fallbackId)
     local fLabel = (npc and npc.friendshipLabel ~= "" and npc.friendshipLabel) or (saved and saved.friendshipLabel) or ""
     local rLabel = (age < 18) and "" or ((npc and npc.romanceLabel ~= "" and npc.romanceLabel) or (saved and saved.romanceLabel) or "")
 
+    local initialSkills = copyDefaultSkills(saved and saved.skills, npc and npc.skills)
+    local initialSkillXp = copySkillXp(initialSkills, saved and saved.skillXp)
+    local initialInventoryItems = nil
+    if saved and type(saved.inventoryItems) == "table" then
+        initialInventoryItems = saved.inventoryItems
+    elseif npc and type(npc.startingInventory) == "table" and #npc.startingInventory > 0 then
+        initialInventoryItems = LivingSurvivorData.expandStartingInventory(npc.startingInventory)
+    end
+
     local entry = {
         id = id,
         uuid = (npc and npc.uuid) or (saved and saved.uuid) or "",
@@ -624,6 +737,16 @@ local function buildFromRoster(npc, fallbackId)
         isFemale = (npc and npc.isFemale == true) or false,
         age = age,
         profession = (npc and npc.profession) or "Sobrevivente",
+        professionId = (npc and npc.professionId) or (saved and saved.professionId) or nil,
+        traits = (npc and type(npc.traits) == "table" and npc.traits)
+            or (saved and type(saved.traits) == "table" and saved.traits)
+            or nil,
+        visual = (npc and type(npc.visual) == "table" and npc.visual)
+            or (saved and type(saved.visual) == "table" and saved.visual)
+            or nil,
+        startingInventory = (npc and type(npc.startingInventory) == "table" and npc.startingInventory)
+            or (saved and type(saved.startingInventory) == "table" and saved.startingInventory)
+            or nil,
         town = (npc and npc.town) or "Knox Country",
         street = (npc and npc.street) or "",
         trustScore = LivingRoster.normalizeScore(trust, 0.5),
@@ -649,10 +772,10 @@ local function buildFromRoster(npc, fallbackId)
         smokingActive = (saved and saved.smokingActive == true) or false,
         readingActive = (saved and saved.readingActive == true and not (saved and saved.smokingActive == true)) or false,
         npcActivities = copyNpcActivities(saved and saved.npcActivities, true),
-        skills = copyDefaultSkills(saved and saved.skills),
-        skillXp = copySkillXp(copyDefaultSkills(saved and saved.skills), saved and saved.skillXp),
+        skills = initialSkills,
+        skillXp = initialSkillXp,
         panic = math.max(0.0, math.min(100.0, tonumber(saved and saved.panic) or 0.0)),
-        inventoryItems = (saved and type(saved.inventoryItems) == "table") and saved.inventoryItems or nil,
+        inventoryItems = initialInventoryItems,
         health = (saved and type(saved.health) == "table") and {
             hp = math.max(0, math.min(100, tonumber(saved.health.hp) or 100)),
             knoxInfected = (saved.health.knoxInfected == true),
@@ -738,6 +861,18 @@ function LivingSurvivorData.getOrCreateSurvivor(survivorId)
         cur.gender = npc.gender or cur.gender
         cur.isFemale = (npc.isFemale == true)
         cur.profession = npc.profession or cur.profession
+        if type(npc.professionId) == "string" and npc.professionId ~= "" then
+            cur.professionId = npc.professionId
+        end
+        if type(npc.traits) == "table" then
+            cur.traits = npc.traits
+        end
+        if type(npc.visual) == "table" then
+            cur.visual = npc.visual
+        end
+        if type(npc.startingInventory) == "table" then
+            cur.startingInventory = npc.startingInventory
+        end
         cur.town = npc.town or cur.town
         cur.street = npc.street or cur.street
         if LivingRelationshipEnums and LivingRelationshipEnums.isReady() then

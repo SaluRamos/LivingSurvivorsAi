@@ -181,6 +181,86 @@ function LivingWorldNPC.isNpcOverloaded(char, survivorId)
     return carry > (maxCarry + 0.05)
 end
 
+local function extractItemVisualFields(it, entry)
+    if not it or type(entry) ~= "table" then return end
+    pcall(function()
+        local vis = type(it.getVisual) == "function" and it:getVisual() or nil
+        local r, g, b = nil, nil, nil
+        if vis and type(vis.getTint) == "function" then
+            local tint = vis:getTint()
+            if tint then
+                r = (type(tint.getRedFloat) == "function" and tint:getRedFloat()) or tonumber(tint.r)
+                g = (type(tint.getGreenFloat) == "function" and tint:getGreenFloat()) or tonumber(tint.g)
+                b = (type(tint.getBlueFloat) == "function" and tint:getBlueFloat()) or tonumber(tint.b)
+            end
+        end
+        if (r == nil or g == nil or b == nil) and type(it.isCustomColor) == "function" and it:isCustomColor() == true then
+            r = type(it.getR) == "function" and tonumber(it:getR()) or nil
+            g = type(it.getG) == "function" and tonumber(it:getG()) or nil
+            b = type(it.getB) == "function" and tonumber(it:getB()) or nil
+        end
+        if r ~= nil and g ~= nil and b ~= nil then
+            entry.tint = {
+                r = math.floor(math.max(0, math.min(1, r)) * 10000 + 0.5) / 10000,
+                g = math.floor(math.max(0, math.min(1, g)) * 10000 + 0.5) / 10000,
+                b = math.floor(math.max(0, math.min(1, b)) * 10000 + 0.5) / 10000
+            }
+        end
+        if vis then
+            local tc = type(vis.getTextureChoice) == "function" and tonumber(vis:getTextureChoice()) or nil
+            if tc ~= nil and tc >= 0 then
+                entry.textureChoice = math.floor(tc)
+            end
+            local bt = type(vis.getBaseTexture) == "function" and tonumber(vis:getBaseTexture()) or nil
+            if bt ~= nil and bt >= 0 then
+                entry.baseTexture = math.floor(bt)
+            end
+        end
+    end)
+end
+
+local function applyItemVisualFields(created, entry)
+    if not created or type(entry) ~= "table" then return end
+    pcall(function()
+        local vis = type(created.getVisual) == "function" and created:getVisual() or nil
+        if type(entry.tint) == "table" then
+            local r = tonumber(entry.tint.r) or tonumber(entry.tint[1])
+            local g = tonumber(entry.tint.g) or tonumber(entry.tint[2])
+            local b = tonumber(entry.tint.b) or tonumber(entry.tint[3])
+            if r ~= nil and g ~= nil and b ~= nil then
+                if r > 1 or g > 1 or b > 1 then
+                    r = r / 255.0
+                    g = g / 255.0
+                    b = b / 255.0
+                end
+                r = math.max(0.0, math.min(1.0, r))
+                g = math.max(0.0, math.min(1.0, g))
+                b = math.max(0.0, math.min(1.0, b))
+                if type(created.setColorRed) == "function" then created:setColorRed(r) end
+                if type(created.setColorGreen) == "function" then created:setColorGreen(g) end
+                if type(created.setColorBlue) == "function" then created:setColorBlue(b) end
+                if Color and type(created.setColor) == "function" then
+                    created:setColor(Color.new(r, g, b, 1.0))
+                end
+                if type(created.setCustomColor) == "function" then
+                    created:setCustomColor(true)
+                end
+                if vis and ImmutableColor and type(vis.setTint) == "function" then
+                    vis:setTint(ImmutableColor.new(r, g, b, 1.0))
+                end
+            end
+        end
+        if vis then
+            if entry.textureChoice ~= nil and tonumber(entry.textureChoice) ~= nil and type(vis.setTextureChoice) == "function" then
+                vis:setTextureChoice(math.floor(tonumber(entry.textureChoice)))
+            end
+            if entry.baseTexture ~= nil and tonumber(entry.baseTexture) ~= nil and type(vis.setBaseTexture) == "function" then
+                vis:setBaseTexture(math.floor(tonumber(entry.baseTexture)))
+            end
+        end
+    end)
+end
+
 local function serializeContainerItems(inv, depth)
     if not inv or (depth or 0) > 2 then return {} end
     local out = {}
@@ -197,6 +277,7 @@ local function serializeContainerItems(inv, depth)
                     if type(it.getCondition) == "function" then
                         entry.condition = tonumber(it:getCondition())
                     end
+                    extractItemVisualFields(it, entry)
                     if type(it.IsInventoryContainer) == "function" and it:IsInventoryContainer() then
                         local subInv = type(it.getItemContainer) == "function" and it:getItemContainer() or nil
                         if subInv then
@@ -223,6 +304,7 @@ function LivingWorldNPC.restoreContainerItems(inv, savedList, depth)
                     if entry.condition ~= nil and type(created.setCondition) == "function" then
                         created:setCondition(tonumber(entry.condition) or created:getCondition())
                     end
+                    applyItemVisualFields(created, entry)
                     if type(entry.subItems) == "table" and #entry.subItems > 0 then
                         local subInv = type(created.getItemContainer) == "function" and created:getItemContainer() or nil
                         if subInv then
@@ -439,13 +521,27 @@ function LivingWorldNPC.restoreNpcInventory(char, survivorId)
     if not char or not survivorId then return end
     LivingWorldNPC.emptyNpcBackpacks(char)
     local s = LivingSurvivorData.getOrCreateSurvivor(survivorId)
-    if not s or type(s.inventoryItems) ~= "table" or #s.inventoryItems == 0 then return end
+    if not s then return end
+    if type(s.inventoryItems) ~= "table" or #s.inventoryItems == 0 then
+        if type(s.startingInventory) == "table" and #s.startingInventory > 0
+            and type(LivingSurvivorData.expandStartingInventory) == "function" then
+            s.inventoryItems = LivingSurvivorData.expandStartingInventory(s.startingInventory)
+        elseif s.startingInventory == nil and type(s.visual) == "table"
+            and type(s.visual.clothing) == "table" and #s.visual.clothing > 0
+            and type(LivingSurvivorData.expandStartingInventory) == "function" then
+            s.inventoryItems = LivingSurvivorData.expandStartingInventory(s.visual.clothing)
+        end
+    end
+    if type(s.inventoryItems) ~= "table" or #s.inventoryItems == 0 then return end
     local inv = type(char.getInventory) == "function" and char:getInventory() or nil
     if not inv then return end
     local items = type(inv.getItems) == "function" and inv:getItems() or nil
     if items and items:size() > 0 then return end -- ja possui itens carregados
     restoreContainerItems(inv, s.inventoryItems, 0)
     LivingWorldNPC.emptyNpcBackpacks(char)
+    if type(LivingWorldNPC.syncWornClothesFromInventory) == "function" then
+        LivingWorldNPC.syncWornClothesFromInventory(char, false)
+    end
 end
 
 function LivingWorldNPC.hasNpcWristWatch(char)

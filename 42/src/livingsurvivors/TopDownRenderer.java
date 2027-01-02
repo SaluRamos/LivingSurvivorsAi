@@ -3,7 +3,12 @@ package livingsurvivors;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
@@ -20,6 +25,12 @@ public final class TopDownRenderer {
     private static final int MODEL_SPHERE_OFFSET = 24;
 
     private static final ConcurrentLinkedQueue<Texture> DESTROY_QUEUE = new ConcurrentLinkedQueue<>();
+    private static final long CHUNK_WARMUP_NANOS = TimeUnit.MILLISECONDS.toNanos(300);
+    private record ChunkPreparation(Api.Request request, double x, double y, long startedAt) {}
+    private static final ThreadLocal<ChunkPreparation> CHUNK_PREPARATION = new ThreadLocal<>();
+    private static final Map<Object, Api.Request> PREPARED_FRAMES = Collections.synchronizedMap(new WeakHashMap<>());
+    private static Api.Request warmingRequest;
+    private static long warmupStartedAt;
 
     private static boolean reflectInitialized = false;
     private static boolean reflectAvailable = false;
@@ -42,6 +53,7 @@ public final class TopDownRenderer {
     private static Field fSceneMeshes;
     private static Field fSceneMeshFlags;
     private static Field fSceneMeshCount;
+    private static Field fSceneMeshPlan;
     private static Field fSceneShellCount;
     private static Field fSceneModels;
 
@@ -106,23 +118,57 @@ public final class TopDownRenderer {
         }
     }
 
+    public static void beginChunkPreparation(Object frame) {
+        if (frame == null) return;
+        PREPARED_FRAMES.remove(frame);
+        Api.Request request = Api.peekRequest();
+        if (request == null) {
+            warmingRequest = null;
+            return;
+        }
+        try {
+            if (warmingRequest != request) {
+                warmingRequest = request;
+                warmupStartedAt = System.nanoTime();
+            }
+            CHUNK_PREPARATION.set(new ChunkPreparation(request,
+                    request.worldX - fFrameCamX.getFloat(frame),
+                    request.worldY - fFrameCamY.getFloat(frame), warmupStartedAt));
+        } catch (ReflectiveOperationException error) {
+            Main.error("Map chunk preparation failed", error);
+        }
+    }
+
+    public static void endChunkPreparation(Object frame, boolean success) {
+        ChunkPreparation preparation = CHUNK_PREPARATION.get();
+        CHUNK_PREPARATION.remove();
+        // The chunk cache queues missing meshes and installs them on later frames.
+        if (success && preparation != null
+                && System.nanoTime() - preparation.startedAt() >= CHUNK_WARMUP_NANOS) {
+            PREPARED_FRAMES.put(frame, preparation.request());
+        }
+    }
+
+    public static boolean includesMapChunk(float x, float y) {
+        ChunkPreparation preparation = CHUNK_PREPARATION.get();
+        if (preparation == null) return false;
+        // Viewpoint measures the eight-tile chunks from their centres.
+        double extent = preparation.request().radiusBlocks + 4.5;
+        return Math.abs(x - preparation.x()) <= extent && Math.abs(y - preparation.y()) <= extent;
+    }
+
     public static void onSceneDrawerFrameExit(Object sceneDrawer) {
         drainDestroyQueue();
         if (inCapture || sceneDrawer == null || !Api.hasPendingRequest()) {
             return;
         }
-        Api.Request req = Api.pollRequest();
-        if (req == null) {
-            return;
-        }
-        ensureReflect();
-        if (!reflectAvailable) {
-            Api.publishFailure(unavailableReason);
-            return;
-        }
-
-        inCapture = true;
+        Api.Request req = null;
         try {
+            Object frame = fSceneDrawerFrame.get(sceneDrawer);
+            Api.Request prepared = PREPARED_FRAMES.remove(frame);
+            if (!Api.claimRequest(prepared)) return;
+            req = prepared;
+            inCapture = true;
             Texture captured = renderTopDown(sceneDrawer, req);
             if (captured != null) {
                 Api.publishSuccess(req, captured);
@@ -131,6 +177,7 @@ public final class TopDownRenderer {
             Main.error("Top-down capture failed", t);
             Api.publishFailure(t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage()));
         } finally {
+            if (req != null) Api.finishRequest(req);
             inCapture = false;
         }
     }
@@ -182,6 +229,7 @@ public final class TopDownRenderer {
             fSceneMeshes = field(cSceneData, "meshes");
             fSceneMeshFlags = field(cSceneData, "meshFlags");
             fSceneMeshCount = field(cSceneData, "meshCount");
+            fSceneMeshPlan = field(cSceneData, "meshPlan");
             fSceneShellCount = field(cSceneData, "shellCount");
             fSceneModels = field(cSceneData, "models");
 
@@ -336,6 +384,8 @@ public final class TopDownRenderer {
         Object[] meshes = (Object[]) fSceneMeshes.get(scene);
         int meshCount = Math.min(fSceneMeshCount.getInt(scene), Math.min(meshFlags != null ? meshFlags.length : 0, meshes != null ? meshes.length : 0));
         byte[] savedMeshFlags = null;
+        int[] meshPlan = (int[]) fSceneMeshPlan.get(scene);
+        int[] savedMeshPlan = null;
 
         Object modelDraws = fSceneModels.get(scene);
         int[] modelFlags = modelDraws != null ? (int[]) fModelFlags.get(modelDraws) : null;
@@ -382,6 +432,11 @@ public final class TopDownRenderer {
             fSceneFogEnd.setFloat(scene, cameraHeight + 450.0f);
             fSceneMist.setFloat(scene, 0.0f);
             fSceneShellCount.setInt(scene, 0);
+
+            // Player-relative room/portal plans omit geometry that this camera can see.
+            int planCount = Math.min(meshCount, meshPlan.length);
+            savedMeshPlan = Arrays.copyOf(meshPlan, planCount);
+            Arrays.fill(meshPlan, 0, planCount, -1);
 
             if (meshCount > 0) {
                 savedMeshFlags = new byte[meshCount];
@@ -496,6 +551,9 @@ public final class TopDownRenderer {
             }
             throw t;
         } finally {
+            if (savedMeshPlan != null) {
+                System.arraycopy(savedMeshPlan, 0, meshPlan, 0, savedMeshPlan.length);
+            }
             if (savedMeshFlags != null && meshFlags != null) {
                 System.arraycopy(savedMeshFlags, 0, meshFlags, 0, savedMeshFlags.length);
             }

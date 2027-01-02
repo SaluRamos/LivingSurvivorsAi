@@ -1360,10 +1360,16 @@ function DetailsWindow:layoutMapControls(targetW, targetH, viewSide)
         self.mapRadiusEntry:setY(cfgY)
     end
     if self.mapCaptureBtn then
-        self.mapCaptureBtn:setX(targetW - pad - 120)
+        self.mapCaptureBtn:setX(targetW - pad - 128 - 6 - 104)
         self.mapCaptureBtn:setY(cfgY)
-        self.mapCaptureBtn:setWidth(120)
+        self.mapCaptureBtn:setWidth(104)
         self.mapCaptureBtn:setHeight(22)
+    end
+    if self.mapCopyBtn then
+        self.mapCopyBtn:setX(targetW - pad - 128)
+        self.mapCopyBtn:setY(cfgY)
+        self.mapCopyBtn:setWidth(128)
+        self.mapCopyBtn:setHeight(22)
     end
     local canvasY = cfgY + 28
     local columnGap = 12
@@ -1371,7 +1377,11 @@ function DetailsWindow:layoutMapControls(targetW, targetH, viewSide)
     local telemetryX = pad + side + columnGap
     local telemetryWidth = math.max(120, innerW - side - columnGap)
     local telemetryButtonY = canvasY
-    local telemetryPanelY = telemetryButtonY + 28
+    if self.mapCopyStatus then
+        self.mapCopyStatus:setX(telemetryX)
+        self.mapCopyStatus:setY(telemetryButtonY + 28)
+    end
+    local telemetryPanelY = telemetryButtonY + 50
     local tmForTelemetry = getTextManager and getTextManager() or nil
     local telemetryLineHeight = (tmForTelemetry and tmForTelemetry.getFontHeight
         and tmForTelemetry:getFontHeight(UIFont.Small) or 16) + 3
@@ -1667,6 +1677,28 @@ function DetailsWindow:switchTab(tabName)
     end
 end
 
+function DetailsWindow:copyMapTexture()
+    local message = "Textura indisponivel. Tire um novo print."
+    local scene = self.mapCapture and self.mapCapture.scene
+    if scene and scene.viewpointPending then
+        message = "Aguarde a textura ficar pronta."
+    elseif scene and scene.viewpointTex then
+        local vp = _G and _G["LivingViewpointTopDown"] or nil
+        if vp and type(vp.copyMapTextureToClipboard) == "function" then
+            local ok, err = pcall(vp.copyMapTextureToClipboard, scene.viewpointTex)
+            if ok and (err == nil or tostring(err) == "") then
+                message = "Textura copiada."
+            else
+                message = "Falha ao copiar."
+                print("[LivingSurvivorsAI] Falha ao copiar textura: " .. tostring(err))
+            end
+        else
+            message = "Reinicie o jogo."
+        end
+    end
+    if self.mapCopyStatus then self.mapCopyStatus:setNameWithoutMoving(message) end
+end
+
 function DetailsWindow:setMapMode(modeId)
     self.mapMode = modeId or "combined"
     if self.mapCanvas then
@@ -1697,6 +1729,7 @@ function DetailsWindow:refreshMapTab(captureNew)
 
     local cap = self.mapCapture
     if captureNew then
+        if self.mapCopyStatus then self.mapCopyStatus:setNameWithoutMoving("") end
         cap = LivingWorldNPC.printNpcTopDownMap(self.npcId, {
             showPreview = false,
             resolution = resPx,
@@ -3287,6 +3320,17 @@ function DetailsWindow:createChildren()
     self.mapCaptureBtn.backgroundColor = { r = 0.12, g = 0.36, b = 0.58, a = 0.96 }
     self.mapCaptureBtn.borderColor = { r = 0.42, g = 0.78, b = 0.98, a = 1.0 }
     addMapCtrl(self.mapCaptureBtn)
+
+    self.mapCopyBtn = ISButton:new(pad, contentTop + 28, 128, 22, "Copiar textura", self, function()
+        self:copyMapTexture()
+    end)
+    self.mapCopyBtn:initialise()
+    self.mapCopyBtn:instantiate()
+    addMapCtrl(self.mapCopyBtn)
+
+    self.mapCopyStatus = ISLabel:new(pad, contentTop + 84, 18, "", 0.86, 0.90, 0.96, 1.0, UIFont.Small, true)
+    self.mapCopyStatus:initialise()
+    addMapCtrl(self.mapCopyStatus)
 
     self.mapTelemetryBtn = ISButton:new(pad, contentTop + 500, 164, 22, "Gerar Telemetria", self, function()
         self:onGenerateWorldTelemetry()
